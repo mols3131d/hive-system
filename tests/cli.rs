@@ -3594,7 +3594,8 @@ fn workspace_rejects_removed_migration_commands() {
             assert_eq!(output.status.code(), Some(2), "hive {args:?}: {output:?}");
             assert!(output.stdout.is_empty(), "{output:?}");
             assert!(
-                String::from_utf8_lossy(&output.stderr).contains("An argument or command is not recognized."),
+                String::from_utf8_lossy(&output.stderr)
+                    .contains("An argument or command is not recognized."),
                 "{output:?}"
             );
         }
