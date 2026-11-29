@@ -22,6 +22,10 @@ hive_read() (
         return 2
     fi
     local group=$1 action=$2 arg password
+    local -a workspace=()
+    if [[ $group != issue ]]; then
+        workspace=(--workspace "${hive_reader_binding[1]}")
+    fi
     shift 2
     for arg in "$@"; do
         case "$arg" in
@@ -38,6 +42,6 @@ hive_read() (
     fi
     HIVE_DOLT_USER=${hive_reader_binding[5]} HIVE_DOLT_PASSWORD=$password \
         "${hive_reader_binding[0]}" --json "$group" "$action" \
-        --workspace "${hive_reader_binding[1]}" --workspace-id "${hive_reader_binding[2]}" \
+        "${workspace[@]}" --workspace-id "${hive_reader_binding[2]}" \
         --database "${hive_reader_binding[3]}" --port "${hive_reader_binding[4]}" "$@"
 )
