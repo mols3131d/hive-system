@@ -20,6 +20,8 @@ cargo install --locked --path . --root /absolute/path/to/hive-install
 
 Record the reviewed source revision with the binary version. Use the installed executable by absolute path or through a user-selected `PATH`. Installation and workspace initialization, registration and runtime start are separate actions. Use the [bootstrap procedure](../development/README.md#dolt-workspace-initialization) only for an explicitly authorized new workspace. The [v2 Skill](../../agents-configs/README.md#install-the-skill) is optional and uses the same CLI.
 
+For Codex sessions, follow the [consumer setup and native discovery steps](codex-cli.md), including the optional Bash reader helper for repeated scoped reads.
+
 ## Inspect or resume work
 
 Begin in read-only mode. For an existing workspace, pass the explicit root to `hive --json workspace doctor --workspace PATH` and `hive --json workspace status --workspace PATH`. An offline status is an observation of local state. Add `--workspace-id UUID --database NAME --port PORT` with the authenticated reader environment for committed identity verification. Use that verified endpoint for subsequent reads. Review the exit status and JSON envelope before using its data. [Workspace status contract](../architecture/dolt-workspace-contract.md#workspace-status)
