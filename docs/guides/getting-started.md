@@ -22,6 +22,21 @@ Record the reviewed source revision with the binary version. Use the installed e
 
 For Codex sessions, follow the [consumer setup and native discovery steps](codex-cli.md), including the optional Bash reader helper for repeated scoped reads.
 
+## Select a work root
+
+From the intended project or linked worktree on Linux, use the verified running workspace's explicit endpoint to set up your first work scope. Starting the workspace and selecting a work scope are separate steps. [WSL2 runtime procedure](wsl2.md#start-inspect-and-stop)
+
+```sh
+hive config setup --work-root "$work_root" --workspace "$workspace" \
+  --area "$area_id" --project "$project_id" \
+  --workspace-id "$workspace_id" --database "$database" --port "$port"
+hive --json config show --scope work-root --work-root "$work_root"
+hive --json artifact list --work-root "$work_root" \
+  --workspace-id "$workspace_id" --database "$database" --port "$port"
+```
+
+Setup prompts for missing workspace, Area and Project selections on an interactive text terminal. Use `area list` and `project list` with the current authenticated endpoint to find their exact IDs. Supply all selections explicitly for unattended runs. A subdirectory can reuse the nearest saved root, including outside Git. Each Git worktree keeps its own selection. Pass `--work-root` to select an exact root, including a separate root nested under a configured directory. The selection contains no role or credential. [Work-root settings and precedence](../architecture/dolt-workspace-contract.md#work-root-selection)
+
 ## Inspect or resume work
 
 Begin in read-only mode. For an existing workspace, pass the explicit root to `hive --json workspace doctor --workspace PATH` and `hive --json workspace status --workspace PATH`. An offline status is an observation of local state. Add `--workspace-id UUID --database NAME --port PORT` with the authenticated reader environment for committed identity verification. Use that verified endpoint for subsequent reads. Review the exit status and JSON envelope before using its data. [Workspace status contract](../architecture/dolt-workspace-contract.md#workspace-status)

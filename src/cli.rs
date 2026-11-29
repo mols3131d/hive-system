@@ -276,6 +276,8 @@ pub(crate) const MAX_CONTEXT_ARTIFACTS: usize = 25;
 pub(crate) enum ConfigCommand {
     /// Show configuration and its provenance.
     Show(ConfigShowArgs),
+    /// Validate and save the first scope for a work root.
+    Setup(ConfigSetupArgs),
 }
 
 #[derive(Args)]
@@ -296,6 +298,21 @@ pub(crate) struct ConfigShowArgs {
     pub(crate) area: Option<String>,
     #[arg(long)]
     pub(crate) resource: Option<PathBuf>,
+    /// Select a work root containing the invocation directory.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) work_root: Option<PathBuf>,
+    #[command(flatten)]
+    pub(crate) dolt_target: DoltTargetArgs,
+}
+
+#[derive(Args)]
+pub(crate) struct ConfigSetupArgs {
+    /// Select a work root containing the invocation directory.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) work_root: Option<PathBuf>,
+    /// Select an exact Area UUIDv7.
+    #[arg(long, value_name = "UUID")]
+    pub(crate) area: Option<String>,
     #[command(flatten)]
     pub(crate) dolt_target: DoltTargetArgs,
 }
@@ -304,6 +321,7 @@ pub(crate) struct ConfigShowArgs {
 pub(crate) enum ConfigScope {
     Workspace,
     Resolved,
+    WorkRoot,
 }
 
 #[derive(Args)]
@@ -378,6 +396,9 @@ pub(crate) struct ArtifactListArgs {
     /// Select one direct scope as area:UUID, project:UUID, issue:UUID, or resource:UUID.
     #[arg(long, value_name = "KIND:ID", allow_negative_numbers = true)]
     pub(crate) scope: Option<String>,
+    /// Select the work root when using its saved Project scope.
+    #[arg(long, value_name = "PATH", conflicts_with = "scope")]
+    pub(crate) work_root: Option<PathBuf>,
     /// Page size (default 25, maximum 100).
     #[arg(long, default_value = "25", allow_negative_numbers = true)]
     pub(crate) limit: String,
@@ -1558,9 +1579,8 @@ fn parse_dolt_artifact(
                         .action(ArgAction::SetTrue),
                 )
                 .mut_args(|arg| match arg.get_id().as_str() {
-                    "database" | "workspace_id" | "port" | "scope" | "limit" | "cursor" => {
-                        recover_value(arg)
-                    }
+                    "database" | "workspace_id" | "port" | "scope" | "limit" | "cursor"
+                    | "work_root" => recover_value(arg),
                     "id" => arg
                         .value_parser(OsStringValueParser::new())
                         .required(false)
@@ -2515,6 +2535,22 @@ fn one_path(
 impl Command {
     fn validate(&self, common: &CommonOptions) -> Result<(), &'static str> {
         match self {
+            Self::Config(ConfigCommand::Show(args))
+                if matches!(args.target.scope, ConfigScope::WorkRoot) =>
+            {
+                if args.resource.is_some() {
+                    return Err("Work-root configuration does not accept --resource.");
+                }
+                if args.dolt_target.has_any() && !args.dolt_target.has_all() {
+                    return Err(
+                        "Dolt verification requires --workspace-id, --database, and --port.",
+                    );
+                }
+                Ok(())
+            }
+            Self::Config(ConfigCommand::Show(args)) if args.work_root.is_some() => {
+                Err("Use --work-root with config show --scope work-root.")
+            }
             Self::Config(ConfigCommand::Show(args)) if args.dolt_target.has_any() => {
                 if !matches!(args.target.scope, ConfigScope::Resolved) {
                     return Err("Dolt verification requires config show --scope resolved.");

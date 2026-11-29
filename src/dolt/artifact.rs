@@ -160,32 +160,71 @@ pub(crate) fn list(args: &ArtifactListArgs) -> Result<DoltSuccess, Box<DoltFailu
         .scope
         .as_deref()
         .ok_or_else(|| argument("Select one direct Artifact scope with --scope."))
-        .and_then(Scope::parse)
         .map_err(DoltFailure::without_context)?;
-    let limit = args
-        .limit
+    let parsed = Scope::parse(scope).map_err(DoltFailure::without_context)?;
+    let limit = list_limit(args).map_err(DoltFailure::without_context)?;
+    read(&args.target, |snapshot, workspace| {
+        list_page(
+            snapshot,
+            workspace,
+            scope,
+            parsed,
+            limit,
+            args.cursor.as_deref(),
+        )
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn list_in_work_root(
+    workspace: &crate::workspace_config::Candidate,
+    project: &str,
+    args: &ArtifactListArgs,
+    limit: u32,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
+    let scope = format!("project:{project}");
+    let parsed = Scope::parse(&scope).map_err(DoltFailure::without_context)?;
+    let target = super::DoltTarget::parse(&args.target).map_err(DoltFailure::without_context)?;
+    crate::workspace_status::with_owned_snapshot(workspace, target, |snapshot| {
+        Ok(read_result(
+            snapshot,
+            workspace.workspace_id(),
+            |snapshot, id| list_page(snapshot, id, &scope, parsed, limit, args.cursor.as_deref()),
+        ))
+    })
+    .map_err(DoltFailure::without_context)?
+}
+
+pub(crate) fn list_limit(args: &ArtifactListArgs) -> Result<u32, HiveError> {
+    args.limit
         .parse::<u32>()
         .ok()
         .filter(|limit| (1..=MAX_LIMIT).contains(limit))
-        .ok_or_else(|| {
-            DoltFailure::without_context(argument("Use a page size between 1 and 100."))
-        })?;
+        .ok_or_else(|| argument("Use a page size between 1 and 100."))
+}
 
-    read(&args.target, |snapshot, workspace| {
-        let binding = json!([
-            "artifact-list-v1",
-            workspace,
-            snapshot.commit,
-            args.scope,
-            limit
-        ]);
-        let after = match args.cursor.as_deref() {
-            Some(cursor) => cursor_after(cursor, &binding)?,
-            None => "",
-        };
-        scope.verify(snapshot)?;
-        let (_, links, column) = scope.kind.tables();
-        let rows: Vec<MetadataRow> = snapshot.exec_rows(
+fn list_page(
+    snapshot: &mut Snapshot,
+    workspace: &str,
+    scope_key: &str,
+    scope: Scope<'_>,
+    limit: u32,
+    cursor: Option<&str>,
+) -> Result<Value, HiveError> {
+    let binding = json!([
+        "artifact-list-v1",
+        workspace,
+        snapshot.commit,
+        scope_key,
+        limit
+    ]);
+    let after = match cursor {
+        Some(cursor) => cursor_after(cursor, &binding)?,
+        None => "",
+    };
+    scope.verify(snapshot)?;
+    let (_, links, column) = scope.kind.tables();
+    let rows: Vec<MetadataRow> = snapshot.exec_rows(
             |commit| format!(
                 "SELECT {SUMMARY_COLUMNS} FROM artifacts AS OF '{commit}' AS a
                  JOIN {links} AS OF '{commit}' AS link ON CAST(link.artifact_id AS BINARY) = CAST(a.id AS BINARY)
@@ -194,23 +233,22 @@ pub(crate) fn list(args: &ArtifactListArgs) -> Result<DoltSuccess, Box<DoltFailu
             ),
             (scope.id, after, limit + 1),
         )?;
-        let truncated = rows.len() > limit as usize;
-        let items: Vec<_> = rows
-            .into_iter()
-            .take(limit as usize)
-            .map(Metadata::try_from)
-            .collect::<Result<_, _>>()?;
-        let next_cursor = items
-            .last()
-            .filter(|_| truncated)
-            .map(|item| encode_cursor(&item.id, &binding));
-        Ok(json!({
-            "items": items,
-            "next_cursor": next_cursor,
-            "truncated": truncated,
-            "observed_revision": snapshot.commit,
-        }))
-    })
+    let truncated = rows.len() > limit as usize;
+    let items: Vec<_> = rows
+        .into_iter()
+        .take(limit as usize)
+        .map(Metadata::try_from)
+        .collect::<Result<_, _>>()?;
+    let next_cursor = items
+        .last()
+        .filter(|_| truncated)
+        .map(|item| encode_cursor(&item.id, &binding));
+    Ok(json!({
+        "items": items,
+        "next_cursor": next_cursor,
+        "truncated": truncated,
+        "observed_revision": snapshot.commit,
+    }))
 }
 
 pub(crate) fn show(args: &ArtifactShowArgs) -> Result<DoltSuccess, Box<DoltFailure>> {
@@ -354,8 +392,16 @@ fn read(
     query: impl FnOnce(&mut Snapshot, &str) -> Result<Value, HiveError>,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
     let (mut snapshot, workspace) = Snapshot::open(target).map_err(DoltFailure::without_context)?;
+    read_result(&mut snapshot, &workspace, query)
+}
+
+fn read_result(
+    snapshot: &mut Snapshot,
+    workspace: &str,
+    query: impl FnOnce(&mut Snapshot, &str) -> Result<Value, HiveError>,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
     let context = json!({"workspace_id": workspace, "db_commit": snapshot.commit});
-    match query(&mut snapshot, &workspace) {
+    match query(snapshot, workspace) {
         Ok(data) => Ok(DoltSuccess { context, data }),
         Err(error) => Err(DoltFailure::with_context(context, error)),
     }

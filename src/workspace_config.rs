@@ -20,6 +20,8 @@ mod unix {
     use super::{BOOTSTRAP_LAYOUT, INIT_PENDING, MARKER, has_init_stage_component};
 
     mod bindings;
+    #[cfg(target_os = "linux")]
+    pub(super) mod work_root;
 
     const USER_CONFIG: &str = "config.yml";
     const DEFAULT_WORKSPACE: &str = "userdata";
@@ -30,6 +32,7 @@ mod unix {
         pub(crate) output_source: &'static str,
         user: Option<UserSource>,
         binding: Option<bindings::Selected>,
+        binding_user: Option<UserSource>,
     }
 
     impl Selection {
@@ -38,12 +41,14 @@ mod unix {
                 .as_ref()
                 .filter(|_| {
                     self.workspace_source == "user"
+                        || self.workspace_source == "global"
                         || self.output_source == "user"
-                        || self
-                            .binding
-                            .as_ref()
-                            .is_some_and(|selected| selected.binding.workspace.is_none())
+                        || self.output_source == "global"
+                        || self.binding.as_ref().is_some_and(|selected| {
+                            selected.binding.workspace.is_none() && self.binding_user.is_none()
+                        })
                 })
+                .or(self.binding_user.as_ref())
                 .map(|source| source.path.as_path())
         }
     }
@@ -63,6 +68,7 @@ mod unix {
         path: PathBuf,
         workspace: Option<PathBuf>,
         format: Option<Format>,
+        source: &'static str,
     }
 
     #[derive(Deserialize)]
@@ -166,6 +172,11 @@ mod unix {
         if let Some(path) = user_config {
             report["user_config"] = json!(path);
         }
+        if let Some(source) = &selection.binding_user
+            && selection.user_config() != Some(source.path.as_path())
+        {
+            report["legacy_binding_config"] = json!(json_path(&source.path)?);
+        }
         if resolved {
             report["verification"]["scope_membership"] = json!("unverified");
             if let Some(selected) = binding {
@@ -224,12 +235,38 @@ mod unix {
             },
             area: None,
             resource: None,
+            work_root: None,
             dolt_target: Default::default(),
         };
         select(options, &args, format)
     }
 
     fn select(
+        options: &CommonOptions,
+        args: &ConfigShowArgs,
+        format: &mut Format,
+    ) -> Result<Selection, HiveError> {
+        let selected = select_inputs(options, args, format);
+        if args.resource.is_none() || options.format.is_some() {
+            return selected;
+        }
+        // Exact Resource lookups retain their selection diagnostics. Apply a
+        // readable output preference even when the selected workspace failed.
+        let user = read_user(absolute_env("HOME").as_deref());
+        if let Ok(Some(user)) = &user
+            && let Some(preferred) = user.format
+        {
+            *format = preferred;
+        }
+        selected.and_then(|mut selection| {
+            let user = user?;
+            selection.output_source = output_source(options, user.as_ref());
+            selection.user = user;
+            Ok(selection)
+        })
+    }
+
+    fn select_inputs(
         options: &CommonOptions,
         args: &ConfigShowArgs,
         format: &mut Format,
@@ -281,8 +318,7 @@ mod unix {
             }
             Ok(user)
         };
-        // Implicit lookup errors use the configured format. Exact Resource
-        // lookup only reads user config early when it supplies the workspace.
+        // Implicit lookup errors use the configured format.
         let format_from_user_early = options.format.is_none() && resource_root.is_none();
         let mut user = if format_from_user_early {
             read_user_for_report()?
@@ -293,13 +329,26 @@ mod unix {
         if resolved && resource_root.is_none() {
             binding = bindings::select(None, home)?;
         }
-        let needs_user_workspace = binding.as_ref().map_or(explicit.is_none(), |selected| {
-            selected.binding.workspace.is_none()
-        });
+        let needs_user_workspace = binding.is_none() && explicit.is_none();
         if needs_user_workspace && !format_from_user_early {
             user = read_user_for_report()?;
         }
-        let user_workspace = user.as_ref().and_then(|source| {
+        // A legacy binding that omits its workspace retains the old default.
+        // A new global workspace must not retarget an existing Resource binding.
+        let legacy_default = binding
+            .as_ref()
+            .is_some_and(|item| item.binding.workspace.is_none());
+        let mut binding_user =
+            if legacy_default && user.as_ref().is_none_or(|source| source.source != "user") {
+                read_user_file(&xdg_root("XDG_CONFIG_HOME", home, ".config")?, 2, "user")?
+            } else {
+                None
+            };
+        let workspace_user = binding_user.as_ref().or_else(|| {
+            user.as_ref()
+                .filter(|source| !legacy_default || source.source == "user")
+        });
+        let user_workspace = workspace_user.and_then(|source| {
             source
                 .workspace
                 .as_deref()
@@ -323,11 +372,16 @@ mod unix {
             (candidate, source)
         } else if let Some(candidate) = explicit {
             (candidate, "cli")
-        } else if let Some((path, source)) = user_workspace {
-            let target = resolve_path(path, config_parent(source), home)?;
+        } else if let Some((path, file)) = user_workspace {
+            let target = resolve_path(path, config_parent(file), home)?;
             let candidate = read_candidate(&target)
                 .map_err(|error| workspace_error("User workspace", error))?;
-            (candidate, "user")
+            (
+                candidate,
+                workspace_user
+                    .expect("workspace came from user configuration")
+                    .source,
+            )
         } else {
             let path = xdg_root("XDG_DATA_HOME", home, ".local/share")?.join(DEFAULT_WORKSPACE);
             let candidate = read_candidate(&path)
@@ -335,23 +389,17 @@ mod unix {
             (candidate, "xdg-default")
         };
 
-        if options.format.is_none() && resource_root.is_some() && !needs_user_workspace {
-            user = read_user_for_report()?;
+        if binding.is_none() {
+            binding_user = None;
         }
-        let output_source = match (
-            options.format,
-            user.as_ref().and_then(|source| source.format),
-        ) {
-            (Some(_), _) => "cli",
-            (None, Some(_)) => "user",
-            (None, None) => "default",
-        };
+        let output_source = output_source(options, user.as_ref());
         Ok(Selection {
             candidate,
             workspace_source,
             output_source,
             user,
             binding,
+            binding_user,
         })
     }
 
@@ -433,8 +481,36 @@ mod unix {
     }
 
     fn read_user(home: Option<&Path>) -> Result<Option<UserSource>, HiveError> {
-        let path = xdg_root("XDG_CONFIG_HOME", home, ".config")?.join(USER_CONFIG);
-        let Some(bytes) = config_file::read_regular(&path).map_err(|error| {
+        let base = xdg_base("XDG_CONFIG_HOME", home, ".config")
+            .ok_or_else(|| invalid("The XDG fallback requires an absolute home directory."))?;
+        let global = base.join("hive");
+        match read_user_file(&global, 1, "global")? {
+            Some(config) => Ok(Some(config)),
+            None => read_user_file(&global.join("v2"), 2, "user"),
+        }
+    }
+
+    fn output_source(options: &CommonOptions, user: Option<&UserSource>) -> &'static str {
+        if options.format.is_some() {
+            "cli"
+        } else {
+            user.filter(|source| source.format.is_some())
+                .map_or("default", |source| source.source)
+        }
+    }
+
+    fn read_user_file(
+        directory: &Path,
+        version: u32,
+        source: &'static str,
+    ) -> Result<Option<UserSource>, HiveError> {
+        let path = directory.join(USER_CONFIG);
+        let contents = if source == "global" {
+            read_global_file(directory, &path)
+        } else {
+            config_file::read_regular(&path)
+        };
+        let Some(bytes) = contents.map_err(|error| {
             HiveError::new(
                 error.code,
                 format!("Could not read user configuration. {error}"),
@@ -444,7 +520,7 @@ mod unix {
             return Ok(None);
         };
         let fields: UserFields = parse_strict_yaml(&bytes, "User configuration")?;
-        require_version(&fields.version, 2, "User configuration version")?;
+        require_version(&fields.version, version, "User configuration version")?;
         let workspace = fields.workspace.map(PathBuf::from);
         if let Some(path) = &workspace {
             validate_path(path)?;
@@ -453,7 +529,22 @@ mod unix {
             path,
             workspace,
             format: config_file::output_format(fields.output)?,
+            source,
         }))
+    }
+
+    fn read_global_file(directory: &Path, path: &Path) -> Result<Option<Vec<u8>>, HiveError> {
+        // Establish absence at the full pathname before applying the new file's
+        // stricter traversal rules. Legacy files can still use XDG aliases
+        // when there is no new file, and a present new file uses scoped reads.
+        match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(HiveError::new(
+                ErrorCode::IoError,
+                "Could not inspect the global configuration path.",
+            )),
+            Ok(_) => ScopedDirectory::open_absolute(directory)?.read(OsStr::new(USER_CONFIG)),
+        }
     }
 
     fn refuse_init_stage(path: &Path) -> Result<(), HiveError> {
@@ -621,7 +712,9 @@ pub(crate) use unix::{Candidate, read_explicit, select_workspace, xdg_root};
 #[cfg(target_os = "linux")]
 pub(crate) use unix::verify_bootstrap_layout;
 
-use crate::cli::{CommonOptions, ConfigShowArgs, Format};
+use crate::cli::{
+    ArtifactListArgs, CommonOptions, ConfigScope, ConfigSetupArgs, ConfigShowArgs, Format,
+};
 use crate::error::HiveError;
 use serde_json::Value;
 
@@ -629,6 +722,15 @@ pub(crate) fn show(
     options: &CommonOptions,
     args: &ConfigShowArgs,
 ) -> (Format, Result<Value, HiveError>) {
+    if matches!(args.target.scope, ConfigScope::WorkRoot) {
+        #[cfg(target_os = "linux")]
+        return unix::work_root::show(options, args);
+        #[cfg(not(target_os = "linux"))]
+        return (
+            options.format.unwrap_or_default(),
+            Err(work_root_unavailable()),
+        );
+    }
     #[cfg(unix)]
     {
         unix::show(options, args)
@@ -641,6 +743,51 @@ pub(crate) fn show(
             Err(HiveError::new(
                 crate::error::ErrorCode::NotImplemented,
                 "Workspace descriptor inspection is unavailable on this platform.",
+            )),
+        )
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn work_root_unavailable() -> HiveError {
+    HiveError::new(
+        crate::error::ErrorCode::NotImplemented,
+        "Work-root configuration requires Linux.",
+    )
+}
+
+pub(crate) fn setup(
+    options: &CommonOptions,
+    args: &ConfigSetupArgs,
+) -> (Format, Result<Value, HiveError>) {
+    #[cfg(target_os = "linux")]
+    return unix::work_root::setup(options, args);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = args;
+        (
+            options.format.unwrap_or_default(),
+            Err(work_root_unavailable()),
+        )
+    }
+}
+
+pub(crate) fn list_artifacts(
+    options: &CommonOptions,
+    args: &ArtifactListArgs,
+) -> (
+    Format,
+    Result<crate::dolt::DoltSuccess, Box<crate::dolt::DoltFailure>>,
+) {
+    #[cfg(target_os = "linux")]
+    return unix::work_root::list_artifacts(options, args);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = args;
+        (
+            options.format.unwrap_or_default(),
+            Err(crate::dolt::DoltFailure::without_context(
+                work_root_unavailable(),
             )),
         )
     }
