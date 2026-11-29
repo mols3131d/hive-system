@@ -6,7 +6,7 @@ description: "Use when defining project outcomes, requirements, scope, non-goals
 
 Hive is an agent-native, user-owned personal work management system. It enables an individual to manage and sustain their own work across projects, organizations, collaboration services, and execution environments through active collaboration with AI agents. Even when a team maintains its own Notion, Jira, or GitHub workspace, the individual keeps an independent personal workspace for their own work. AI agents are a core operating assumption: the individual delegates both work execution and work management while retaining control over direction, decisions, review, and external representation.
 
-Dolt v2 is the adopted MVP development baseline, reconciled with the product identity, role, authority, and continuity decisions in [#34](https://github.com/mols3131d/hive-system/issues/34). Existing Markdown/Git workspaces continue under their reviewed v1 contracts.
+Dolt v2 is the adopted MVP development baseline, reconciled with the product identity, role, authority, and continuity decisions in [#34](https://github.com/mols3131d/hive-system/issues/34).
 
 ## Outcomes
 
@@ -18,12 +18,12 @@ Dolt v2 is the adopted MVP development baseline, reconciled with the product ide
 - Restrict authorized external collaboration writes on the human's behalf to **Queen**, guided by natural-language policies (preferring existing Directives, with no new policy DSL or approval engine). Limit Overlord and Drone to authorized external reads and internal drafts for Queen review; keep authorized local implementation (code edits, tests, local commits) distinct from external publication.
 - Permit multiple registered Queens in one workspace without a one-to-one Queen–Project mapping, and allow multiple concurrent independent sessions per Queen. Retain portable `SOUL.md` identity in Git-tracked Markdown, and track execution claims at execution/work scope rather than conflating all sessions of one Queen.
 - Preserve **Queen conversation history** via an explicit user-selected UTF-8 Markdown import and read path in a private local data root outside Git worktrees and Git-tracked `SOUL.md` assets (excluded from context resolution and ordinary backups by default, with optional explicit export or backup inclusion for portability), explicitly distinct from host-provided **native session resume** and **worker continuity**. Do not require durable archival of Overlord or Drone sessions; preserve all roles' work through Issues, claims, progress/history, artifacts, reports, decisions, verification evidence, and handoffs so a replacement worker can resume from records.
-- Do not require autonomous Bot memory that independently learns and accumulates private AI personalities. Treat preserved Queen conversations as shared human-agent collaboration history, keep `SOUL.md`, and propose deferring Bot-specific curated Memory operations for MVP dogfooding (preserving pinned SQL and v1 compatibility) while relying on work records, artifacts/handoffs, Directives, and preserved Queen conversations.
+- Do not require autonomous Bot memory that independently learns and accumulates private AI personalities. Treat preserved Queen conversations as shared human-agent collaboration history, keep `SOUL.md`, and propose deferring Bot-specific curated Memory operations for MVP dogfooding (preserving the pinned SQL table) while relying on work records, artifacts/handoffs, Directives, and preserved Queen conversations.
 - Keep setup, daily operation, and maintenance lightweight through local-first operation, explicit synchronization, and user-controlled backup and restoration.
 - Keep Hive records and harness assets outside external projects by default. Using Hive to manage personal work must not require a project to adopt Hive, install its tooling, or change its repository.
 - Use one authoritative local Dolt database per workspace for structured collaboration records and their revision history, with Git-tracked Markdown for `SOUL.md`. Give each Issue one owning Area in a recursive hierarchy, allow purpose-based Projects across Areas, and confirm Issue number allocation and exclusive Claims against the selected workspace authority.
 - Minimize repeated parameters through explicit configuration and optional local bindings. Reuse existing per-repository Git identity and authentication for Git assets.
-- Deliver an independent Rust CLI and Hive Skill for repeatable, safe workspace operations, using host-native orchestration rather than a competing orchestration engine. Support existing Markdown and Git workspaces under their pinned v1 contracts.
+- Deliver an independent Rust CLI and Hive Skill for repeatable, safe workspace operations, using host-native orchestration rather than a competing orchestration engine.
 - Separate reusable system software and policies from user collaboration data. Use synthetic fixtures; no private workspace contents or history belong in the public system.
 
 ## Non-goals
@@ -38,4 +38,4 @@ For minimal MVP dogfooding, demonstrate with synthetic fixtures: returning to a 
 
 Exercise a fresh Dolt workspace and verify paired Dolt and Soul Git backup and restore on disposable copies. Keep Queen conversations excluded by default unless explicitly exported or included. Use synthetic records and executable tests for the [v2 acceptance matrix](../architecture/dolt-mvp-contract.md#acceptance-matrix-and-evidence). A workspace authority switch requires separate explicit operator approval.
 
-See [Architecture](../architecture/README.md) for the adopted v2 design and v1 compatibility references. See [Development](../development/README.md) for implementation and verification procedures.
+See [Architecture](../architecture/README.md) for the Dolt design and workspace contract. See [Development](../development/README.md) for implementation and verification procedures.

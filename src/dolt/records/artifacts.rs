@@ -46,7 +46,7 @@ fn validate_shape(
 }
 
 pub(in crate::dolt) fn is_kind(kind: &str) -> bool {
-    // The workspace frontmatter contract also classifies message, checkpoint, and manifest.
+    // Retain message, checkpoint, and manifest kinds in stored Dolt records.
     matches!(
         kind,
         "research"

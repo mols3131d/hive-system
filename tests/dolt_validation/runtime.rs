@@ -429,7 +429,7 @@ fn lifecycle_command(fixture: &Fixture, workspace: &Path, state_home: &Path) -> 
         .env("HOME", fixture.root.join("home"))
         .env("XDG_STATE_HOME", state_home)
         .current_dir(&fixture.root)
-        .args(["--contract", "2", "--json", "--workspace"])
+        .args(["--json", "--workspace"])
         .arg(workspace)
         .arg("workspace");
     command
@@ -932,13 +932,7 @@ fn context_resolves_owned_snapshot_and_clean_asset_commit() {
             .env("HOME", fixture_root.join("home"))
             .env("XDG_STATE_HOME", &local_state)
             .current_dir(&fixture_root)
-            .args([
-                "--contract",
-                "2",
-                "--json",
-                "--workspace",
-                root.to_str().unwrap(),
-            ])
+            .args(["--json", "--workspace", root.to_str().unwrap()])
             .args(args)
             .output()
     };

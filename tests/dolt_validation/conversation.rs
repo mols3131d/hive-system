@@ -71,8 +71,6 @@ fn conversation_reads_only_the_explicit_verified_copy() {
                 bot,
                 "--id",
                 &conversation,
-                "--contract",
-                "2",
                 "--json",
             ];
             if let Some(destination) = destination {
@@ -195,8 +193,6 @@ fn conversation_reads_only_the_explicit_verified_copy() {
                 &port,
                 "--bot",
                 &active,
-                "--contract",
-                "2",
                 "--json",
             ],
             &fixture.password,
@@ -385,8 +381,6 @@ fn conversation_list_pages_the_selected_queen_metadata_and_preserves_state() {
             &port,
             "--bot",
             bot,
-            "--contract",
-            "2",
             "--json",
         ];
         args.extend_from_slice(tail);
@@ -626,7 +620,7 @@ fn conversation_import_requires_explicit_input_and_an_unblocked_runtime_lock() {
                 &bot,
             ])
             .args(args)
-            .args(["--contract", "2", "--json"])
+            .args(["--json"])
             .output()
             .unwrap();
         assert!(!output.status.success());
@@ -721,7 +715,7 @@ fn conversation_import_uses_the_committed_registry_of_the_owned_runtime() {
             .env("HOME", fixture.root.join("home"))
             .env("XDG_STATE_HOME", &state_home)
             .current_dir(&fixture.root)
-            .args(["--contract", "2", "--json", "--workspace"])
+            .args(["--json", "--workspace"])
             .arg(&workspace);
         command
     };

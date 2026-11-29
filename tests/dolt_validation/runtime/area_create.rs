@@ -31,7 +31,7 @@ fn area_create_guards_root_and_child_and_recovers() {
             .env("HOME", fixture.root.join("home"))
             .env("XDG_STATE_HOME", &state_home)
             .current_dir(&fixture.root)
-            .args(["--contract", "2", "--json", "--workspace"])
+            .args(["--json", "--workspace"])
             .arg(&workspace)
             .args(args)
             .output()

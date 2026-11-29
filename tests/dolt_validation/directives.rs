@@ -222,8 +222,6 @@ fn read(fixture: &Fixture, args: &[&str], exit: i32) -> serde_json::Value {
         super::DATABASE,
         "--port",
         &port,
-        "--contract",
-        "2",
         "--json",
     ]);
     let output = fixture.run_hive(&command, &fixture.password);
@@ -446,8 +444,6 @@ fn refuses_missing_corrupt_and_oversize_directive_reads() {
                 super::DATABASE,
                 "--port",
                 &fixture.port.to_string(),
-                "--contract",
-                "2",
                 "--json",
             ],
             password,

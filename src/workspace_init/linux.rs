@@ -8,9 +8,9 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::config::{current_dir, json_path};
 use crate::dolt::{DOLT_VERSION, STORAGE_SCHEMA_VERSION};
 use crate::error::{ErrorCode, HiveError};
+use crate::local_path::{current_dir, json_path};
 use crate::{config_file, config_v2};
 
 mod registration;
@@ -1497,16 +1497,14 @@ mod tests {
             result.unwrap();
         }
         if mode == "registered-complete" {
-            use crate::cli::{CommonOptions, Contract, DoltTargetArgs, View};
+            use crate::cli::{CommonOptions, DoltTargetArgs};
 
             let (_, status) = crate::workspace_status::observe(
                 &CommonOptions {
-                    contract: Contract::V2,
                     workspace: Some(root.join("parent/target")),
                     project: None,
-                    project_root: None,
+
                     format: None,
-                    view: View::WorkingTree,
                 },
                 &DoltTargetArgs {
                     workspace_id: None,

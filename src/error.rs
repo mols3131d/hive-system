@@ -3,10 +3,6 @@ use thiserror::Error;
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-#[allow(
-    dead_code,
-    reason = "The v1 contract defines codes before their operations are implemented"
-)]
 pub(crate) enum ErrorCode {
     InternalError,
     InvalidArgument,
@@ -31,7 +27,6 @@ pub(crate) enum ErrorCode {
     LockBusy,
     DirtyConflict,
     Unauthorized,
-    AuthorityUnavailable,
     AuthorityUnverified,
     RuntimeUnavailable,
     ObjectUnavailable,
@@ -68,8 +63,7 @@ impl ErrorCode {
             | Self::LockBusy
             | Self::DirtyConflict => 5,
             Self::Unauthorized => 6,
-            Self::AuthorityUnavailable
-            | Self::AuthorityUnverified
+            Self::AuthorityUnverified
             | Self::RuntimeUnavailable
             | Self::ObjectUnavailable
             | Self::PolicyUnavailable
@@ -107,13 +101,7 @@ enum ErrorDetails {
         blockers: Vec<crate::dolt::issue_transition::Blocker>,
     },
     #[cfg(any(test, unix))]
-    ContextReference {
-        kind: &'static str,
-        id: String,
-    },
-    Legacy {
-        diagnostics: [Diagnostic; 1],
-    },
+    ContextReference { kind: &'static str, id: String },
     Records {
         diagnostics: Vec<RecordDiagnostic>,
         truncated: bool,
@@ -130,15 +118,6 @@ enum ErrorDetails {
 pub(crate) struct AreaCandidate {
     pub(crate) id: String,
     pub(crate) slug: String,
-}
-
-#[derive(Clone, Debug, Serialize)]
-struct Diagnostic {
-    code: ErrorCode,
-    severity: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    path: Option<String>,
-    message: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -212,20 +191,6 @@ impl HiveError {
         self
     }
 
-    pub(crate) fn diagnostic(mut self, path: Option<&str>) -> Self {
-        if self.details.is_none() {
-            self.details = Some(ErrorDetails::Legacy {
-                diagnostics: [Diagnostic {
-                    code: self.code,
-                    severity: "error",
-                    path: path.map(str::to_owned),
-                    message: self.message.clone(),
-                }],
-            });
-        }
-        self
-    }
-
     pub(crate) fn record_violations(diagnostics: Vec<RecordDiagnostic>, truncated: bool) -> Self {
         Self {
             code: ErrorCode::ConstraintViolation,
@@ -275,7 +240,6 @@ mod tests {
             (ConcurrentChange, "CONCURRENT_CHANGE", 5),
             (DirtyConflict, "DIRTY_CONFLICT", 5),
             (Unauthorized, "UNAUTHORIZED", 6),
-            (AuthorityUnavailable, "AUTHORITY_UNAVAILABLE", 7),
             (ObjectUnavailable, "OBJECT_UNAVAILABLE", 7),
             (PolicyUnavailable, "POLICY_UNAVAILABLE", 7),
             (IoError, "IO_ERROR", 7),

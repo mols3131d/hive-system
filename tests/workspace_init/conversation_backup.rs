@@ -62,7 +62,7 @@ fn conversation_archives_restore_only_explicit_verified_queen_history() {
         let mut command = fixture.hive();
         command
             .env("XDG_STATE_HOME", &state)
-            .args(["--contract", "2", "--json", "--workspace"])
+            .args(["--json", "--workspace"])
             .arg(&root)
             .args(["backup", "create", "--destination", destination]);
         if include {
@@ -74,15 +74,7 @@ fn conversation_archives_restore_only_explicit_verified_queen_history() {
     let restore = |source: &str, target: &str, include: bool| {
         let mut command = fixture.hive();
         command.env("XDG_STATE_HOME", &restore_state).args([
-            "--contract",
-            "2",
-            "--json",
-            "backup",
-            "restore",
-            "--source",
-            source,
-            "--target",
-            target,
+            "--json", "backup", "restore", "--source", source, "--target", target,
         ]);
         if include {
             command.arg("--include-conversations");

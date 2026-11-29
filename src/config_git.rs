@@ -13,7 +13,7 @@ pub(crate) struct GitWorkspace {
     pub(crate) revision: Option<String>,
 }
 
-pub(crate) fn project_root(start: &Path) -> Result<Option<PathBuf>, HiveError> {
+fn repository_root(start: &Path) -> Result<Option<PathBuf>, HiveError> {
     let start = canonical_directory(start)?;
     let result = git(&start, ["rev-parse", "--show-toplevel"])?;
     if !result.status.success() {
@@ -62,7 +62,7 @@ fn worktree_git_dir(path: &Path) -> Result<PathBuf, HiveError> {
 
 pub(crate) fn verify_workspace(path: &Path) -> Result<GitWorkspace, HiveError> {
     let root = canonical_directory(path)?;
-    if project_root(&root)?.as_deref() != Some(&root) {
+    if repository_root(&root)?.as_deref() != Some(&root) {
         return Err(HiveError::new(
             ErrorCode::InvalidConfig,
             "The workspace path must identify a Git worktree root",
@@ -132,148 +132,6 @@ fn is_unborn(root: &Path) -> Result<bool, HiveError> {
     }
     let result = git(root, ["show-ref", "--exists", "--", name])?;
     Ok(result.status.code() == Some(2))
-}
-
-pub(crate) fn verify_remote(root: &Path, name: &str) -> Result<(), HiveError> {
-    let fetch_urls = remote_fetch_urls(root, name)?;
-    let [fetch] = fetch_urls.as_slice() else {
-        return Err(invalid_remote());
-    };
-    let push = git(root, ["remote", "get-url", "--push", "--all", "--", name])?;
-    if !push.status.success() || git_line(&push.stdout).filter(|url| valid_url(url)) != Some(fetch)
-    {
-        return Err(HiveError::new(
-            ErrorCode::InvalidConfig,
-            "The coordination remote must resolve to one matching fetch and push destination",
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn project_fetch_urls(root: &Path) -> Result<Vec<String>, HiveError> {
-    let configured = git(
-        root,
-        [
-            "config",
-            "--null",
-            "--name-only",
-            "--get-regexp",
-            r"^remote\..+\.url$",
-        ],
-    )?;
-    if !matches!(configured.status.code(), Some(0 | 1)) {
-        return Err(invalid_remote());
-    }
-
-    let mut seen = HashSet::new();
-    let mut urls = Vec::new();
-    for key in configured
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter(|key| !key.is_empty())
-    {
-        let name = std::str::from_utf8(key)
-            .ok()
-            .and_then(|key| key.strip_prefix("remote."))
-            .and_then(|key| key.strip_suffix(".url"))
-            .ok_or_else(invalid_remote)?;
-        if seen.insert(name) {
-            for url in remote_fetch_urls(root, name)? {
-                urls.push(String::from_utf8(url).map_err(|_| invalid_remote())?);
-            }
-        }
-    }
-    Ok(urls)
-}
-
-fn remote_fetch_urls(root: &Path, name: &str) -> Result<Vec<Vec<u8>>, HiveError> {
-    if name.is_empty() || name.bytes().any(|byte| byte.is_ascii_control()) {
-        return Err(invalid_remote());
-    }
-    // get-url can treat a configured remote's name as a URL when its url is missing.
-    let key = format!("remote.{name}.url");
-    let configured = git(root, ["config", "--null", "--get-all", &key])?;
-    if configured.status.code() == Some(1) {
-        return Ok(Vec::new());
-    }
-    if !configured.status.success() {
-        return Err(invalid_remote());
-    }
-    // An empty url resets the values Git read from earlier configuration sources.
-    let expected = configured
-        .stdout
-        .strip_suffix(b"\0")
-        .ok_or_else(invalid_remote)?
-        .rsplit(|byte| *byte == 0)
-        .take_while(|url| !url.is_empty())
-        .count();
-    if expected == 0 {
-        return Ok(Vec::new());
-    }
-    let fetch = git(root, ["remote", "get-url", "--all", "--", name])?;
-    if !fetch.status.success() {
-        return Err(invalid_remote());
-    }
-    let urls: Vec<_> = git_line(&fetch.stdout)
-        .ok_or_else(invalid_remote)?
-        .split(|byte| *byte == b'\n')
-        .collect();
-    // get-url separates values with newlines, which can also appear inside a URL.
-    if urls.len() != expected || !urls.iter().all(|url| valid_url(url)) {
-        return Err(invalid_remote());
-    }
-    Ok(urls.into_iter().map(<[u8]>::to_vec).collect())
-}
-
-fn valid_url(url: &[u8]) -> bool {
-    !url.iter().any(u8::is_ascii_control) && url.iter().any(|byte| !byte.is_ascii_whitespace())
-}
-
-fn invalid_remote() -> HiveError {
-    HiveError::new(
-        ErrorCode::InvalidConfig,
-        "Git could not verify the configured remote fetch destination",
-    )
-}
-
-pub(crate) fn is_tracked(root: &Path, relative: &Path) -> Result<bool, HiveError> {
-    let path = relative_git_path(relative)?;
-    let result = execute(
-        git_command(root)
-            .args(["--literal-pathspecs", "ls-files", "-z", "--"])
-            .arg(path),
-    )?;
-    if !result.status.success() {
-        return Err(HiveError::new(
-            ErrorCode::IoError,
-            "Git could not inspect the configuration path in the index",
-        ));
-    }
-    Ok(result
-        .stdout
-        .split(|byte| *byte == 0)
-        .any(|entry| entry == path.as_encoded_bytes()))
-}
-
-pub(crate) fn is_ignored(root: &Path, relative: &Path) -> Result<bool, HiveError> {
-    let path = relative_git_path(relative)?;
-    // check-ignore rejects literal pathspec mode. Callers use fixed relative paths.
-    if path.as_encoded_bytes().starts_with(b":") {
-        return Err(invalid_relative_path());
-    }
-    let result = execute(
-        git_command(root)
-            .args(["check-ignore", "--quiet", "--"])
-            .arg(path),
-    )?;
-    match result.status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => Err(HiveError::new(
-            ErrorCode::IoError,
-            "Git could not check whether the project configuration path is ignored",
-        )),
-    }
 }
 
 pub(crate) fn read_blob(
@@ -1162,25 +1020,6 @@ fn disable_status_filters(mut config: Command, command: &mut Command) -> Result<
         command.args(["-c", &format!("{key}={value}")]);
     }
     Ok(())
-}
-
-pub(crate) fn status(root: &Path) -> Result<bool, HiveError> {
-    let mut command = git_command(root);
-    disable_status_filters(git_command(root), &mut command)?;
-    let result = execute(command.args([
-        "status",
-        "--porcelain=v1",
-        "-z",
-        "--untracked-files=normal",
-        "--ignore-submodules=dirty",
-    ]))?;
-    if !result.status.success() {
-        return Err(HiveError::new(
-            ErrorCode::IoError,
-            "Git could not inspect workspace status locally",
-        ));
-    }
-    Ok(!result.stdout.is_empty())
 }
 
 fn canonical_directory(path: &Path) -> Result<PathBuf, HiveError> {

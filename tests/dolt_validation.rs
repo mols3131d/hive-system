@@ -275,8 +275,6 @@ impl Fixture {
     fn validate(&self, workspace_id: &str, password: &str, port: u16) -> Output {
         self.run_hive(
             &[
-                "--contract",
-                "2",
                 "--json",
                 "validate",
                 "--all",
@@ -1008,8 +1006,6 @@ fn workspace_status_checks_committed_identity_independently_of_registration() {
     let status = |workspace_id: &str| {
         fixture.run_hive(
             &[
-                "--contract",
-                "2",
                 "--json",
                 "workspace",
                 "status",

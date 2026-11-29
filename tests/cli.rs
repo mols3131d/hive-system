@@ -5,21 +5,15 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const TASK: &str = "project-fixture/task-fixture";
 const REVISION: &str = "1111111111111111111111111111111111111111";
 const WORKSPACE: &str = "workspace-fixture";
 const PROJECT: &str = "project-fixture";
-const PROJECT_ROOT: &str = "project-root-fixture";
-const ARTIFACT: &str = "artifact-fixture";
 const BOT: &str = "bot-fixture";
 const FILE: &str = "input-fixture.md";
-const CLAIM: &str = "claim-fixture";
-const CONTENT_TOKEN: &str =
-    "sha256:2222222222222222222222222222222222222222222222222222222222222222";
 
 const READ_COMMANDS: &[(&str, &[&str])] = &[
     ("validate", &["validate"]),
-    ("task show", &["task", "show", TASK]),
+    ("issue show", &["issue", "show", "#1"]),
 ];
 
 struct Sandbox(PathBuf);
@@ -78,7 +72,7 @@ fn assert_json_failure(output: &Output, args: &[&str], command: &str, code: &str
         panic!("hive {args:?} did not print one JSON value: {error}\nstdout: {stdout}\nstderr: {stderr}")
     });
     let result = result.as_object().expect("JSON failure is an object");
-    assert_eq!(result["schema_version"], 1, "hive {args:?}");
+    assert_eq!(result["schema_version"], 2, "hive {args:?}");
     assert_eq!(result["ok"], false, "hive {args:?}");
     assert_eq!(result["command"], command, "hive {args:?}");
     assert_eq!(result["error"]["code"], code, "hive {args:?}");
@@ -102,7 +96,29 @@ fn top_level_help_and_version_run_without_a_workspace() {
         let help = String::from_utf8(output.stdout).unwrap();
         assert!(help.contains("Usage: hive"), "{help}");
         assert!(help.contains("--workspace"), "{help}");
-        assert!(!help.contains("\n  issue "), "{help}");
+        for domain in [
+            "issue",
+            "workspace",
+            "conversation",
+            "backup",
+            "project",
+            "artifact",
+            "resource",
+            "label",
+            "operation",
+        ] {
+            assert!(help.contains(&format!("\n  {domain} ")), "{help}");
+        }
+        for obsolete in [
+            "\n  task ",
+            "\n  memory ",
+            "--contract",
+            "--at ",
+            "--authority",
+            "--project-root",
+        ] {
+            assert!(!help.contains(obsolete), "{help}");
+        }
         assert!(output.stderr.is_empty(), "hive {args:?}");
     }
     for args in [["--version"].as_slice(), &["--format=json", "--version"]] {
@@ -120,35 +136,11 @@ fn top_level_help_and_version_run_without_a_workspace() {
 #[test]
 fn explicit_dolt_validation_refuses_ambiguous_selection_without_touching_config() {
     let sandbox = Sandbox::new();
-    assert_json_failure(
-        &sandbox.run(&["--json", "--contract", "1", "validate"]),
-        &["--json", "--contract", "1", "validate"],
-        "validate",
-        "NOT_IMPLEMENTED",
-        7,
-    );
-    assert_json_failure(
-        &sandbox.run(&["--json", "validate", "--all"]),
-        &["--json", "validate", "--all"],
-        "validate",
-        "INVALID_ARGUMENT",
-        2,
-    );
     for args in [
-        &["--json", "--contract", "2", "validate"][..],
+        &["--json", "validate"][..],
+        &["--json", "validate", "--all", "--workspace", WORKSPACE],
         &[
             "--json",
-            "validate",
-            "--contract",
-            "2",
-            "--all",
-            "--workspace",
-            WORKSPACE,
-        ],
-        &[
-            "--json",
-            "--contract",
-            "2",
             "validate",
             "--all",
             "--database",
@@ -167,19 +159,6 @@ fn explicit_dolt_validation_refuses_ambiguous_selection_without_touching_config(
         assert!(output.stderr.is_empty(), "{args:?}");
     }
 
-    let output = sandbox.run(&[
-        "--json",
-        "--contract",
-        "2",
-        "config",
-        "show",
-        "--scope",
-        "user",
-    ]);
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(output.status.code(), Some(7), "{report}");
-    assert_eq!(report["schema_version"], 2);
-    assert_eq!(report["error"]["code"], "NOT_IMPLEMENTED");
     sandbox.assert_empty();
 }
 
@@ -187,16 +166,9 @@ fn explicit_dolt_validation_refuses_ambiguous_selection_without_touching_config(
 fn context_resolve_rejects_parent_options_with_the_requested_v2_envelope() {
     let sandbox = Sandbox::new();
     for args in [
-        &["context", "--contract", "2", "resolve", "--json"][..],
-        &["--contract", "2", "context", "--json", "resolve"],
-        &["context", "--contract=2", "--format=json", "resolve"],
-        &[
-            "--json",
-            "context",
-            "--workspace=fixture",
-            "resolve",
-            "--contract=2",
-        ],
+        &["context", "--json", "resolve"][..],
+        &["context", "--format=json", "resolve"],
+        &["--json", "context", "--workspace=fixture", "resolve"],
     ] {
         let output = sandbox.run(args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
@@ -218,8 +190,8 @@ fn context_resolve_rejects_parent_options_with_the_requested_v2_envelope() {
     }
 
     for args in [
-        &["--contract=2", "context", "--workspace=--json", "resolve"][..],
-        &["--contract=2", "context", "resolve", "--", "--json"],
+        &["context", "--workspace=--json", "resolve"][..],
+        &["context", "resolve", "--", "--json"],
     ] {
         let output = sandbox.run(args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
@@ -229,10 +201,15 @@ fn context_resolve_rejects_parent_options_with_the_requested_v2_envelope() {
 
     for args in [
         &["--json", "context", "--workspace=--contract=2", "resolve"][..],
-        &["--json", "context", "resolve", "--", "--contract=2"],
-        &["--json", "context", "--contract=1", "resolve"],
+        &["--json", "context", "resolve", "--"],
     ] {
-        assert_json_failure(&sandbox.run(args), args, "context", "INVALID_ARGUMENT", 2);
+        assert_json_failure(
+            &sandbox.run(args),
+            args,
+            "context resolve",
+            "INVALID_ARGUMENT",
+            2,
+        );
     }
     sandbox.assert_empty();
 }
@@ -242,13 +219,13 @@ fn unknown_context_resolve_option_preserves_v2_errors_and_literal_boundaries() {
     let sandbox = Sandbox::new();
     let command = ["context", "resolve"];
     for (prefix, options) in [
-        (&["--contract", "2"][..], &["--unknown", "--json"][..]),
-        (&[], &["--unknown", "--contract", "2", "--json"]),
-        (&[], &["--unknown=--contract=1", "--contract=2", "--json"]),
-        (&[], &["--unknown=--", "--contract=2", "--format=json"]),
-        (&[], &["--unknown", "--typo", "--contract=2", "--json"]),
-        (&["--contract=2"], &["-x", "--json"]),
-        (&[], &["-xyz", "--unknown", "--contract=2", "--format=json"]),
+        (&[][..], &["--unknown", "--json"][..]),
+        (&[], &["--unknown", "--json"]),
+        (&[], &["--unknown=--contract=1", "--json"]),
+        (&[], &["--unknown=--", "--format=json"]),
+        (&[], &["--unknown", "--typo", "--json"]),
+        (&[], &["-x", "--json"]),
+        (&[], &["-xyz", "--unknown", "--format=json"]),
         (
             &[],
             &[
@@ -256,7 +233,6 @@ fn unknown_context_resolve_option_preserves_v2_errors_and_literal_boundaries() {
                 "-x",
                 "--typo",
                 "--typo=--json",
-                "--contract=2",
                 "--json",
                 "--",
             ],
@@ -283,16 +259,16 @@ fn unknown_context_resolve_option_preserves_v2_errors_and_literal_boundaries() {
     }
 
     for options in [
-        &["--unknown=--json", "--contract=2"][..],
-        &["--unknown", "--contract=2", "--", "--json"],
-        &["--", "--unknown", "--contract=2", "--json"],
-        &["--unknown", "detached", "--contract=2", "--json"],
-        &["-x", "detached", "--contract=2", "--json"],
-        &["-xy=--json", "--contract=2"],
-        &["-x--json", "--contract=2"],
-        &["-xy", "--workspace=--json", "--contract=2"],
-        &["-x", "--workspace", "--json", "--contract=2"],
-        &["-xy", "--typo", "--contract=2", "--", "--json"],
+        &["--unknown=--json"][..],
+        &["--unknown", "--", "--json"],
+        &["--", "--unknown", "--json"],
+        &["--unknown", "detached", "--json"],
+        &["-x", "detached", "--json"],
+        &["-xy=--json"],
+        &["-x--json"],
+        &["-xy", "--workspace=--json"],
+        &["-x", "--workspace", "--json"],
+        &["-xy", "--typo", "--", "--json"],
     ] {
         let args = [&command[..], options].concat();
         let output = sandbox.run(&args);
@@ -301,54 +277,6 @@ fn unknown_context_resolve_option_preserves_v2_errors_and_literal_boundaries() {
         assert!(!output.stderr.is_empty(), "{args:?}");
     }
 
-    let args = ["--json", "context", "resolve", "--unknown=--contract=2"];
-    assert_json_failure(&sandbox.run(&args), &args, "context", "INVALID_ARGUMENT", 2);
-    for args in [
-        &["--json", "context", "resolve", "-xy=--contract=2"][..],
-        &[
-            "--json",
-            "context",
-            "resolve",
-            "-xy",
-            "--workspace=--contract=2",
-        ],
-        &["--json", "context", "resolve", "-xy", "--", "--contract=2"],
-        &[
-            "--contract=1",
-            "--json",
-            "context",
-            "resolve",
-            "-xyz",
-            "--unknown",
-        ],
-    ] {
-        let output = sandbox.run(args);
-        assert_json_failure(&output, args, "context", "INVALID_ARGUMENT", 2);
-        assert_eq!(
-            output.stdout,
-            b"{\"schema_version\":1,\"ok\":false,\"command\":\"context\",\"error\":{\"code\":\"INVALID_ARGUMENT\",\"message\":\"An argument or command is not recognized.\"},\"warnings\":[]}\n",
-            "{args:?}",
-        );
-    }
-    let args = [
-        "--contract=1",
-        "context",
-        "resolve",
-        "-xyz",
-        "--unknown",
-        "--json",
-    ];
-    let output = sandbox.run(&args);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert_eq!(
-        output.stderr,
-        b"error: An argument or command is not recognized.\n\nUsage: hive context [OPTIONS]\n",
-    );
-    let help = sandbox.run(&["context", "--help"]);
-    assert!(help.status.success());
-    assert!(help.stderr.is_empty());
-    assert!(!String::from_utf8(help.stdout).unwrap().contains("resolve"));
     sandbox.assert_empty();
 }
 
@@ -360,7 +288,7 @@ fn context_resolve_unknown_option_recovery_has_a_retry_limit() {
         let args: Vec<_> = ["context", "resolve"]
             .into_iter()
             .chain(unknown[..count].iter().map(String::as_str))
-            .chain(["--contract=2", "--json"])
+            .chain(["--json"])
             .collect();
         let output = sandbox.run(&args);
         assert_eq!(output.status.code(), Some(2), "{count} unknown options");
@@ -390,11 +318,11 @@ fn malformed_dolt_port_preserves_the_explicit_contract_and_format() {
         "01900000-0000-7000-8000-000000000001",
     ];
     for (prefix, options) in [
-        (&["--json"][..], &["--contract", "2", "--port", "0"][..]),
-        (&["--json"], &["--port", "0", "--contract", "2"]),
-        (&[], &["--port", "0", "--json", "--contract", "2"]),
-        (&["--json"], &["--port", "-1", "--contract", "2"]),
-        (&["--json"], &["--port=-1", "--contract", "2"]),
+        (&["--json"][..], &["--port", "0"][..]),
+        (&["--json"], &["--port", "0"]),
+        (&[], &["--port", "0", "--json"]),
+        (&["--json"], &["--port", "-1"]),
+        (&["--json"], &["--port=-1"]),
     ] {
         let args = [prefix, &target, options].concat();
         let output = sandbox.run(&args);
@@ -413,202 +341,11 @@ fn malformed_dolt_port_preserves_the_explicit_contract_and_format() {
         assert!(output.stderr.is_empty(), "{args:?}");
     }
 
-    let args = [&target[..], &["--port=--json", "--contract", "2"]].concat();
+    let args = [&target[..], &["--port=--json"]].concat();
     let output = sandbox.run(&args);
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     assert!(!output.stderr.is_empty());
-    sandbox.assert_empty();
-}
-
-#[test]
-fn recognized_commands_accept_matching_globals_and_report_unavailable_operations() {
-    let sandbox = Sandbox::new();
-    let commands: &[(&str, &[&str])] = &[
-        ("validate", &["validate", "--all-projects"]),
-        ("config bind", &["config", "bind"]),
-        ("project list", &["project", "list"]),
-        ("project show", &["project", "show", PROJECT]),
-        ("task list", &["task", "list"]),
-        ("task show", &["task", "show", TASK]),
-        ("task context", &["task", "context", TASK]),
-        ("task create", &["task", "create", TASK, "--file", FILE]),
-        (
-            "task select",
-            &["task", "select", TASK, "--expected-revision", REVISION],
-        ),
-        (
-            "task claim",
-            &[
-                "task",
-                "claim",
-                TASK,
-                "--holder",
-                "worker-fixture",
-                "--expected-revision",
-                REVISION,
-            ],
-        ),
-        (
-            "task release",
-            &[
-                "task",
-                "release",
-                TASK,
-                "--claim-id",
-                CLAIM,
-                "--status",
-                "review",
-                "--expected-revision",
-                REVISION,
-                "--note-file",
-                FILE,
-            ],
-        ),
-        (
-            "task transfer",
-            &[
-                "task",
-                "transfer",
-                TASK,
-                "--claim-id",
-                CLAIM,
-                "--to",
-                "worker-fixture",
-                "--status",
-                "todo",
-                "--expected-revision",
-                REVISION,
-                "--note-file",
-                FILE,
-            ],
-        ),
-        (
-            "task recover",
-            &[
-                "task",
-                "recover",
-                TASK,
-                "--claim-id",
-                CLAIM,
-                "--status",
-                "todo",
-                "--expected-revision",
-                REVISION,
-                "--evidence-file",
-                FILE,
-            ],
-        ),
-        (
-            "task accept",
-            &[
-                "task",
-                "accept",
-                TASK,
-                "--expected-revision",
-                REVISION,
-                "--outcome-file",
-                FILE,
-            ],
-        ),
-        (
-            "task archive",
-            &["task", "archive", TASK, "--expected-revision", REVISION],
-        ),
-        (
-            "task cancel",
-            &[
-                "task",
-                "cancel",
-                TASK,
-                "--expected-revision",
-                REVISION,
-                "--outcome-file",
-                FILE,
-            ],
-        ),
-        (
-            "task reopen",
-            &[
-                "task",
-                "reopen",
-                TASK,
-                "--expected-revision",
-                REVISION,
-                "--note-file",
-                FILE,
-            ],
-        ),
-        (
-            "task update",
-            &[
-                "task",
-                "update",
-                TASK,
-                "--if-match",
-                CONTENT_TOKEN,
-                "--status",
-                "review",
-            ],
-        ),
-        ("artifact list", &["artifact", "list", "--standalone"]),
-        (
-            "artifact show",
-            &["artifact", "show", ARTIFACT, "--task", TASK],
-        ),
-        (
-            "artifact add",
-            &["artifact", "add", ARTIFACT, "--file", FILE, "--standalone"],
-        ),
-        (
-            "artifact update",
-            &[
-                "artifact",
-                "update",
-                ARTIFACT,
-                "--file",
-                FILE,
-                "--if-match",
-                CONTENT_TOKEN,
-                "--standalone",
-            ],
-        ),
-        ("directive list", &["directive", "list"]),
-        (
-            "directive show",
-            &["directive", "show", "directive-fixture"],
-        ),
-        ("bot list", &["bot", "list"]),
-        ("bot show", &["bot", "show", BOT]),
-        ("memory list", &["memory", "list", BOT]),
-        ("memory show", &["memory", "show", BOT, "topic-fixture"]),
-    ];
-    let before = [
-        "--json",
-        "--format=json",
-        "--workspace",
-        WORKSPACE,
-        "--project",
-        PROJECT,
-        "--project-root",
-        PROJECT_ROOT,
-    ];
-    let after = [
-        "--json",
-        "--format",
-        "json",
-        "--workspace",
-        WORKSPACE,
-        "--project",
-        PROJECT,
-        "--project-root",
-        PROJECT_ROOT,
-    ];
-    for &(command, leaf) in commands {
-        let args = [before.as_slice(), leaf, &after].concat();
-        let output = sandbox.run(&args);
-        assert_json_failure(&output, &args, command, "NOT_IMPLEMENTED", 7);
-    }
     sandbox.assert_empty();
 }
 
@@ -618,8 +355,6 @@ fn value_options_preserve_every_occurrence_at_each_command_depth() {
     let values = [
         ("--workspace", WORKSPACE, "different-workspace-fixture"),
         ("--project", PROJECT, "different-project-fixture"),
-        ("--project-root", PROJECT_ROOT, "different-root-fixture"),
-        ("--at", REVISION, "2222222222222222222222222222222222222222"),
     ];
     for &(command, leaf) in READ_COMMANDS {
         for (option, first, second) in values {
@@ -633,7 +368,14 @@ fn value_options_preserve_every_occurrence_at_each_command_depth() {
             ] {
                 let args = [&["--json"], before, leaf, after].concat();
                 let output = sandbox.run(&args);
-                assert_json_failure(&output, &args, command, "NOT_IMPLEMENTED", 7);
+                assert_json_failure(&output, &args, command, "INVALID_ARGUMENT", 2);
+                let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert!(
+                    !report["error"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Conflicting")
+                );
             }
             for (before, after) in [
                 (conflict.as_slice(), [].as_slice()),
@@ -676,146 +418,11 @@ fn incompatible_output_options_keep_json_in_both_positions() {
 }
 
 #[test]
-fn incompatible_read_views_fail_in_both_positions() {
-    let sandbox = Sandbox::new();
-    let conflicts: &[(&[&str], &[&str])] = &[
-        (&["--at", REVISION, "--authority"], &[]),
-        (&[], &["--authority", "--at", REVISION]),
-        (&["--at", REVISION], &["--authority"]),
-        (&["--authority"], &["--at", REVISION]),
-    ];
-    for &(command, leaf) in READ_COMMANDS {
-        for &(before, after) in conflicts {
-            let args = [&["--json"], before, leaf, after].concat();
-            let output = sandbox.run(&args);
-            assert_json_failure(&output, &args, command, "INVALID_ARGUMENT", 2);
-        }
-    }
-}
-
-#[test]
-fn validation_compares_against_a_local_candidate_view() {
-    let sandbox = Sandbox::new();
-    let comparison = ["validate", "--all-projects", "--against", REVISION];
-    for (before, after) in [
-        (["--authority"].as_slice(), [].as_slice()),
-        (&[], &["--authority"]),
-    ] {
-        let args = [&["--json"], before, &comparison, after].concat();
-        let output = sandbox.run(&args);
-        assert_json_failure(&output, &args, "validate", "INVALID_ARGUMENT", 2);
-    }
-    for candidate in [
-        [].as_slice(),
-        &["--at", "2222222222222222222222222222222222222222"],
-    ] {
-        let args = [&["--json"], comparison.as_slice(), candidate].concat();
-        let output = sandbox.run(&args);
-        assert_json_failure(&output, &args, "validate", "NOT_IMPLEMENTED", 7);
-    }
-    sandbox.assert_empty();
-}
-
-#[test]
-fn mutations_reject_read_views_with_an_argument_failure() {
-    let sandbox = Sandbox::new();
-    let mutations: &[(&str, &[&str])] = &[
-        (
-            "config bind",
-            &[
-                "config",
-                "bind",
-                "--workspace",
-                WORKSPACE,
-                "--project",
-                PROJECT,
-            ],
-        ),
-        ("task create", &["task", "create", TASK, "--file", FILE]),
-        (
-            "artifact add",
-            &["artifact", "add", ARTIFACT, "--file", FILE, "--standalone"],
-        ),
-    ];
-    for &(command, leaf) in mutations {
-        for view in [["--at", REVISION].as_slice(), &["--authority"]] {
-            for (before, after) in [(view, [].as_slice()), (&[], view)] {
-                let args = [&["--json"], before, leaf, after].concat();
-                let output = sandbox.run(&args);
-                assert_json_failure(&output, &args, command, "INVALID_ARGUMENT", 2);
-            }
-        }
-    }
-    sandbox.assert_empty();
-}
-
-#[test]
-fn malformed_command_arguments_fail_with_specific_usage_on_stderr() {
-    let sandbox = Sandbox::new();
-    let invalid: &[(&str, &[&str])] = &[
-        ("task", &["task", "--workspace", WORKSPACE, "show", TASK]),
-        ("task show", &["task", "show"]),
-        ("task show", &["task", "show", TASK, "--all-projects"]),
-        (
-            "task show",
-            &["task", "show", TASK, "extra-fixture-argument"],
-        ),
-        ("task select", &["task", "select", TASK]),
-        (
-            "artifact add",
-            &["artifact", "add", ARTIFACT, "--standalone"],
-        ),
-    ];
-    for &(command, args) in invalid {
-        let output = sandbox.run(args);
-        assert_eq!(output.status.code(), Some(2), "hive {args:?}");
-        assert!(output.stdout.is_empty(), "hive {args:?}");
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(
-            stderr.contains(&format!("Usage: hive {command}")),
-            "hive {args:?}: {stderr}"
-        );
-    }
-    sandbox.assert_empty();
-}
-
-#[test]
-fn a_recognized_json_selection_survives_leaf_argument_errors() {
-    let sandbox = Sandbox::new();
-    for args in [
-        ["--json", "task", "show"].as_slice(),
-        &["task", "show", "--format=json"],
-        &["task", "show", TASK, "--json", "--all-projects"],
-    ] {
-        let output = sandbox.run(args);
-        assert_json_failure(&output, args, "task show", "INVALID_ARGUMENT", 2);
-    }
-    sandbox.assert_empty();
-}
-
-#[test]
-fn text_operation_failure_uses_stderr() {
-    let sandbox = Sandbox::new();
-    for args in [
-        ["validate"].as_slice(),
-        &["--format", "text", "validate", "--format=text"],
-    ] {
-        let output = sandbox.run(args);
-        assert_eq!(output.status.code(), Some(7), "hive {args:?}");
-        assert!(output.stdout.is_empty(), "hive {args:?}");
-        assert!(
-            !String::from_utf8(output.stderr).unwrap().trim().is_empty(),
-            "hive {args:?}"
-        );
-    }
-}
-
-#[test]
-fn dolt_issue_show_requires_contract_2_and_validates_explicit_target_and_selector() {
+fn issue_show_validates_explicit_target_and_selector() {
     let sandbox = Sandbox::new();
     let uuid = "01900000-0000-7000-8000-000000000010";
 
-    let help = sandbox.run(&["--contract", "2", "issue", "show", "--help"]);
+    let help = sandbox.run(&["issue", "show", "--help"]);
     assert_eq!(help.status.code(), Some(0));
     let help_text = String::from_utf8(help.stdout).unwrap();
     assert!(help_text.contains("Usage: hive issue show"), "{help_text}");
@@ -825,25 +432,10 @@ fn dolt_issue_show_requires_contract_2_and_validates_explicit_target_and_selecto
     assert!(help.stderr.is_empty());
 
     for args in [
-        ["--json", "issue", "show", "#1"].as_slice(),
-        &["--json", "--contract", "1", "issue", "show", uuid],
-    ] {
-        assert_json_failure(
-            &sandbox.run(args),
-            args,
-            "issue show",
-            "INVALID_ARGUMENT",
-            2,
-        );
-    }
-
-    for args in [
-        ["--json", "--contract", "2", "issue", "show"].as_slice(),
-        &["--json", "--contract", "2", "issue", "show", "#1"],
+        ["--json", "issue", "show"].as_slice(),
+        &["--json", "issue", "show", "#1"],
         &[
             "--json",
-            "--contract",
-            "2",
             "--workspace",
             WORKSPACE,
             "issue",
@@ -858,8 +450,6 @@ fn dolt_issue_show_requires_contract_2_and_validates_explicit_target_and_selecto
         ],
         &[
             "--json",
-            "--contract",
-            "2",
             "--project",
             PROJECT,
             "issue",
@@ -874,24 +464,6 @@ fn dolt_issue_show_requires_contract_2_and_validates_explicit_target_and_selecto
         ],
         &[
             "--json",
-            "--contract",
-            "2",
-            "--at",
-            REVISION,
-            "issue",
-            "show",
-            "#1",
-            "--workspace-id",
-            uuid,
-            "--database",
-            "fixture_db",
-            "--port",
-            "3307",
-        ],
-        &[
-            "--json",
-            "--contract",
-            "2",
             "issue",
             "show",
             "#1",
@@ -905,8 +477,6 @@ fn dolt_issue_show_requires_contract_2_and_validates_explicit_target_and_selecto
         ],
         &[
             "--json",
-            "--contract",
-            "2",
             "issue",
             "show",
             "#1",
@@ -919,8 +489,6 @@ fn dolt_issue_show_requires_contract_2_and_validates_explicit_target_and_selecto
         ],
         &[
             "--json",
-            "--contract",
-            "2",
             "issue",
             "show",
             "#1",
@@ -951,8 +519,6 @@ fn dolt_issue_show_requires_contract_2_and_validates_explicit_target_and_selecto
             "fixture_db",
             "--port",
             "3307",
-            "--contract",
-            "2",
             "--json",
         ];
         let output = sandbox.run(&args);
@@ -974,8 +540,6 @@ fn dolt_issue_show_requires_contract_2_and_validates_explicit_target_and_selecto
     ] {
         let args = [
             "--json",
-            "--contract",
-            "2",
             "issue",
             "show",
             bad_selector,
@@ -999,18 +563,8 @@ fn dolt_issue_show_requires_contract_2_and_validates_explicit_target_and_selecto
 }
 
 #[test]
-fn dolt_issue_queries_require_one_explicit_scope_and_preserve_v1_help() {
+fn issue_queries_require_one_explicit_scope_and_show_help() {
     let sandbox = Sandbox::new();
-    let default = sandbox.run(&["--help"]);
-    let v1 = sandbox.run(&["--contract", "1", "--help"]);
-    assert_eq!(default.status.code(), Some(0));
-    assert_eq!(default.stdout, v1.stdout);
-    assert!(
-        !String::from_utf8(default.stdout)
-            .unwrap()
-            .contains("Inspect Issues")
-    );
-
     for view in ["list", "ready", "blocked"] {
         let command = format!("issue {view}");
         let leaf = sandbox.run(&["issue", view, "--help"]);
@@ -1021,18 +575,16 @@ fn dolt_issue_queries_require_one_explicit_scope_and_preserve_v1_help() {
             assert!(help.contains(option), "{help}");
         }
 
-        let v1_list = ["--json", "issue", view, "--all"];
+        let missing_target = ["--json", "issue", view, "--all"];
         assert_json_failure(
-            &sandbox.run(&v1_list),
-            &v1_list,
+            &sandbox.run(&missing_target),
+            &missing_target,
             &command,
             "INVALID_ARGUMENT",
             2,
         );
 
         let target = [
-            "--contract",
-            "2",
             "--json",
             "issue",
             view,
@@ -1088,7 +640,7 @@ fn malformed_dolt_list_project_preserves_late_v2_and_json_options() {
         "3307",
     ];
     let malformed = "01900000-0000-7000-8000-00000000000A";
-    let selection = ["--project", malformed, "--contract", "2", "--json"];
+    let selection = ["--project", malformed, "--json"];
     for args in [
         [target.as_slice(), &selection].concat(),
         [selection.as_slice(), &target].concat(),
@@ -1109,7 +661,7 @@ fn malformed_dolt_list_project_preserves_late_v2_and_json_options() {
         assert!(output.stderr.is_empty(), "{args:?}");
     }
 
-    let args = [target.as_slice(), &["--project=--json", "--contract", "2"]].concat();
+    let args = [target.as_slice(), &["--project=--json"]].concat();
     let output = sandbox.run(&args);
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
@@ -1141,11 +693,7 @@ fn malformed_dolt_config_scope_preserves_late_v2_and_json_options() {
         ("--project", "-1"),
         ("--project", "01900000-0000-7000-8000-00000000000A"),
     ] {
-        let args = [
-            command.as_slice(),
-            &[flag, value, "--contract", "2", "--json"],
-        ]
-        .concat();
+        let args = [command.as_slice(), &[flag, value, "--json"]].concat();
         assert_scope_error(&args, flag);
     }
 
@@ -1153,7 +701,7 @@ fn malformed_dolt_config_scope_preserves_late_v2_and_json_options() {
         ("--area", "--area=--json", "--area=--contract"),
         ("--project", "--project=--json", "--project=--contract"),
     ] {
-        let args = [command.as_slice(), &[json_literal, "--contract", "2"]].concat();
+        let args = [command.as_slice(), &[json_literal]].concat();
         let output = sandbox.run(&args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
@@ -1161,42 +709,14 @@ fn malformed_dolt_config_scope_preserves_late_v2_and_json_options() {
         assert!(stderr.contains("UUIDv7"), "{args:?}");
         assert!(!stderr.contains("--json"), "{args:?}");
 
-        let args = [
-            command.as_slice(),
-            &[contract_literal, "--contract", "2", "--json"],
-        ]
-        .concat();
+        let args = [command.as_slice(), &[contract_literal, "--json"]].concat();
         assert_scope_error(&args, flag);
     }
 }
 
 #[test]
-fn bot_metadata_has_explicit_v2_selection_and_preserves_v1_parsing() {
+fn bot_metadata_requires_an_explicit_target() {
     let sandbox = Sandbox::new();
-    for (command, args) in [
-        ("bot list", &["bot", "list"][..]),
-        (
-            "bot list",
-            &["bot", "list", "--limit", "500", "--after", "legacy-key"][..],
-        ),
-        ("bot show", &["bot", "show", BOT]),
-        ("memory show", &["memory", "show", BOT]),
-    ] {
-        let mut flags = vec!["--json"];
-        flags.extend(args);
-        assert_json_failure(&sandbox.run(&flags), &flags, command, "NOT_IMPLEMENTED", 7);
-    }
-
-    for (command, args) in [
-        ("bot list", &["bot", "list", "--limit", "501"][..]),
-        ("bot list", &["bot", "list", "--after="]),
-        ("bot show", &["bot", "show", "Invalid_Bot"]),
-    ] {
-        let mut flags = vec!["--contract", "1", "--json"];
-        flags.extend(args);
-        assert_json_failure(&sandbox.run(&flags), &flags, command, "INVALID_ARGUMENT", 2);
-    }
-
     for (command, args) in [
         ("bot list", &["bot", "list", "--status", "retired"][..]),
         (
@@ -1231,7 +751,7 @@ fn bot_metadata_has_explicit_v2_selection_and_preserves_v1_parsing() {
         (&["show", "01900000-0000-4000-8000-00000000000a"], true),
         (&["show", "01900000-0000-7000-8000-00000000000A"], true),
     ] {
-        let mut flags = vec!["--contract", "2", "--json", "bot"];
+        let mut flags = vec!["--json", "bot"];
         flags.extend(args);
         if explicit_target {
             flags.extend(target);
@@ -1244,71 +764,6 @@ fn bot_metadata_has_explicit_v2_selection_and_preserves_v1_parsing() {
         assert_eq!(result["command"], format!("bot {}", args[0]));
         assert_eq!(result["error"]["code"], "INVALID_ARGUMENT");
     }
-    sandbox.assert_empty();
-}
-
-#[test]
-fn v1_bot_help_matches_the_reviewed_cli() {
-    let sandbox = Sandbox::new();
-    // Captured from e4749287044a71ec752f8539c51e77dfbbfe5ba0.
-    let expected = concat!(
-        "List or inspect registered Manager Bots\n",
-        "\n",
-        "Usage: hive bot <COMMAND>\n",
-        "\n",
-        "Commands:\n",
-        "  list  List registered Manager Bots\n",
-        "  show  Show a registered Bot's identity and routing metadata\n",
-        "  help  Print this message or the help of the given subcommand(s)\n",
-        "\n",
-        "Options:\n",
-        "  -h, --help  Print help\n",
-        "List registered Manager Bots\n",
-        "\n",
-        "Usage: hive bot list [OPTIONS]\n",
-        "\n",
-        "Options:\n",
-        "      --limit <LIMIT>        [default: 50]\n",
-        "      --after <KEY>          \n",
-        "      --contract <VERSION>   Select the CLI contract version [possible values: 1, 2]\n",
-        "      --workspace <PATH>     Select the Hive workspace\n",
-        "      --project <ID>         Select the project or reserved scope\n",
-        "      --project-root <PATH>  Select the Git project root\n",
-        "      --format <FORMAT>      Set the output format [possible values: text, json]\n",
-        "      --json                 Use JSON output\n",
-        "      --at <COMMIT>          Read a snapshot at a full local commit object ID\n",
-        "      --authority            Check the selected workspace's authority for this read\n",
-        "  -h, --help                 Print help\n",
-        "Show a registered Bot's identity and routing metadata\n",
-        "\n",
-        "Usage: hive bot show [OPTIONS] <BOT-ID>\n",
-        "\n",
-        "Arguments:\n",
-        "  <BOT-ID>  \n",
-        "\n",
-        "Options:\n",
-        "      --contract <VERSION>   Select the CLI contract version [possible values: 1, 2]\n",
-        "      --workspace <PATH>     Select the Hive workspace\n",
-        "      --project <ID>         Select the project or reserved scope\n",
-        "      --project-root <PATH>  Select the Git project root\n",
-        "      --format <FORMAT>      Set the output format [possible values: text, json]\n",
-        "      --json                 Use JSON output\n",
-        "      --at <COMMIT>          Read a snapshot at a full local commit object ID\n",
-        "      --authority            Check the selected workspace's authority for this read\n",
-        "  -h, --help                 Print help\n",
-    );
-    let mut actual = Vec::new();
-    for args in [
-        &["bot", "--help"][..],
-        &["bot", "list", "--help"],
-        &["bot", "show", "--help"],
-    ] {
-        let output = sandbox.run(args);
-        assert!(output.status.success(), "{args:?}");
-        assert!(output.stderr.is_empty(), "{args:?}");
-        actual.extend(output.stdout);
-    }
-    assert_eq!(String::from_utf8(actual).unwrap(), expected);
     sandbox.assert_empty();
 }
 
@@ -1357,16 +812,9 @@ fn malformed_dolt_bot_arguments_preserve_trailing_contract_and_format() {
         (&["list", "--cursor=-1"], "STALE_CURSOR", 5),
         (&["list", "--status", "-1"], "INVALID_ARGUMENT", 2),
         (&["list", "--status=-1"], "INVALID_ARGUMENT", 2),
-        (&["list", "--after="], "INVALID_ARGUMENT", 2),
     ] {
         let (leaf, options) = options.split_first().unwrap();
-        let args = [
-            &["bot", leaf][..],
-            &target,
-            options,
-            &["--contract", "2", "--json"],
-        ]
-        .concat();
+        let args = [&["bot", leaf][..], &target, options, &["--json"]].concat();
         check(&args, leaf, code, exit);
     }
 
@@ -1379,8 +827,6 @@ fn malformed_dolt_bot_arguments_preserve_trailing_contract_and_format() {
             REVISION,
             "--asset-commit",
             REVISION,
-            "--contract",
-            "2",
             "--json",
         ],
         "show",
@@ -1390,7 +836,7 @@ fn malformed_dolt_bot_arguments_preserve_trailing_contract_and_format() {
     assert_eq!(report["error"]["message"], "Arguments conflict.");
 
     let command = ["bot", "list"];
-    let trailing = ["--contract", "2", "--json"];
+    let trailing = ["--json"];
     for (flag, value) in [
         ("--database", "fixture_db"),
         ("--workspace-id", "01900000-0000-7000-8000-000000000001"),
@@ -1398,7 +844,6 @@ fn malformed_dolt_bot_arguments_preserve_trailing_contract_and_format() {
         ("--status", "active"),
         ("--cursor", "cursor-fixture"),
         ("--limit", "25"),
-        ("--after", "legacy-key"),
     ] {
         let other = target
             .as_chunks::<2>()
@@ -1421,7 +866,7 @@ fn malformed_dolt_bot_arguments_preserve_trailing_contract_and_format() {
         );
     }
 
-    for flag in ["--project", "--at", "--workspace", "--project-root"] {
+    for flag in ["--project", "--workspace"] {
         let empty = format!("{flag}=");
         for invalid in [&[flag][..], &[flag, "-1"], &[empty.as_str()]] {
             let root = [invalid, &trailing, &command, &target].concat();
@@ -1431,52 +876,21 @@ fn malformed_dolt_bot_arguments_preserve_trailing_contract_and_format() {
         }
     }
 
-    for at in [
-        &["--at", "BAD"][..],
-        &["--at=BAD"],
-        &["--at", "-1"],
-        &["--at=-1"],
-    ] {
-        for (leaf, command) in [
-            ("list", &["bot", "list"][..]),
-            (
-                "show",
-                &["bot", "show", "01900000-0000-7000-8000-00000000000a"],
-            ),
-        ] {
-            let trailing = ["--contract", "2", "--json"];
-            check(
-                &[at, command, &target, &trailing].concat(),
-                leaf,
-                "INVALID_ARGUMENT",
-                2,
-            );
-            check(
-                &[command, &target, at, &trailing].concat(),
-                leaf,
-                "INVALID_ARGUMENT",
-                2,
-            );
-        }
-    }
-
     for (literal, exit) in [
         ("--project=--json", 2),
         ("--cursor=--json", 5),
         ("--status=--json", 2),
-        ("--at=--json", 2),
-        ("--after=--json", 2),
         ("--database=--json", 2),
         ("--workspace-id=--json", 2),
     ] {
         let command = ["bot", "list"];
-        let trailing = ["--contract", "2"];
+        let trailing = [];
         let args = [&command[..], &target, &[literal], &trailing].concat();
         let output = sandbox.run(&args);
         assert_eq!(output.status.code(), Some(exit), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
         assert!(!output.stderr.is_empty(), "{args:?}");
-        if matches!(literal, "--at=--json" | "--project=--json") {
+        if literal == "--project=--json" {
             let args = [&[literal][..], &command, &target, &trailing].concat();
             let output = sandbox.run(&args);
             assert_eq!(output.status.code(), Some(exit), "{args:?}");
@@ -1488,27 +902,15 @@ fn malformed_dolt_bot_arguments_preserve_trailing_contract_and_format() {
 }
 
 #[test]
-fn dolt_area_reads_require_contract_2_and_an_explicit_target() {
+fn area_reads_require_an_explicit_target() {
     let sandbox = Sandbox::new();
-    let help = sandbox.run(&["--help"]);
-    assert_eq!(help.status.code(), Some(0));
-    assert_eq!(
-        help.stdout,
-        sandbox.run(&["--contract", "1", "--help"]).stdout
-    );
-    assert!(
-        !String::from_utf8(help.stdout)
-            .unwrap()
-            .contains("Inspect Areas")
-    );
-
-    let list_help = sandbox.run(&["--contract", "2", "area", "list", "--help"]);
+    let list_help = sandbox.run(&["area", "list", "--help"]);
     assert_eq!(list_help.status.code(), Some(0));
     let help = String::from_utf8(list_help.stdout).unwrap();
     for option in ["--parent", "--limit", "--cursor", "--workspace-id"] {
         assert!(help.contains(option), "{help}");
     }
-    let tree_help = sandbox.run(&["--contract", "2", "area", "tree", "--help"]);
+    let tree_help = sandbox.run(&["area", "tree", "--help"]);
     assert_eq!(tree_help.status.code(), Some(0));
     assert!(
         String::from_utf8(tree_help.stdout)
@@ -1532,7 +934,7 @@ fn dolt_area_reads_require_contract_2_and_an_explicit_target() {
         "INVALID_ARGUMENT",
         2,
     );
-    let args = ["--contract", "2", "--json", "area", "list"];
+    let args = ["--json", "area", "list"];
     let output = sandbox.run(&args);
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(2));
@@ -1542,8 +944,6 @@ fn dolt_area_reads_require_contract_2_and_an_explicit_target() {
     assert_eq!(report["error"]["code"], "INVALID_ARGUMENT");
 
     let target = [
-        "--contract",
-        "2",
         "--json",
         "area",
         "list",
@@ -1556,7 +956,6 @@ fn dolt_area_reads_require_contract_2_and_an_explicit_target() {
     ];
     for options in [
         &["--project", "fixture"][..],
-        &["--authority"][..],
         &["--parent", "unsafe'path/fixture"][..],
         &["--limit", "0"][..],
         &["--limit", "101"][..],
@@ -1582,12 +981,7 @@ fn unknown_area_create_options_keep_the_late_v2_envelope() {
         &["--unknown", "fixture-value"],
         &["--unknown"],
     ] {
-        let args = [
-            &["area", "create"][..],
-            unknown,
-            &["--contract", "2", "--json"],
-        ]
-        .concat();
+        let args = [&["area", "create"][..], unknown, &["--json"]].concat();
         let output = sandbox.run(&args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
@@ -1605,7 +999,7 @@ fn unknown_area_create_options_keep_the_late_v2_envelope() {
             "{args:?}",
         );
     }
-    let literal = sandbox.run(&["area", "create", "--unknown=--json", "--contract", "2"]);
+    let literal = sandbox.run(&["area", "create", "--unknown=--json"]);
     assert_eq!(literal.status.code(), Some(2));
     assert!(literal.stdout.is_empty());
     assert!(!literal.stderr.is_empty());
@@ -1637,7 +1031,7 @@ fn malformed_area_create_values_and_conflicts_keep_the_v2_envelope() {
         "--port",
         "3307",
     ];
-    let flags = ["--contract", "2", "--json"];
+    let flags = ["--json"];
     for invalid in [
         &["--project", "BAD!"][..],
         &["--slug", "duplicate-slug"],
@@ -1658,20 +1052,12 @@ fn malformed_area_create_values_and_conflicts_keep_the_v2_envelope() {
             assert!(!report.to_string().contains("duplicate-slug"));
         }
     }
-    let args = [
-        &command[..],
-        &["--project", "BAD!", "--contract", "2", "--name=--json"],
-    ]
-    .concat();
+    let args = [&command[..], &["--project", "BAD!", "--name=--json"]].concat();
     let result = sandbox.run(&args);
     assert_eq!(result.status.code(), Some(2));
     assert!(result.stdout.is_empty());
     assert!(!result.stderr.is_empty());
-    let before_end = [
-        &command[..],
-        &["unexpected-position", "--", "--contract", "2", "--json"],
-    ]
-    .concat();
+    let before_end = [&command[..], &["unexpected-position", "--", "--json"]].concat();
     let result = sandbox.run(&before_end);
     assert_eq!(result.status.code(), Some(2));
     assert!(result.stdout.is_empty());
@@ -1706,7 +1092,7 @@ fn malformed_dolt_area_options_preserve_v2_json_at_root_and_leaf() {
         "--port",
         "3307",
     ];
-    let selectors = ["--contract", "2", "--json"];
+    let selectors = ["--json"];
     let project = ["--project", "BAD!"];
     let cursor = ["--cursor", "-1"];
     let root = ["--root", "-1"];
@@ -1768,8 +1154,8 @@ fn dolt_resource_reads_preserve_json_errors_and_option_literals() {
         "--port",
         "3307",
     ];
-    let selectors = ["--contract", "2", "--json"];
-    let help = sandbox.run(&["--contract", "2", "resource", "show", "--help"]);
+    let selectors = ["--json"];
+    let help = sandbox.run(&["resource", "show", "--help"]);
     assert!(help.status.success(), "{help:?}");
     assert!(String::from_utf8_lossy(&help.stdout).contains("hive resource show"));
     for (command, invalid, at_root, code) in [
@@ -1777,12 +1163,6 @@ fn dolt_resource_reads_preserve_json_errors_and_option_literals() {
             &["list", "--all"][..],
             &["--project", "BAD!"][..],
             true,
-            "INVALID_ARGUMENT",
-        ),
-        (
-            &["list", "--all"][..],
-            &["--at", "BAD!"][..],
-            false,
             "INVALID_ARGUMENT",
         ),
         (
@@ -1835,12 +1215,6 @@ fn dolt_resource_reads_preserve_json_errors_and_option_literals() {
             "INVALID_ARGUMENT",
         ),
         (&["show", "BAD!"][..], &[][..], false, "INVALID_ARGUMENT"),
-        (
-            &["show", id][..],
-            &["--at=--json"][..],
-            true,
-            "INVALID_ARGUMENT",
-        ),
     ] {
         let name = format!("resource {}", command[0]);
         let command = [&["resource"][..], command, &target].concat();
@@ -1864,17 +1238,9 @@ fn dolt_resource_reads_preserve_json_errors_and_option_literals() {
     }
 
     for args in [
-        &["--project=--json", "resource", "list", "--contract", "2"][..],
-        &[
-            "resource",
-            "list",
-            "--cursor=--json",
-            "--at",
-            "BAD!",
-            "--contract",
-            "2",
-        ],
-        &["--contract", "2", "resource", "show", "--", "--json"],
+        &["--project=--json", "resource", "list"][..],
+        &["resource", "list", "--cursor=--json", "--at", "BAD!"],
+        &["resource", "show", "--", "--json"],
     ] {
         let output = sandbox.run(args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
@@ -1882,18 +1248,13 @@ fn dolt_resource_reads_preserve_json_errors_and_option_literals() {
         assert!(!output.stderr.is_empty(), "{args:?}");
     }
 
-    let v1 = sandbox.run(&["--json", "resource", "list"]);
-    let unknown = sandbox.run(&["--json", "unrecognized", "list"]);
-    assert_eq!(v1.status, unknown.status);
-    assert_eq!(v1.stdout, unknown.stdout);
-    assert_eq!(v1.stderr, unknown.stderr);
     sandbox.assert_empty();
 }
 
 #[test]
 fn malformed_resource_json_switch_preserves_independent_output_selection() {
     let sandbox = Sandbox::new();
-    let command = ["--contract", "2", "resource", "list"];
+    let command = ["resource", "list"];
     let early = sandbox.run(&[&command[..], &["--format", "json", "--json=false"]].concat());
     assert_eq!(early.status.code(), Some(2), "{early:?}");
     assert!(early.stderr.is_empty(), "{early:?}");
@@ -1924,15 +1285,7 @@ fn malformed_resource_json_switch_preserves_independent_output_selection() {
         [&command[..], &["--json=--json"]].concat(),
         [&command[..], &["--json=--format=json"]].concat(),
         [&command[..], &["--json=false", "--cursor=--json"]].concat(),
-        vec![
-            "--contract",
-            "2",
-            "resource",
-            "show",
-            "--json=false",
-            "--",
-            "--json",
-        ],
+        vec!["resource", "show", "--json=false", "--", "--json"],
     ] {
         let output = sandbox.run(&args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
@@ -1946,30 +1299,18 @@ fn malformed_resource_json_switch_preserves_independent_output_selection() {
 }
 
 #[test]
-fn dolt_area_option_recovery_preserves_literals_and_v1_errors() {
+fn area_option_recovery_preserves_literals() {
     let sandbox = Sandbox::new();
     for args in [
-        &["--project=--json", "area", "list", "--contract", "2"][..],
-        &[
-            "area",
-            "list",
-            "--cursor=--json",
-            "--project",
-            "BAD!",
-            "--contract",
-            "2",
-        ],
+        &["--project=--json", "area", "list"][..],
+        &["area", "list", "--cursor=--json", "--project", "BAD!"],
         &[
             "area",
             "show",
             "--project=--json",
-            "--contract",
-            "2",
             "01900000-0000-7000-8000-000000000001",
         ],
         &[
-            "--contract",
-            "2",
             "area",
             "show",
             "--workspace-id",
@@ -1998,26 +1339,17 @@ fn dolt_area_option_recovery_preserves_literals_and_v1_errors() {
             .chain(invalid)
             .copied()
             .collect::<Vec<_>>();
-        let v1 = ["--contract", "1"]
-            .iter()
-            .chain(&default)
-            .copied()
-            .collect::<Vec<_>>();
         let output = sandbox.run(&default);
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(output.status.code(), Some(2), "{default:?}");
-        assert_eq!(report["schema_version"], 1, "{default:?}");
+        assert_eq!(report["schema_version"], 2, "{default:?}");
         assert_eq!(report["error"]["code"], "INVALID_ARGUMENT", "{default:?}");
-        let explicit = sandbox.run(&v1);
-        assert_eq!(explicit.status.code(), output.status.code(), "{v1:?}");
-        assert_eq!(explicit.stdout, output.stdout, "{v1:?}");
-        assert_eq!(explicit.stderr, output.stderr, "{v1:?}");
     }
     sandbox.assert_empty();
 }
 
 #[test]
-fn directive_preserves_v1_help_and_reports_late_v2_known_option_errors() {
+fn directive_help_and_late_json_errors_cover_current_options() {
     let sandbox = Sandbox::new();
     for operation in ["list", "show"] {
         let help = sandbox.run(&["directive", operation, "--help"]);
@@ -2029,9 +1361,8 @@ fn directive_preserves_v1_help_and_reports_late_v2_known_option_errors() {
             "--workspace-id",
             "--database",
             "--port",
-            "--cursor",
         ] {
-            assert!(!help.contains(option), "{help}");
+            assert!(help.contains(option), "{help}");
         }
     }
     for args in [
@@ -2055,19 +1386,12 @@ fn directive_preserves_v1_help_and_reports_late_v2_known_option_errors() {
         ],
         vec!["directive", "list", "--limit"],
         vec!["directive", "list", "--workspace-scope=false"],
-        vec![
-            "directive",
-            "list",
-            "--workspace-scope",
-            "--workspace-scope",
-        ],
-        vec!["directive", "list", "--authority=false"],
-        vec!["directive", "list", "--at", "bad-commit"],
+        vec!["directive", "list", "--workspace-scope"],
         vec!["directive", "show", "BAD_ID"],
         vec!["directive", "show", "--workspace-scope"],
     ] {
         let mut command = args.clone();
-        command.extend(["--contract", "2", "--json"]);
+        command.extend(["--json"]);
         let output = sandbox.run(&command);
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(output.stderr.is_empty(), "{output:?}");
@@ -2078,17 +1402,11 @@ fn directive_preserves_v1_help_and_reports_late_v2_known_option_errors() {
     }
 
     for args in [
-        &["--contract", "2", "directive", "show", "--", "--json"][..],
-        &["--contract", "2", "directive", "list", "--status=--json"],
-        &["--contract", "2", "directive", "list", "--limit=--json"],
-        &["--contract", "2", "directive", "list", "--project=--json"],
-        &[
-            "--contract",
-            "2",
-            "directive",
-            "list",
-            "--workspace-scope=--json",
-        ],
+        &["directive", "show", "--", "--json"][..],
+        &["directive", "list", "--status=--json"],
+        &["directive", "list", "--limit=--json"],
+        &["directive", "list", "--project=--json"],
+        &["directive", "list", "--workspace-scope=--json"],
     ] {
         let output = sandbox.run(args);
         assert_eq!(output.status.code(), Some(2), "{output:?}");
@@ -2107,10 +1425,10 @@ fn unknown_directive_long_option_preserves_v2_errors_and_literal_boundaries() {
             command.push(directive);
         }
         for options in [
-            &["--unknown", "--contract=2", "--json"][..],
-            &["--unknown=--contract=1", "--contract", "2", "--format=json"],
-            &["--unknown=--help", "--contract=2", "--json"],
-            &["--contract=2", "--unknown=--json", "--format=json"],
+            &["--unknown", "--json"][..],
+            &["--unknown=--contract=1", "--format=json"],
+            &["--unknown=--help", "--json"],
+            &["--unknown=--json", "--format=json"],
         ] {
             let args = [&command[..], options].concat();
             let output = sandbox.run(&args);
@@ -2132,10 +1450,10 @@ fn unknown_directive_long_option_preserves_v2_errors_and_literal_boundaries() {
         }
 
         for options in [
-            &["--unknown=--json", "--contract=2"][..],
-            &["--unknown", "--contract=2", "--", "--json"],
-            &["--", "--unknown", "--contract=2", "--json"],
-            &["--unknown", "detached", "--contract=2", "--json"],
+            &["--unknown=--json"][..],
+            &["--unknown", "--", "--json"],
+            &["--", "--unknown", "--json"],
+            &["--unknown", "detached", "--json"],
         ] {
             let args = [&command[..], options].concat();
             let output = sandbox.run(&args);
@@ -2144,7 +1462,7 @@ fn unknown_directive_long_option_preserves_v2_errors_and_literal_boundaries() {
             assert!(!output.stderr.is_empty(), "{args:?}");
         }
     }
-    let args = ["directive", "show", "--unknown", "--contract=2", "--json"];
+    let args = ["directive", "show", "--unknown", "--json"];
     let output = sandbox.run(&args);
     assert_eq!(output.status.code(), Some(2), "{args:?}");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -2162,39 +1480,26 @@ fn unknown_directive_long_option_preserves_v2_errors_and_literal_boundaries() {
 }
 
 #[test]
-fn artifact_contract_selection_preserves_legacy_help_and_v2_error_boundaries() {
+fn artifact_help_and_error_boundaries_use_committed_records() {
     let sandbox = Sandbox::new();
-    let legacy = sandbox.run(&["artifact", "list", "--help"]);
-    assert!(legacy.status.success());
-    let help = String::from_utf8(legacy.stdout).unwrap();
-    assert!(help.contains("--task"));
-    assert!(help.contains("--standalone"));
-    assert!(!help.contains("--scope"));
-    let v2 = sandbox.run(&["artifact", "list", "--contract", "2", "--help"]);
+    let v2 = sandbox.run(&["artifact", "list", "--help"]);
     assert!(v2.status.success());
     assert!(String::from_utf8(v2.stdout).unwrap().contains("--scope"));
-    let create = sandbox.run(&["artifact", "create", "--contract", "2", "--help"]);
+    let create = sandbox.run(&["artifact", "create", "--help"]);
     assert!(create.status.success());
     let help = String::from_utf8(create.stdout).unwrap();
     assert!(help.contains("--if-match") && help.contains("--evidence-file"));
-    let legacy_create = sandbox.run(&["artifact", "create", "--help"]);
-    assert_eq!(legacy_create.status.code(), Some(2));
-    assert!(legacy_create.stdout.is_empty());
-
     for (leaf, options) in [
         ("list", &["--limit", "-7"][..]),
         ("list", &["--scope", "unknown:bad"][..]),
         ("list", &["--scope", "one", "--scope", "two"][..]),
-        ("list", &["--standalone"][..]),
         ("list", &["--scope"][..]),
-        ("show", &["bad", "--authority"][..]),
-        ("show", &["bad", "--approval", "fixture"][..]),
         ("show", &["--workspace", "fixture"][..]),
         ("show", &["not-a-uuid", "--file", "fixture"][..]),
         ("create", &["--kind", "report"][..]),
         ("create", &["--scope", "area:fixture"][..]),
     ] {
-        let selectors = ["--contract", "2", "--json"];
+        let selectors = ["--json"];
         let command = [&["artifact", leaf][..], options].concat();
         let early = sandbox.run(&[&selectors[..], &command].concat());
         let late = sandbox.run(&[&command[..], &selectors].concat());
@@ -2212,9 +1517,9 @@ fn artifact_contract_selection_preserves_legacy_help_and_v2_error_boundaries() {
     }
 
     for args in [
-        &["artifact", "list", "--scope=--json", "--contract", "2"][..],
-        &["artifact", "show", "--project=--json", "--contract", "2"][..],
-        &["artifact", "show", "--contract", "2", "--", "--json"][..],
+        &["artifact", "list", "--scope=--json"][..],
+        &["artifact", "show", "--project=--json"][..],
+        &["artifact", "show", "--", "--json"][..],
     ] {
         let output = sandbox.run(args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
@@ -2234,10 +1539,10 @@ fn unknown_artifact_long_option_preserves_v2_errors_and_literal_boundaries() {
             command.push(artifact);
         }
         for options in [
-            &["--unknown", "--contract=2", "--json"][..],
-            &["--unknown=--contract=1", "--contract", "2", "--format=json"],
-            &["--unknown=--help", "--contract=2", "--json"],
-            &["--contract=2", "--unknown=--json", "--format=json"],
+            &["--unknown", "--json"][..],
+            &["--unknown=--contract=1", "--format=json"],
+            &["--unknown=--help", "--json"],
+            &["--unknown=--json", "--format=json"],
         ] {
             let args = [&command[..], options].concat();
             let output = sandbox.run(&args);
@@ -2258,10 +1563,10 @@ fn unknown_artifact_long_option_preserves_v2_errors_and_literal_boundaries() {
             );
         }
         for options in [
-            &["--unknown=--json", "--contract=2"][..],
-            &["--unknown", "--contract=2", "--", "--json"],
-            &["--", "--unknown", "--contract=2", "--json"],
-            &["--unknown", "detached", "--contract=2", "--json"],
+            &["--unknown=--json"][..],
+            &["--unknown", "--", "--json"],
+            &["--", "--unknown", "--json"],
+            &["--unknown", "detached", "--json"],
         ] {
             let args = [&command[..], options].concat();
             let output = sandbox.run(&args);
@@ -2272,7 +1577,6 @@ fn unknown_artifact_long_option_preserves_v2_errors_and_literal_boundaries() {
 
         let args = [&["--json"][..], &command, &["--unknown=--contract=2"]].concat();
         let output = sandbox.run(&args);
-        let explicit_v1 = sandbox.run(&[&["--contract", "1"][..], &args].concat());
         assert_json_failure(
             &output,
             &args,
@@ -2280,9 +1584,6 @@ fn unknown_artifact_long_option_preserves_v2_errors_and_literal_boundaries() {
             "INVALID_ARGUMENT",
             2,
         );
-        assert_eq!(output.status.code(), explicit_v1.status.code(), "{args:?}");
-        assert_eq!(output.stdout, explicit_v1.stdout, "{args:?}");
-        assert_eq!(output.stderr, explicit_v1.stderr, "{args:?}");
     }
     sandbox.assert_empty();
 }
@@ -2314,14 +1615,11 @@ fn project_reads_parse_late_v2_flags_and_preserve_literal_values() {
         let mut args = vec!["project", action];
         args.extend(target);
         args.extend(options);
-        args.extend([
-            "--contract=2",
-            if index % 2 == 0 {
-                "--json"
-            } else {
-                "--format=json"
-            },
-        ]);
+        args.extend([if index % 2 == 0 {
+            "--json"
+        } else {
+            "--format=json"
+        }]);
         let output = sandbox.run(&args);
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}");
@@ -2331,17 +1629,9 @@ fn project_reads_parse_late_v2_flags_and_preserve_literal_values() {
         assert_eq!(report["error"]["code"], "INVALID_ARGUMENT", "{args:?}");
         assert!(report.get("context").is_none(), "{args:?}");
     }
-    let literal_contract = sandbox.run(&["--json", "project", "list", "--after=--contract=2"]);
-    assert_json_failure(
-        &literal_contract,
-        &["--json", "project", "list", "--after=--contract=2"],
-        "project list",
-        "NOT_IMPLEMENTED",
-        7,
-    );
 
     for options in [&["list", "--status=--json"][..], &["show", "--", "--json"]] {
-        let mut args = vec!["--contract", "2"];
+        let mut args = vec![];
         args.push("project");
         args.push(options[0]);
         args.extend(target);
@@ -2351,7 +1641,7 @@ fn project_reads_parse_late_v2_flags_and_preserve_literal_values() {
         assert!(output.stdout.is_empty());
         assert!(!output.stderr.is_empty());
     }
-    let output = sandbox.run(&["project", "list", "--help", "--contract", "2"]);
+    let output = sandbox.run(&["project", "list", "--help"]);
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("--status"));
     assert!(output.stderr.is_empty());
@@ -2364,39 +1654,19 @@ fn unknown_project_long_option_keeps_original_error_with_late_v2_json() {
     for (command, args) in [
         (
             "project list",
-            &["project", "list", "--unknown", "--contract=2", "--json"][..],
+            &["project", "list", "--unknown", "--json"][..],
         ),
         (
             "project list",
-            &[
-                "project",
-                "list",
-                "--unknown",
-                "--limit",
-                "0",
-                "--contract=2",
-                "--json",
-            ],
+            &["project", "list", "--unknown", "--limit", "0", "--json"],
         ),
         (
             "project list",
-            &[
-                "project",
-                "list",
-                "--unknown=--contract=1",
-                "--contract=2",
-                "--json",
-            ],
+            &["project", "list", "--unknown=--contract=1", "--json"],
         ),
         (
             "project list",
-            &[
-                "project",
-                "list",
-                "--unknown=--help",
-                "--contract=2",
-                "--json",
-            ],
+            &["project", "list", "--unknown=--help", "--json"],
         ),
         (
             "project show",
@@ -2405,8 +1675,6 @@ fn unknown_project_long_option_keeps_original_error_with_late_v2_json() {
                 "show",
                 "--unknown=--json",
                 "01900000-0000-7000-8000-000000000003",
-                "--contract",
-                "2",
                 "--format=json",
             ],
         ),
@@ -2444,7 +1712,7 @@ fn malformed_dependency_options_keep_the_late_v2_envelope() {
         let args = [
             &["issue", action][..],
             unknown,
-            &[issue, prerequisite, "--contract", "2", "--json"],
+            &[issue, prerequisite, "--json"],
         ]
         .concat();
         let output = sandbox.run(&args);
@@ -2470,8 +1738,6 @@ fn malformed_dependency_options_keep_the_late_v2_envelope() {
         "--unknown=--json",
         issue,
         prerequisite,
-        "--contract",
-        "2",
     ]);
     assert_eq!(literal.status.code(), Some(2));
     assert!(literal.stdout.is_empty());
@@ -2480,18 +1746,10 @@ fn malformed_dependency_options_keep_the_late_v2_envelope() {
     {
         use std::ffi::OsString;
         use std::os::unix::ffi::OsStringExt;
-        let mut args: Vec<_> = [
-            "issue",
-            "add-dependency",
-            issue,
-            prerequisite,
-            "--contract",
-            "2",
-            "--json",
-        ]
-        .into_iter()
-        .map(OsString::from)
-        .collect();
+        let mut args: Vec<_> = ["issue", "add-dependency", issue, prerequisite, "--json"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
         args[3] = OsString::from_vec(vec![255]);
         let output = sandbox.run(&args);
         assert_eq!(output.status.code(), Some(2), "{output:?}");
@@ -2551,7 +1809,7 @@ fn unknown_project_write_options_keep_the_late_v2_envelope() {
             &["project", "add-issue", "--unknown", project, issue],
         ),
     ] {
-        let args = [args, &["--contract", "2", "--json"]].concat();
+        let args = [args, &["--json"]].concat();
         let result = sandbox.run(&args);
         assert_eq!(result.status.code(), Some(2), "{args:?}");
         assert!(result.stderr.is_empty(), "{args:?}: {result:?}");
@@ -2569,7 +1827,7 @@ fn unknown_project_write_options_keep_the_late_v2_envelope() {
             "{args:?}",
         );
     }
-    let literal = sandbox.run(&["project", "create", "--unknown=--json", "--contract", "2"]);
+    let literal = sandbox.run(&["project", "create", "--unknown=--json"]);
     assert_eq!(literal.status.code(), Some(2));
     assert!(literal.stdout.is_empty());
     assert!(!literal.stderr.is_empty());
@@ -2621,8 +1879,8 @@ fn malformed_project_write_values_keep_the_v2_envelope() {
         (&add, &["unexpected-position"]),
     ] {
         for args in [
-            [&["--contract", "2", "--json"][..], command, invalid].concat(),
-            [&command[..], invalid, &["--contract", "2", "--json"]].concat(),
+            [&["--json"][..], command, invalid].concat(),
+            [&command[..], invalid, &["--json"]].concat(),
         ] {
             let output = sandbox.run(&args);
             assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
@@ -2640,11 +1898,7 @@ fn malformed_project_write_values_keep_the_v2_envelope() {
         for (command, index) in [(&create, 3), (&add, 2)] {
             let mut invalid: Vec<_> = command.iter().map(OsString::from).collect();
             invalid[index] = OsString::from_vec(vec![255]);
-            invalid.extend(
-                ["--contract", "2", "--json"]
-                    .into_iter()
-                    .map(OsString::from),
-            );
+            invalid.extend(["--json"].into_iter().map(OsString::from));
             let output = sandbox.run(&invalid);
             assert_eq!(output.status.code(), Some(2), "{output:?}");
             assert!(output.stderr.is_empty(), "{output:?}");
@@ -2660,31 +1914,10 @@ fn malformed_project_write_values_keep_the_v2_envelope() {
 #[test]
 fn malformed_bot_register_keeps_the_late_v2_envelope() {
     let sandbox = Sandbox::new();
-    for selection in [&[][..], &["--contract", "1"][..]] {
-        let actual = sandbox.run(&[selection, &["bot", "register", "--help"]].concat());
-        let unknown = sandbox.run(&[selection, &["bot", "unknown-leaf", "--help"]].concat());
-        assert_eq!(actual.status.code(), Some(2));
-        assert_eq!(actual.stdout, unknown.stdout);
-        assert_eq!(actual.stderr, unknown.stderr);
-    }
-    for args in [
-        ["--contract", "2", "bot", "register", "--help"],
-        ["bot", "register", "--help", "--contract", "2"],
-    ] {
-        let help = sandbox.run(&args);
-        assert!(help.status.success(), "{args:?}: {help:?}");
-        assert!(String::from_utf8_lossy(&help.stdout).contains("--asset-revision"));
-        assert!(help.stderr.is_empty());
-    }
     for command in [["help", "bot", "register"], ["bot", "help", "register"]] {
-        let implicit = sandbox.run(&command);
-        assert_eq!(implicit.status.code(), Some(2), "{command:?}: {implicit:?}");
-        let legacy = sandbox.run(&[&["--contract", "1"][..], &command].concat());
-        assert_eq!(legacy.status.code(), Some(2), "{command:?}: {legacy:?}");
         for args in [
-            [&["--contract", "2"][..], &command].concat(),
-            [&command[..], &["--contract", "2"]].concat(),
-            [&["--contract", "2", "--workspace", "issue"][..], &command].concat(),
+            command.to_vec(),
+            [&["--workspace", "issue"][..], &command].concat(),
         ] {
             let help = sandbox.run(&args);
             assert!(help.status.success(), "{args:?}: {help:?}");
@@ -2693,7 +1926,7 @@ fn malformed_bot_register_keeps_the_late_v2_envelope() {
         }
     }
     let command = ["bot", "register", "--slug", "fixture"];
-    let selectors = ["--contract", "2", "--json"];
+    let selectors = ["--json"];
     for invalid in [
         &["--unknown=--contract=1"][..],
         &["--slug", "duplicate-slug"],
@@ -2708,7 +1941,7 @@ fn malformed_bot_register_keeps_the_late_v2_envelope() {
         assert_eq!(report["command"], "bot register");
         assert_eq!(report["error"]["code"], "INVALID_ARGUMENT");
     }
-    let literal = sandbox.run(&["bot", "register", "--unknown=--json", "--contract", "2"]);
+    let literal = sandbox.run(&["bot", "register", "--unknown=--json"]);
     assert_eq!(literal.status.code(), Some(2));
     assert!(literal.stdout.is_empty());
     assert!(!literal.stderr.is_empty());
@@ -2723,19 +1956,10 @@ fn bot_retire_uses_only_the_v2_help_and_error_surface() {
         ["help", "bot", "retire"],
         ["bot", "help", "retire"],
     ] {
-        for prefix in [&[][..], &["--contract", "1"][..]] {
-            let output = sandbox.run(&[prefix, &command].concat());
-            assert_eq!(output.status.code(), Some(2), "{output:?}");
-        }
-        for args in [
-            [&["--contract", "2"][..], &command].concat(),
-            [&command[..], &["--contract", "2"]].concat(),
-        ] {
-            let output = sandbox.run(&args);
-            assert!(output.status.success(), "{args:?}: {output:?}");
-            let help = String::from_utf8_lossy(&output.stdout);
-            assert!(help.contains("--if-match") && help.contains("--evidence-file"));
-        }
+        let output = sandbox.run(&command);
+        assert!(output.status.success(), "{command:?}: {output:?}");
+        let help = String::from_utf8_lossy(&output.stdout);
+        assert!(help.contains("--if-match") && help.contains("--evidence-file"));
     }
     for invalid in [
         &[][..],
@@ -2748,7 +1972,7 @@ fn bot_retire_uses_only_the_v2_help_and_error_surface() {
             &[
                 &["bot", "retire", "fixture", "--if-match", "revision"][..],
                 invalid,
-                &["--contract", "2", "--json"],
+                &["--json"],
             ]
             .concat(),
         );
@@ -2763,50 +1987,16 @@ fn bot_retire_uses_only_the_v2_help_and_error_surface() {
 }
 
 #[test]
-fn unknown_project_long_option_recovery_keeps_literals_and_legacy_boundaries() {
+fn unknown_project_long_option_recovery_keeps_literals() {
     let sandbox = Sandbox::new();
     for args in [
-        &["project", "list", "--unknown=--json", "--contract=2"][..],
-        &[
-            "project",
-            "list",
-            "--status=--json",
-            "--unknown",
-            "--contract=2",
-        ],
-        &[
-            "project",
-            "list",
-            "--unknown",
-            "--contract=2",
-            "--",
-            "--json",
-        ],
-        &[
-            "project",
-            "show",
-            "--unknown",
-            "--contract=2",
-            "--",
-            "--json",
-        ],
-        &[
-            "project",
-            "list",
-            "--",
-            "--unknown",
-            "--contract=2",
-            "--json",
-        ],
-        &[
-            "project",
-            "list",
-            "--unknown",
-            "value",
-            "--contract=2",
-            "--json",
-        ],
-        &["--unknown", "project", "list", "--contract=2", "--json"],
+        &["project", "list", "--unknown=--json"][..],
+        &["project", "list", "--status=--json", "--unknown"],
+        &["project", "list", "--unknown", "--", "--json"],
+        &["project", "show", "--unknown", "--", "--json"],
+        &["project", "list", "--", "--unknown", "--json"],
+        &["project", "list", "--unknown", "value", "--json"],
+        &["--unknown", "project", "list", "--json"],
     ] {
         let output = sandbox.run(args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
@@ -2820,17 +2010,9 @@ fn unknown_project_long_option_recovery_keeps_literals_and_legacy_boundaries() {
     }
     for args in [
         &["--json", "project", "list", "--unknown=--contract=2"][..],
-        &[
-            "--json",
-            "project",
-            "show",
-            "--unknown",
-            "--",
-            "--contract=2",
-        ],
+        &["--json", "project", "show", "--unknown", "--"],
     ] {
         let output = sandbox.run(args);
-        let explicit_v1 = sandbox.run(&[&["--contract", "1"][..], args].concat());
         assert_json_failure(
             &output,
             args,
@@ -2838,9 +2020,6 @@ fn unknown_project_long_option_recovery_keeps_literals_and_legacy_boundaries() {
             "INVALID_ARGUMENT",
             2,
         );
-        assert_eq!(output.status.code(), explicit_v1.status.code(), "{args:?}");
-        assert_eq!(output.stdout, explicit_v1.stdout, "{args:?}");
-        assert_eq!(output.stderr, explicit_v1.stderr, "{args:?}");
     }
     sandbox.assert_empty();
 }
@@ -2849,7 +2028,7 @@ fn unknown_project_long_option_recovery_keeps_literals_and_legacy_boundaries() {
 fn duplicate_and_missing_config_scope_options_preserve_v2_parse_errors() {
     let sandbox = Sandbox::new();
     let command = ["config", "show"];
-    let selectors = ["--contract", "2", "--json"];
+    let selectors = ["--json"];
     let area = "01900000-0000-7000-8000-000000000001";
     for (invalid, message) in [
         (&["--area", area, "--area", area][..], "Arguments conflict."),
@@ -2891,7 +2070,7 @@ fn duplicate_and_missing_config_scope_options_preserve_v2_parse_errors() {
         &["--resource=", "--area=--json"],
         &["--resource=", "--area=--contract"],
     ] {
-        let output = sandbox.run(&[&command[..], args, &["--contract", "2"]].concat());
+        let output = sandbox.run(&[&command[..], args, &[]].concat());
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
         assert!(!output.stderr.is_empty(), "{args:?}");
@@ -2911,7 +2090,7 @@ fn conversation_show_rejects_default_selection_and_preserves_late_v2_json() {
         "3306",
     ];
     let selectors = ["--bot", uuid, "--id", uuid];
-    let late = ["--contract", "2", "--json"];
+    let late = ["--json"];
     let command = ["conversation", "show"];
     let default = sandbox.0.join(".local/share/hive/v2/userdata");
     fs::create_dir_all(&default).unwrap();
@@ -2971,18 +2150,12 @@ fn conversation_show_rejects_default_selection_and_preserves_late_v2_json() {
         &command[..],
         &["--workspace", "."],
         &target,
-        &["--bot=--json", "--id", uuid, "--contract", "2"],
+        &["--bot=--json", "--id", uuid],
     ]
     .concat();
     let output = sandbox.run(&literal);
     assert!(output.stdout.is_empty());
     assert_eq!(output.status.code(), Some(2));
-
-    let legacy = [&command[..], &selectors, &["--json"]].concat();
-    let output = sandbox.run(&legacy);
-    assert_json_failure(&output, &legacy, "conversation show", "INVALID_ARGUMENT", 2);
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["schema_version"], 1);
 }
 
 #[test]
@@ -3001,7 +2174,7 @@ fn conversation_show_recovers_v2_json_for_duplicate_and_hyphenated_selectors() {
         "--port",
         "3306",
     ];
-    let late = ["--contract", "2", "--json"];
+    let late = ["--json"];
     for selectors in [
         &["--bot", uuid, "--bot", uuid, "--id", uuid][..],
         &[
@@ -3036,57 +2209,11 @@ fn conversation_show_recovers_v2_json_for_duplicate_and_hyphenated_selectors() {
     }
 
     for selectors in [
-        &[
-            "--bot",
-            uuid,
-            "--bot=--json",
-            "--id",
-            uuid,
-            "--contract",
-            "2",
-        ][..],
-        &[
-            "--bot",
-            "123",
-            "--id",
-            uuid,
-            "--id=--json",
-            "--contract",
-            "2",
-        ],
-        &[
-            "--bot",
-            "-invalid",
-            "--id",
-            uuid,
-            "--",
-            "--contract",
-            "2",
-            "--json",
-        ],
-        &[
-            "--bot",
-            uuid,
-            "--id",
-            uuid,
-            "--id",
-            uuid,
-            "--",
-            "--contract",
-            "2",
-            "--json",
-        ],
-        &[
-            "--bot",
-            uuid,
-            "--id",
-            uuid,
-            "--id",
-            "--",
-            "--contract",
-            "2",
-            "--json",
-        ],
+        &["--bot", uuid, "--bot=--json", "--id", uuid][..],
+        &["--bot", "123", "--id", uuid, "--id=--json"],
+        &["--bot", "-invalid", "--id", uuid, "--", "--json"],
+        &["--bot", uuid, "--id", uuid, "--id", uuid, "--", "--json"],
+        &["--bot", uuid, "--id", uuid, "--id", "--", "--json"],
     ] {
         let args = [&command[..], selectors].concat();
         let output = sandbox.run(&args);
@@ -3109,7 +2236,7 @@ fn conversation_show_recovers_output_for_target_and_scope_errors() {
     )
     .unwrap();
     let command = ["conversation", "show"];
-    let output_options = ["--contract", "2", "--json"];
+    let output_options = ["--json"];
     let target = [
         ["--workspace", "."],
         ["--workspace-id", uuid],
@@ -3161,20 +2288,6 @@ fn conversation_show_recovers_output_for_target_and_scope_errors() {
             "INVALID",
             true,
         ),
-        (
-            "--project-root",
-            ".",
-            "other-copy",
-            "private-selector",
-            true,
-        ),
-        (
-            "--at",
-            REVISION,
-            "2222222222222222222222222222222222222222",
-            "INVALID",
-            true,
-        ),
     ] {
         let other = target
             .iter()
@@ -3197,8 +2310,7 @@ fn conversation_show_recovers_output_for_target_and_scope_errors() {
             ),
             (
                 &[flag, invalid],
-                matches!(flag, "--project" | "--at")
-                    .then_some("An argument has a missing or invalid value."),
+                (flag == "--project").then_some("An argument has a missing or invalid value."),
             ),
         ] {
             for at_root in [false, true] {
@@ -3240,7 +2352,7 @@ fn conversation_show_recovers_output_for_target_and_scope_errors() {
                 &other,
                 &["--port", "3306", "--port", "3306"],
                 leaf,
-                &["--contract", "2"],
+                &[],
             ]
             .concat();
             let output = sandbox.run(&args);
@@ -3249,37 +2361,14 @@ fn conversation_show_recovers_output_for_target_and_scope_errors() {
             assert!(!output.stderr.is_empty(), "{args:?}");
         }
     }
-
-    let full = target.into_iter().flatten().collect::<Vec<_>>();
-    for authority in [
-        "--authority",
-        "--authority=",
-        "--authority=INVALID",
-        "--authority=-1",
-    ] {
-        let early = [&output_options[..], &command, &full, &[authority]].concat();
-        let late = [&command[..], &full, &[authority], &output_options].concat();
-        assert_eq!(check(&early), check(&late), "{authority}");
-    }
-    let legacy = [&command[..], &full, &["--project", "INVALID", "--json"]].concat();
-    let explicit_v1 = [&["--contract", "1"][..], &legacy].concat();
-    let implicit = sandbox.run(&legacy);
-    let explicit = sandbox.run(&explicit_v1);
-    assert_eq!(implicit.status, explicit.status);
-    assert_eq!(implicit.stdout, explicit.stdout);
-    assert_eq!(implicit.stderr, explicit.stderr);
 }
 
 #[test]
-fn soul_inspection_requires_contract_two_and_an_explicit_root() {
+fn soul_inspection_requires_an_explicit_root() {
     let sandbox = Sandbox::new();
-    for (contract, expected) in [
-        ("1", "Dolt Bot options require --contract 2."),
-        ("2", "Soul inspection requires an explicit --workspace."),
-    ] {
+    {
+        let expected = "Soul inspection requires an explicit --workspace.";
         let args = [
-            "--contract",
-            contract,
             "--json",
             "bot",
             "show",
@@ -3290,7 +2379,7 @@ fn soul_inspection_requires_contract_two_and_an_explicit_root() {
         let output = sandbox.run(&args);
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(output.status.code(), Some(2), "{report}");
-        assert_eq!(report["schema_version"], contract.parse::<u32>().unwrap());
+        assert_eq!(report["schema_version"], 2);
         assert_eq!(report["error"]["code"], "INVALID_ARGUMENT");
         assert_eq!(report["error"]["message"], expected);
         assert!(output.stderr.is_empty());
@@ -3299,7 +2388,7 @@ fn soul_inspection_requires_contract_two_and_an_explicit_root() {
 }
 
 #[test]
-fn dolt_label_list_keeps_legacy_and_late_json_boundaries() {
+fn label_list_preserves_scope_and_output_boundaries() {
     let sandbox = Sandbox::new();
     let id = "01900000-0000-7000-8000-000000000001";
     let target = [
@@ -3311,7 +2400,7 @@ fn dolt_label_list_keeps_legacy_and_late_json_boundaries() {
         "3307",
     ];
     let command = ["label", "list"];
-    let selectors = ["--contract", "2", "--json"];
+    let selectors = ["--json"];
     for (options, code) in [
         (&[][..], "INVALID_ARGUMENT"),
         (&["--all", "--issue", id][..], "AMBIGUOUS_SCOPE"),
@@ -3354,10 +2443,10 @@ fn dolt_label_list_keeps_legacy_and_late_json_boundaries() {
     assert_eq!(missing_target.status.code(), Some(2));
 
     for options in [
-        &["--issue=--json", "--contract", "2"][..],
-        &["--all", "--unknown=--json", "--contract", "2"][..],
-        &["--contract", "2", "--", "--json"][..],
-        &["--contract", "2", "--status", "active", "--", "--json"][..],
+        &["--issue=--json"][..],
+        &["--all", "--unknown=--json"][..],
+        &["--", "--json"][..],
+        &["--status", "active", "--", "--json"][..],
     ] {
         let output = sandbox.run(&[&command[..], options].concat());
         assert_eq!(output.status.code(), Some(2));
@@ -3365,21 +2454,6 @@ fn dolt_label_list_keeps_legacy_and_late_json_boundaries() {
         assert!(!output.stderr.is_empty(), "{output:?}");
     }
 
-    for options in [
-        &[][..],
-        &["--issue=--contract=2"][..],
-        &["--all", "--status=--contract=2"][..],
-        &["--all", "--status=active", "stray", "--contract", "2"][..],
-        &["--all", "--status", "active", "stray", "--contract", "2"][..],
-        &["--all", "--status", "active", "--", "--contract", "2"][..],
-        &["--all", "--status", "active"][..],
-    ] {
-        let v1 = sandbox.run(&[&["--json", "label", "list"], options].concat());
-        let unknown = sandbox.run(&[&["--json", "unrecognized", "list"], options].concat());
-        assert_eq!(v1.status, unknown.status);
-        assert_eq!(v1.stdout, unknown.stdout);
-        assert_eq!(v1.stderr, unknown.stderr);
-    }
     sandbox.assert_empty();
 }
 
@@ -3409,7 +2483,7 @@ fn conversation_list_recovers_scoped_v2_output_without_consuming_values_as_flags
         vec!["--bot", uuid, "--project", "INVALID"],
         vec!["--bot", uuid, "--private-value"],
     ] {
-        let args = [&command[..], &malformed[..], &["--contract", "2", "--json"]].concat();
+        let args = [&command[..], &malformed[..], &["--json"]].concat();
         let output = sandbox.run(&args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(output.stderr.is_empty(), "{args:?}");
@@ -3425,27 +2499,21 @@ fn conversation_list_recovers_scoped_v2_output_without_consuming_values_as_flags
         );
     }
     for tail in [
-        &["--bot=--json", "--contract", "2"][..],
-        &[
-            "--bot",
-            uuid,
-            "--limit",
-            "0",
-            "--",
-            "--contract",
-            "2",
-            "--json",
-        ],
+        &["--bot=--json"][..],
+        &["--bot", uuid, "--limit", "0", "--", "--json"],
     ] {
         let output = sandbox.run(&[&command[..], tail].concat());
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
     }
-    let output = sandbox.run(&["--json", "conversation", "list", "--bot", uuid]);
-    let legacy: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(legacy["schema_version"], 1);
-    assert_ne!(legacy["command"], "conversation list");
+    let args = ["--json", "conversation", "list", "--bot", uuid];
+    assert_json_failure(
+        &sandbox.run(&args),
+        &args,
+        "conversation list",
+        "INVALID_ARGUMENT",
+        2,
+    );
     sandbox.assert_empty();
 }
 
@@ -3454,7 +2522,7 @@ fn workspace_init_recovers_output_flags_after_an_unknown_option_value() {
     let sandbox = Sandbox::new();
     let command = ["workspace", "init"];
     let unknown = ["--database", "fixture"];
-    let options = ["--contract", "2", "--json"];
+    let options = ["--json"];
     let mut original_error = None;
     for args in [
         [&options[..], &command, &unknown].concat(),
@@ -3481,8 +2549,8 @@ fn workspace_init_recovers_output_flags_after_an_unknown_option_value() {
     }
 
     for tail in [
-        &["--database=--json", "--contract", "2"][..],
-        &[&unknown[..], &["--", "--contract", "2", "--json"]].concat(),
+        &["--database=--json"][..],
+        &[&unknown[..], &["--", "--json"]].concat(),
     ] {
         let output = sandbox.run(&[&command[..], tail].concat());
         assert_eq!(output.status.code(), Some(2));
@@ -3490,13 +2558,13 @@ fn workspace_init_recovers_output_flags_after_an_unknown_option_value() {
     }
     for tail in [
         &["--database=--contract", "2"][..],
-        &[&unknown[..], &["--", "--contract", "2"]].concat(),
+        &[&unknown[..], &["--"]].concat(),
     ] {
         let output = sandbox.run(&[&["--json"][..], &command, tail].concat());
         assert_eq!(output.status.code(), Some(2));
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(report["schema_version"], 1);
-        assert_ne!(report["command"], "workspace init");
+        assert_eq!(report["schema_version"], 2);
+        assert_eq!(report["command"], "workspace init");
     }
     sandbox.assert_empty();
 }
@@ -3504,7 +2572,7 @@ fn workspace_init_recovers_output_flags_after_an_unknown_option_value() {
 #[test]
 fn workspace_recovers_output_flags_after_a_duplicate_target() {
     let sandbox = Sandbox::new();
-    let options = ["--contract", "2", "--json"];
+    let options = ["--json"];
     for (command, name, flag) in [
         (
             &["workspace", "status"][..],
@@ -3545,21 +2613,8 @@ fn workspace_recovers_output_flags_after_a_duplicate_target() {
         }
 
         let literal_json = format!("{flag}=--json");
-        let output = sandbox.run(
-            &[
-                command,
-                &[
-                    literal_json.as_str(),
-                    flag,
-                    "b",
-                    "--contract",
-                    "2",
-                    "--",
-                    "--json",
-                ],
-            ]
-            .concat(),
-        );
+        let output =
+            sandbox.run(&[command, &[literal_json.as_str(), flag, "b", "--", "--json"]].concat());
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
         assert!(String::from_utf8_lossy(&output.stderr).contains(name));
@@ -3567,13 +2622,13 @@ fn workspace_recovers_output_flags_after_a_duplicate_target() {
         let literal_contract = format!("{flag}=--contract");
         for tail in [
             &[literal_contract.as_str(), flag, "b"][..],
-            &[&duplicate[..], &["--", "--contract", "2", "--json"]].concat(),
+            &[&duplicate[..], &["--", "--json"]].concat(),
         ] {
             let output = sandbox.run(&[&["--json"][..], command, tail].concat());
             assert_eq!(output.status.code(), Some(2));
             let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(report["schema_version"], 1);
-            assert_ne!(report["command"], name);
+            assert_eq!(report["schema_version"], 2);
+            assert_eq!(report["command"], name);
         }
     }
     sandbox.assert_empty();
@@ -3582,14 +2637,14 @@ fn workspace_recovers_output_flags_after_a_duplicate_target() {
 #[test]
 fn workspace_rejects_removed_migration_commands() {
     let sandbox = Sandbox::new();
-    let help = sandbox.run(&["--contract", "2", "workspace", "--help"]);
+    let help = sandbox.run(&["workspace", "--help"]);
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).unwrap();
 
     for command in ["migration-preflight", "migration-plan", "migration-stage"] {
         assert!(!help.contains(command), "{help}");
         for suffix in [&[][..], &["--help"][..]] {
-            let args = [&["--contract", "2", "workspace", command][..], suffix].concat();
+            let args = [&["workspace", command][..], suffix].concat();
             let output = sandbox.run(&args);
             assert_eq!(output.status.code(), Some(2), "hive {args:?}: {output:?}");
             assert!(output.stdout.is_empty(), "{output:?}");
@@ -3604,34 +2659,16 @@ fn workspace_rejects_removed_migration_commands() {
 }
 
 #[test]
-fn workspace_recover_is_v2_only() {
+fn workspace_recover_requires_an_explicit_workspace() {
     let sandbox = Sandbox::new();
-    for selection in [&[][..], &["--contract", "1"][..]] {
-        for suffix in [&["--help"][..], &["--dolt-bin", "/fixture", "--json"][..]] {
-            let recover = sandbox.run(&[selection, &["workspace", "recover"], suffix].concat());
-            let legacy = sandbox.run(&[selection, &["workspace", "unknown"], suffix].concat());
-            assert_eq!(recover.status.code(), Some(2));
-            assert_eq!(recover.status, legacy.status);
-            assert_eq!(recover.stdout, legacy.stdout);
-            assert_eq!(recover.stderr, legacy.stderr);
-        }
-    }
-    let help = sandbox.run(&["workspace", "recover", "--help", "--contract", "2"]);
+    let help = sandbox.run(&["workspace", "recover", "--help"]);
     assert!(help.status.success());
     assert!(
         String::from_utf8(help.stdout)
             .unwrap()
             .contains("--dolt-bin")
     );
-    let missing = sandbox.run(&[
-        "--contract",
-        "2",
-        "--json",
-        "workspace",
-        "recover",
-        "--dolt-bin",
-        "/fixture",
-    ]);
+    let missing = sandbox.run(&["--json", "workspace", "recover", "--dolt-bin", "/fixture"]);
     assert_eq!(missing.status.code(), Some(2));
     let report: Value = serde_json::from_slice(&missing.stdout).unwrap();
     assert_eq!(report["schema_version"], 2);
@@ -3677,14 +2714,7 @@ fn workspace_recover_keeps_the_marker_on_unavailable_evidence() {
     private(&marker, marker_bytes);
 
     let check = |target, command: &[&str], code, exit| {
-        let base = [
-            "--contract",
-            "2",
-            "--json",
-            "--workspace",
-            target,
-            "workspace",
-        ];
+        let base = ["--json", "--workspace", target, "workspace"];
         let output = sandbox.run(&[&base[..], command].concat());
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(output.status.code(), Some(exit), "{report}");
@@ -3745,7 +2775,7 @@ fn conversation_export_preserves_v2_error_and_literal_boundaries() {
         "--id",
         uuid,
     ];
-    let late = ["--contract", "2", "--json"];
+    let late = ["--json"];
     for destination in [
         &[][..],
         &["--destination"],
@@ -3774,21 +2804,8 @@ fn conversation_export_preserves_v2_error_and_literal_boundaries() {
     }
 
     for suffix in [
-        &[
-            "--destination=--json",
-            "--bot",
-            "synthetic-invalid",
-            "--contract",
-            "2",
-        ][..],
-        &[
-            "--destination",
-            "-synthetic-path",
-            "--",
-            "--contract",
-            "2",
-            "--json",
-        ],
+        &["--destination=--json", "--bot", "synthetic-invalid"][..],
+        &["--destination", "-synthetic-path", "--", "--json"],
     ] {
         let output = sandbox.run(&[&command[..], suffix].concat());
         assert_eq!(output.status.code(), Some(2));
@@ -3798,15 +2815,7 @@ fn conversation_export_preserves_v2_error_and_literal_boundaries() {
 
     let legacy = [&command[..], &["--destination=--contract", "--json"]].concat();
     let output = sandbox.run(&legacy);
-    assert_json_failure(
-        &output,
-        &legacy,
-        "conversation export",
-        "INVALID_ARGUMENT",
-        2,
-    );
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["schema_version"], 1);
+    assert_json_failure(&output, &legacy, "conversation export", "NOT_FOUND", 3);
     sandbox.assert_empty();
 }
 
@@ -3814,20 +2823,12 @@ fn conversation_export_preserves_v2_error_and_literal_boundaries() {
 fn operation_show_requires_v2_and_exact_current_selection() {
     let sandbox = Sandbox::new();
     let id = "01900000-0000-7000-8000-000000000001";
-    for (contract, request, extra, exit, code) in [
-        ("2", "INVALID", &[][..], 2, "INVALID_ARGUMENT"),
-        (
-            "2",
-            id,
-            &["--project", "fixture"][..],
-            2,
-            "INVALID_ARGUMENT",
-        ),
-        ("2", id, &[][..], 7, "AUTHORITY_UNVERIFIED"),
+    for (request, extra, exit, code) in [
+        ("INVALID", &[][..], 2, "INVALID_ARGUMENT"),
+        (id, &["--project", "fixture"][..], 2, "INVALID_ARGUMENT"),
+        (id, &[][..], 7, "AUTHORITY_UNVERIFIED"),
     ] {
         let mut args = vec![
-            "--contract",
-            contract,
             "--json",
             "--workspace",
             "fixture",
@@ -3854,7 +2855,7 @@ fn operation_show_requires_v2_and_exact_current_selection() {
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(output.status.code(), Some(exit), "{report}");
         assert_eq!(report["command"], "operation show");
-        assert_eq!(report["schema_version"], contract.parse::<u32>().unwrap());
+        assert_eq!(report["schema_version"], 2);
         assert_eq!(report["error"]["code"], code);
         assert!(report.get("data").is_none());
     }
@@ -3862,7 +2863,7 @@ fn operation_show_requires_v2_and_exact_current_selection() {
 }
 
 #[test]
-fn issue_note_requires_contract_two_and_a_progress_kind() {
+fn issue_note_requires_a_workspace_and_a_progress_kind() {
     let sandbox = Sandbox::new();
     let id = "01900000-0000-7000-8000-000000000001";
     let matched = format!("{id}={id}");
@@ -3896,8 +2897,8 @@ fn issue_note_requires_contract_two_and_a_progress_kind() {
         "--port",
         "12345",
     ];
-    let v2 = [&["--contract", "2"], &args[..]].concat();
-    let mut no_workspace = [&["--contract", "2", "--json"], &args[3..]].concat();
+    let v2 = [&[], &args[..]].concat();
+    let mut no_workspace = [&["--json"], &args[3..]].concat();
     *no_workspace
         .iter_mut()
         .find(|arg| **arg == "transition")
@@ -3915,44 +2916,16 @@ fn issue_note_requires_contract_two_and_a_progress_kind() {
 }
 
 #[test]
-fn issue_note_is_registered_only_in_v2_grammar() {
+fn issue_note_help_lists_progress_options() {
     let sandbox = Sandbox::new();
-    for selection in [&[][..], &["--contract", "1"][..]] {
-        for suffix in [
-            &["--help"][..],
-            &["fixture"][..],
-            &["fixture", "--json"][..],
-            &["fixture", "--contract", "1", "--help"][..],
-        ] {
-            let note = sandbox.run(&[selection, &["issue", "note"], suffix].concat());
-            let unknown = sandbox.run(&[selection, &["issue", "unknown-leaf"], suffix].concat());
-            assert_eq!(note.status.code(), Some(2));
-            assert_eq!(note.status, unknown.status);
-            assert_eq!(note.stdout, unknown.stdout);
-            assert_eq!(note.stderr, unknown.stderr);
-        }
-        let help = sandbox.run(&[selection, &["issue", "--help"]].concat());
-        assert!(help.status.success());
-        assert!(!String::from_utf8(help.stdout).unwrap().contains("note"));
-    }
-
     for (args, expected) in [
+        (&["issue", "--help"][..], "Append a scoped progress note"),
         (
-            &["--contract", "2", "issue", "--help"][..],
-            "Append a scoped progress note",
-        ),
-        (
-            &["issue", "note", "--contract", "2", "--help"][..],
+            &["issue", "note", "--help"][..],
             "Choose progress, evidence or handoff",
         ),
-        (
-            &["issue", "note", "--help", "--contract", "2"][..],
-            "hive issue note",
-        ),
-        (
-            &["--contract", "2", "help", "issue", "note"][..],
-            "--evidence-file",
-        ),
+        (&["issue", "note", "--help"][..], "hive issue note"),
+        (&["help", "issue", "note"][..], "--evidence-file"),
     ] {
         let help = sandbox.run(args);
         assert!(help.status.success(), "{args:?}: {help:?}");
@@ -3963,25 +2936,11 @@ fn issue_note_is_registered_only_in_v2_grammar() {
 }
 
 #[test]
-fn conversation_import_help_and_invocation_require_explicit_v2() {
+fn conversation_import_help_exposes_explicit_input() {
     let sandbox = Sandbox::new();
-    for options in [&[][..], &["--contract", "1"][..]] {
-        for leaf in ["--help", "--stdin"] {
-            for (prefix, suffix) in [(options, &[][..]), (&[][..], options)] {
-                let actual =
-                    sandbox.run(&[prefix, &["conversation", "import", leaf], suffix].concat());
-                let unknown =
-                    sandbox.run(&[prefix, &["conversation", "unknown", leaf], suffix].concat());
-                assert_eq!(actual.status.code(), Some(2));
-                assert_eq!(actual.status, unknown.status);
-                assert_eq!(actual.stdout, unknown.stdout);
-                assert_eq!(actual.stderr, unknown.stderr);
-            }
-        }
-    }
     for args in [
-        ["--contract", "2", "conversation", "import", "--help"],
-        ["conversation", "import", "--help", "--contract", "2"],
+        ["conversation", "import", "--help"],
+        ["help", "conversation", "import"],
     ] {
         let help = sandbox.run(&args);
         assert!(help.status.success());
@@ -3991,65 +2950,18 @@ fn conversation_import_help_and_invocation_require_explicit_v2() {
     }
     let help = sandbox.run(&["conversation", "--help"]);
     assert!(help.status.success());
-    assert!(!String::from_utf8(help.stdout).unwrap().contains("import"));
+    assert!(String::from_utf8(help.stdout).unwrap().contains("import"));
     sandbox.assert_empty();
 }
 
 #[test]
-fn operation_is_registered_for_v2_help_and_preserves_v1_unknown_command_bytes() {
+fn operation_help_is_available_at_all_depths() {
     let sandbox = Sandbox::new();
-    for selection in [&[][..], &["--contract", "1"][..]] {
-        for suffix in [
-            &["--help"][..],
-            &["show", "--help"][..],
-            &["show", "fixture"][..],
-            &["show", "fixture", "--json"][..],
-        ] {
-            let operation = [selection, &["operation"], suffix].concat();
-            // Compare against a domain absent from the legacy grammar.
-            let unknown = [selection, &["unknown-domain"], suffix].concat();
-            let operation = sandbox.run(&operation);
-            let unknown = sandbox.run(&unknown);
-            assert_eq!(operation.status.code(), Some(2));
-            assert_eq!(operation.status, unknown.status);
-            assert_eq!(operation.stdout, unknown.stdout);
-            assert_eq!(operation.stderr, unknown.stderr);
-        }
-        let help = sandbox.run(&[selection, &["--help"]].concat());
-        assert!(help.status.success());
-        assert!(
-            !String::from_utf8(help.stdout)
-                .unwrap()
-                .contains("operation")
-        );
-    }
-    let late_v1 = sandbox.run(&["operation", "show", "--contract", "1", "--help"]);
-    let unknown = sandbox.run(&["unknown-domain", "show", "--contract", "1", "--help"]);
-    assert_eq!(late_v1.status, unknown.status);
-    assert_eq!(late_v1.stdout, unknown.stdout);
-    assert_eq!(late_v1.stderr, unknown.stderr);
-
     for (args, expected) in [
-        (
-            &["--contract", "2", "--help"][..],
-            "Inspect committed operation receipts.",
-        ),
-        (
-            &["--contract", "2", "operation", "--help"][..],
-            "Inspect the durable outcome",
-        ),
-        (
-            &["operation", "show", "--contract", "2", "--help"][..],
-            "hive operation show",
-        ),
-        (
-            &["operation", "show", "--help", "--contract", "2"][..],
-            "hive operation show",
-        ),
-        (
-            &["--contract", "2", "help", "operation", "show"][..],
-            "REQUEST_ID",
-        ),
+        (&["--help"][..], "Inspect durable request outcomes."),
+        (&["operation", "--help"][..], "Inspect the durable outcome"),
+        (&["operation", "show", "--help"][..], "hive operation show"),
+        (&["help", "operation", "show"][..], "REQUEST_ID"),
     ] {
         let help = sandbox.run(args);
         assert!(help.status.success(), "{args:?}: {:?}", help);
@@ -4063,21 +2975,11 @@ fn operation_is_registered_for_v2_help_and_preserves_v1_unknown_command_bytes() 
 }
 
 #[test]
-fn issue_create_is_registered_only_in_v2_grammar() {
+fn issue_create_help_and_parser_expose_current_options() {
     let sandbox = Sandbox::new();
-    for selection in [&[][..], &["--contract", "1"][..]] {
-        let help = sandbox.run(&[selection, &["issue", "--help"]].concat());
-        assert!(help.status.success());
-        assert!(!String::from_utf8(help.stdout).unwrap().contains("create"));
-        let create = sandbox.run(&[selection, &["issue", "create", "--help"]].concat());
-        let unknown = sandbox.run(&[selection, &["issue", "unknown-leaf", "--help"]].concat());
-        assert_eq!(create.status.code(), Some(2));
-        assert_eq!(create.stdout, unknown.stdout);
-        assert_eq!(create.stderr, unknown.stderr);
-    }
     for args in [
-        &["--contract", "2", "help", "issue", "create"][..],
-        &["issue", "create", "--help", "--contract", "2"][..],
+        &["help", "issue", "create"][..],
+        &["issue", "create", "--help"][..],
     ] {
         let help = sandbox.run(args);
         assert!(help.status.success(), "{args:?}: {help:?}");
@@ -4088,15 +2990,7 @@ fn issue_create_is_registered_only_in_v2_grammar() {
     }
 
     let invalid = sandbox.run(&[
-        "issue",
-        "create",
-        "--contract",
-        "2",
-        "--json",
-        "--type",
-        "TASK",
-        "--title",
-        "Fixture",
+        "issue", "create", "--json", "--type", "TASK", "--title", "Fixture",
     ]);
     let report: Value = serde_json::from_slice(&invalid.stdout).unwrap();
     assert_eq!(invalid.status.code(), Some(2));
@@ -4106,17 +3000,10 @@ fn issue_create_is_registered_only_in_v2_grammar() {
 }
 
 #[test]
-fn issue_transitions_are_scoped_to_v2_issue_commands() {
+fn issue_transitions_are_scoped_to_issue_commands() {
     let sandbox = Sandbox::new();
     for (action, holder) in [("select", false), ("claim", true)] {
-        for selection in [&[][..], &["--contract", "1"][..]] {
-            let help = sandbox.run(&[selection, &["issue", action, "--help"]].concat());
-            let unknown = sandbox.run(&[selection, &["issue", "unknown-leaf", "--help"]].concat());
-            assert_eq!(help.status.code(), Some(2));
-            assert_eq!(help.stdout, unknown.stdout);
-            assert_eq!(help.stderr, unknown.stderr);
-        }
-        let help = sandbox.run(&["issue", action, "--help", "--contract", "2"]);
+        let help = sandbox.run(&["issue", action, "--help"]);
         assert!(help.status.success(), "{help:?}");
         let text = String::from_utf8(help.stdout).unwrap();
         assert!(text.contains("--if-match") && text.contains("--evidence-file"));
@@ -4128,8 +3015,6 @@ fn issue_transitions_are_scoped_to_v2_issue_commands() {
                 action,
                 "01900000-0000-7000-8000-000000000001",
                 invalid,
-                "--contract",
-                "2",
                 "--json",
             ];
             let output = sandbox.run(&args);
@@ -4141,7 +3026,7 @@ fn issue_transitions_are_scoped_to_v2_issue_commands() {
             assert_eq!(report["error"]["code"], "INVALID_ARGUMENT");
         }
 
-        let root_help = sandbox.run(&["--contract", "2", "--help"]);
+        let root_help = sandbox.run(&["--help"]);
         let text = String::from_utf8(root_help.stdout).unwrap();
         assert!(!text.contains(&format!("issue-{action}")));
     }
@@ -4158,8 +3043,6 @@ fn dolt_artifact_update_requires_one_explicit_body_and_revision() {
         "artifact",
         "update",
         artifact,
-        "--contract",
-        "2",
         "--json",
         "--workspace",
         WORKSPACE,
@@ -4219,13 +3102,10 @@ fn dolt_artifact_update_requires_one_explicit_body_and_revision() {
 fn stopped_issue_transitions_keep_output_options_and_literal_boundaries() {
     let sandbox = Sandbox::new();
     let issue = "01900000-0000-7000-8000-000000000003";
-    let output = ["--contract", "2", "--json"];
+    let output = ["--json"];
     for action in ["release", "recover", "submit"] {
         let command = ["issue", action];
-        for help in [
-            ["help", "issue", action, "--contract", "2"],
-            ["issue", "help", action, "--contract", "2"],
-        ] {
+        for help in [["help", "issue", action], ["issue", "help", action]] {
             let report = sandbox.run(&help);
             assert!(report.status.success(), "{help:?} {report:?}");
             assert!(report.stderr.is_empty());
@@ -4255,10 +3135,10 @@ fn stopped_issue_transitions_keep_output_options_and_literal_boundaries() {
             assert_eq!(early.stdout, late.stdout);
         }
         for literal in [
-            &["--contract", "2", "--stop-evidence=--json", issue][..],
-            &["--contract", "2", "--unknown=--json", issue],
-            &["--contract", "2", "--unknown=--json", issue, "--another"],
-            &["--contract", "2", "--", "--json"],
+            &["--stop-evidence=--json", issue][..],
+            &["--unknown=--json", issue],
+            &["--unknown=--json", issue, "--another"],
+            &["--", "--json"],
         ] {
             let report = sandbox.run(&[&command[..], literal].concat());
             assert_eq!(report.status.code(), Some(2));
@@ -4285,16 +3165,14 @@ fn reviewed_issue_commands_preserve_contract_and_literal_boundaries() {
         ("accept", "--approval"),
     ] {
         for args in [
-            ["--contract", "2", "issue", action, "--help"],
-            ["help", "issue", action, "--contract", "2"],
-            ["issue", "help", action, "--contract", "2"],
+            ["issue", action, "--help"],
+            ["help", "issue", action],
+            ["issue", "help", action],
         ] {
             let help = sandbox.run(&args);
             assert!(help.status.success(), "{help:?}");
             assert!(String::from_utf8_lossy(&help.stdout).contains(required));
         }
-        let v1 = sandbox.run(&["--contract", "1", "issue", action, "--help"]);
-        assert!(!v1.status.success(), "{v1:?}");
         for invalid in [
             &[issue, required][..],
             &[issue, required, "x", required, "y"],
@@ -4303,7 +3181,7 @@ fn reviewed_issue_commands_preserve_contract_and_literal_boundaries() {
             &["-Z", issue, "--unknown=--contract=1"],
         ] {
             let command = ["issue", action];
-            let options = ["--contract", "2", "--json"];
+            let options = ["--json"];
             let early = sandbox.run(&[&options[..], &command, invalid].concat());
             let late = sandbox.run(&[&command[..], invalid, &options].concat());
             assert_eq!(early.stdout, late.stdout, "{action} {invalid:?}");
@@ -4321,8 +3199,7 @@ fn reviewed_issue_commands_preserve_contract_and_literal_boundaries() {
             &["--unknown=--json", issue],
             &["--", "--json"],
         ] {
-            let report =
-                sandbox.run(&[&["issue", action, "--contract", "2"][..], literal].concat());
+            let report = sandbox.run(&[&["issue", action][..], literal].concat());
             assert_eq!(report.status.code(), Some(2), "{report:?}");
             assert!(report.stdout.is_empty(), "{report:?}");
             assert!(!report.stderr.is_empty(), "{report:?}");
@@ -4358,9 +3235,9 @@ fn issue_set_parent_keeps_late_v2_errors_and_literal_argument_boundaries() {
         "3306",
     ];
     for args in [
-        &["--contract", "2", "help", "issue", "set-parent"][..],
-        &["help", "issue", "set-parent", "--contract", "2"],
-        &["issue", "help", "set-parent", "--contract", "2"],
+        &["help", "issue", "set-parent"][..],
+        &["help", "issue", "set-parent"],
+        &["issue", "help", "set-parent"],
     ] {
         let output = sandbox.run(args);
         assert_eq!(output.status.code(), Some(0), "{args:?} {output:?}");
@@ -4417,7 +3294,7 @@ fn issue_set_parent_keeps_late_v2_errors_and_literal_argument_boundaries() {
             "fixture.json",
         ],
     ] {
-        let args = [&command[..], suffix, &["--contract", "2", "--json"]].concat();
+        let args = [&command[..], suffix, &["--json"]].concat();
         let output = sandbox.run(&args);
         assert_eq!(output.status.code(), Some(2), "{args:?} {output:?}");
         assert!(output.stderr.is_empty(), "{args:?} {output:?}");
@@ -4437,8 +3314,6 @@ fn issue_set_parent_keeps_late_v2_errors_and_literal_argument_boundaries() {
             "--parent-area",
             issue,
             "--evidence-file=--json",
-            "--contract",
-            "2",
         ][..],
         &[
             "--parent",
@@ -4447,8 +3322,6 @@ fn issue_set_parent_keeps_late_v2_errors_and_literal_argument_boundaries() {
             issue,
             "--evidence-file=--json",
             "--",
-            "--contract",
-            "2",
             "--json",
         ],
     ] {
@@ -4471,7 +3344,7 @@ fn issue_set_parent_keeps_late_v2_errors_and_literal_argument_boundaries() {
     let output = sandbox.run(&args);
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["schema_version"], 2);
     assert_eq!(report["error"]["code"], "INVALID_ARGUMENT");
     sandbox.assert_empty();
 }
@@ -4482,10 +3355,7 @@ fn issue_reconciliation_preserves_contract_selection_and_structured_errors() {
     let id = "01900000-0000-7000-8000-000000000001";
     let revision = format!("{id}=fixture-r1");
     for action in ["cancel", "reopen"] {
-        for args in [
-            ["help", "issue", action, "--contract", "2"],
-            ["issue", "help", action, "--contract", "2"],
-        ] {
+        for args in [["help", "issue", action], ["issue", "help", action]] {
             let output = sandbox.run(&args);
             assert!(output.status.success(), "{args:?} {output:?}");
             assert!(String::from_utf8_lossy(&output.stdout).contains("--reason"));
@@ -4519,8 +3389,7 @@ fn issue_reconciliation_preserves_contract_selection_and_structured_errors() {
             &["--reason=--json", "--unknown", "fixture-value"][..],
             &["--reason=--json", "-Z", "--unknown=--contract=1"][..],
         ] {
-            let output =
-                sandbox.run(&[&command[..], suffix, &["--contract", "2", "--json"]].concat());
+            let output = sandbox.run(&[&command[..], suffix, &["--json"]].concat());
             assert_eq!(output.status.code(), Some(2), "{output:?}");
             assert!(output.stderr.is_empty(), "{output:?}");
             let report: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -4531,9 +3400,140 @@ fn issue_reconciliation_preserves_contract_selection_and_structured_errors() {
         }
         let output =
             sandbox.run(&[&["--json"][..], &command[..], &["--reason=--contract=2"]].concat());
-        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(output.status.code(), Some(3));
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(report["schema_version"], 1);
+        assert_eq!(report["schema_version"], 2);
+    }
+    sandbox.assert_empty();
+}
+
+#[test]
+fn obsolete_routes_and_options_fail_with_the_dolt_json_envelope() {
+    let sandbox = Sandbox::new();
+    for suffix in [
+        &["task", "list"][..],
+        &["memory", "list"],
+        &["doctor"],
+        &["context"],
+        &["config", "bind"],
+        &["config", "validate"],
+        &["config", "show", "--scope", "user"],
+        &["config", "show", "--scope", "project"],
+        &["artifact", "add", "fixture"],
+        &["artifact", "list", "--standalone"],
+        &["--contract", "2", "workspace", "status"],
+        &["--at", REVISION, "workspace", "status"],
+        &["--authority", "workspace", "status"],
+        &["--project-root", ".", "workspace", "status"],
+    ] {
+        let args = [&["--json"], suffix].concat();
+        let output = sandbox.run(&args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
+        let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(error["schema_version"], 2);
+        assert_eq!(error["ok"], false);
+        assert_eq!(error["error"]["code"], "INVALID_ARGUMENT");
+        assert!(error.get("data").is_none());
+    }
+    sandbox.assert_empty();
+}
+
+#[test]
+fn malformed_commands_recover_only_actual_output_flags() {
+    let sandbox = Sandbox::new();
+    for (command, args) in [
+        (
+            "config show",
+            &["config", "show", "--scope", "synthetic-invalid"][..],
+        ),
+        (
+            "workspace doctor",
+            &[
+                "workspace",
+                "doctor",
+                "--target",
+                "synthetic-target",
+                "--review-probe=synthetic-value",
+            ][..],
+        ),
+        (
+            "backup restore",
+            &[
+                "backup",
+                "restore",
+                "--source",
+                "synthetic-source",
+                "--target",
+                "synthetic-target",
+                "--review-probe=synthetic-value",
+            ][..],
+        ),
+        (
+            "backup restore",
+            &["backup", "restore", "--review-probe=synthetic-value"][..],
+        ),
+        (
+            "conversation import",
+            &[
+                "conversation",
+                "import",
+                "--file",
+                "synthetic-file",
+                "--review-probe=synthetic-value",
+            ][..],
+        ),
+    ] {
+        let text = sandbox.run(args);
+        assert_eq!(text.status.code(), Some(2), "{text:?}");
+        assert!(text.stdout.is_empty());
+        let diagnostic = String::from_utf8(text.stderr).unwrap();
+        let first_line = diagnostic.lines().next().unwrap();
+        for output_flag in ["--json", "--format=json"] {
+            let json_args = [args, &[output_flag]].concat();
+            let output = sandbox.run(&json_args);
+            assert_json_failure(&output, &json_args, command, "INVALID_ARGUMENT", 2);
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(
+                report["error"]["message"],
+                first_line.strip_prefix("error: ").unwrap()
+            );
+            assert!(!String::from_utf8_lossy(&output.stdout).contains("synthetic-"));
+        }
+
+        let literal = [args, &["--", "--json"]].concat();
+        let output = sandbox.run(&literal);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+    }
+
+    for args in [
+        &["config", "show", "--scope=--json"][..],
+        &[
+            "workspace",
+            "doctor",
+            "--target=--json",
+            "--review-probe=--json",
+        ][..],
+        &[
+            "backup",
+            "restore",
+            "--source=--json",
+            "--target",
+            "synthetic-target",
+            "--review-probe=literal",
+        ][..],
+        &[
+            "conversation",
+            "import",
+            "--file=--json",
+            "--review-probe=literal",
+        ][..],
+    ] {
+        let output = sandbox.run(args);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(!output.stderr.is_empty());
     }
     sandbox.assert_empty();
 }

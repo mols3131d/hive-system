@@ -268,8 +268,6 @@ fn reads_artifact_metadata_and_gates_committed_bodies_by_exact_scope() {
     let run = |leaf: &str, options: &[&str], expected_exit| {
         let args = [
             &[
-                "--contract",
-                "2",
                 "--json",
                 "artifact",
                 leaf,

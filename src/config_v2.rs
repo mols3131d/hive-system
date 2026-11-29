@@ -7,13 +7,13 @@ mod unix {
     use serde::Deserialize;
     use serde_json::{Value, json};
 
-    use crate::cli::{CommonOptions, ConfigScope, ConfigShowArgs, Format, View};
-    use crate::config::{absolute_env, current_dir, json_path, resolve_path, xdg_base};
+    use crate::cli::{CommonOptions, ConfigScope, ConfigShowArgs, Format};
     use crate::config_file::{self, OutputFields, ScopedDirectory, parse_v2, present, untagged};
     use crate::dolt::{
         DoltTarget, STORAGE_SCHEMA_VERSION, ScopeRef, is_uuid, is_uuid_v7, verify_scope,
     };
     use crate::error::{ErrorCode, HiveError};
+    use crate::local_path::{absolute_env, current_dir, json_path, resolve_path, xdg_base};
 
     use super::{BOOTSTRAP_LAYOUT, INIT_PENDING, MARKER, has_init_stage_component};
 
@@ -119,18 +119,12 @@ mod unix {
             .has_any()
             .then(|| DoltTarget::parse(&args.dolt_target))
             .transpose()?;
-        if options.project_root.is_some()
-            || !matches!(options.view, View::WorkingTree)
-            || (!resolved
-                && (options.project.is_some() || args.area.is_some() || args.resource.is_some()))
+        if !resolved
+            && (options.project.is_some() || args.area.is_some() || args.resource.is_some())
         {
             return Err(HiveError::new(
                 ErrorCode::InvalidArgument,
-                if resolved {
-                    "Unsupported scope or view option for this configuration report."
-                } else {
-                    "Workspace descriptor inspection accepts only workspace and output selection."
-                },
+                "Workspace descriptor inspection accepts only workspace and output selection.",
             ));
         }
 

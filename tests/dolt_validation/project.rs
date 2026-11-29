@@ -21,8 +21,6 @@ fn reads_committed_projects_and_bounded_cross_area_membership() {
             &port,
             "--workspace-id",
             &workspace,
-            "--contract",
-            "2",
             "--json",
         ]);
         let output = fixture.run_hive(&args, &fixture.password);

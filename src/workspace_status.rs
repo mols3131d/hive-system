@@ -131,7 +131,6 @@ mod unix {
 
     use super::Registration;
     use crate::cli::{CommonOptions, DoltTargetArgs, Format};
-    use crate::config::{absolute_env, json_path};
     use crate::config_file::ScopedDirectory;
     use crate::config_v2::{select_workspace, xdg_root};
     use crate::dolt::{
@@ -139,6 +138,7 @@ mod unix {
         is_database_name, is_uuid,
     };
     use crate::error::{ErrorCode, HiveError};
+    use crate::local_path::{absolute_env, json_path};
 
     #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
     #[serde(deny_unknown_fields)]

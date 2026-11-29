@@ -8,8 +8,6 @@ fn run_view(fixture: &Fixture, view: &str, options: &[&str], exit: i32) -> Value
     let workspace = id(1);
     let port = fixture.port.to_string();
     let mut args = vec![
-        "--contract",
-        "2",
         "--json",
         "issue",
         view,

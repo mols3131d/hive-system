@@ -81,7 +81,7 @@ fn artifact_create_confirms_replays_and_recovers() {
             .env("PATH", &bin)
             .env("XDG_STATE_HOME", &state_home)
             .current_dir(&fixture.root)
-            .args(["--contract", "2", "--json"]);
+            .args(["--json"]);
         command
     };
     let invoke_at = |root: &Path, args: &[&str]| {

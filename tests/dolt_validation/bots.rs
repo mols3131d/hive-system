@@ -118,7 +118,7 @@ fn inspects_committed_bot_metadata_and_pins_page_continuations() {
         let before = storage_state(&mut fixture.connect(ADMIN));
         let workspace = id(1);
         let port = fixture.port.to_string();
-        let mut args = vec!["--contract", "2", "--json", "bot"];
+        let mut args = vec!["--json", "bot"];
         args.extend(command);
         args.extend([
             "--workspace-id",
@@ -319,12 +319,10 @@ fn inspects_only_the_explicit_committed_soul() {
     let index = fs::read(assets.join(".git/index")).unwrap();
     let head = git(&["rev-parse", "HEAD"]);
 
-    let run = |contract: &str, expected_workspace: &str, id: &str, revision: &str| {
+    let run = |expected_workspace: &str, id: &str, revision: &str| {
         let port = fixture.port.to_string();
         let output = fixture.run_hive(
             &[
-                "--contract",
-                contract,
                 "--json",
                 "bot",
                 "show",
@@ -348,7 +346,7 @@ fn inspects_only_the_explicit_committed_soul() {
         assert_eq!(storage_state(&mut fixture.connect(ADMIN)), db_before);
         report
     };
-    let inspect = |revision: &str| run("2", &workspace, &queen, revision);
+    let inspect = |revision: &str| run(&workspace, &queen, revision);
     let report = inspect(&selected);
     assert_eq!(report["data"]["soul"]["body"], body);
     assert_eq!(
@@ -364,21 +362,17 @@ fn inspects_only_the_explicit_committed_soul() {
     assert_eq!(inspect(&other)["data"]["soul"]["body"], "later-commit");
     assert_eq!(inspect(&missing)["error"]["code"], "NOT_FOUND");
     assert_eq!(
-        run("1", &workspace, &queen, &selected)["error"]["code"],
-        "INVALID_ARGUMENT"
-    );
-    assert_eq!(
-        run("2", &workspace, &id(0x91), &selected)["error"]["code"],
+        run(&workspace, &id(0x91), &selected)["error"]["code"],
         "NOT_FOUND"
     );
     assert_eq!(fs::read_to_string(&marker).unwrap(), descriptor(&workspace));
     assert_eq!(
-        run("2", &id(2), &queen, &selected)["error"]["code"],
+        run(&id(2), &queen, &selected)["error"]["code"],
         "AUTHORITY_UNVERIFIED"
     );
     fs::write(&marker, descriptor(&id(2))).unwrap();
     assert_eq!(
-        run("2", &id(2), &queen, &selected)["error"]["code"],
+        run(&id(2), &queen, &selected)["error"]["code"],
         "AUTHORITY_UNVERIFIED"
     );
     fs::write(&marker, descriptor(&workspace)).unwrap();

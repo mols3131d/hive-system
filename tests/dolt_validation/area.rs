@@ -386,8 +386,6 @@ fn run_area(fixture: &Fixture, command: &str, options: &[&str], exit: i32) -> Va
     let workspace = id(1);
     let port = fixture.port.to_string();
     let mut args = vec![
-        "--contract",
-        "2",
         "--json",
         "area",
         command,

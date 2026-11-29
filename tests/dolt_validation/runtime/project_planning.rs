@@ -79,7 +79,7 @@ fn project_planning_crosses_areas_and_recovers_the_exact_membership() {
             .env("HOME", fixture.root.join("home"))
             .env("XDG_STATE_HOME", &state_home)
             .current_dir(&fixture.root)
-            .args(["--contract", "2", "--json", "--workspace"])
+            .args(["--json", "--workspace"])
             .arg(&workspace)
             .args(args)
             .output()
@@ -286,7 +286,7 @@ fn project_planning_crosses_areas_and_recovers_the_exact_membership() {
                 ("projects".to_owned(), 1, 0, 0),
             ]
         );
-        let mut show = vec!["project", "show", project, "--contract", "2", "--json"];
+        let mut show = vec!["project", "show", project, "--json"];
         show.extend(target);
         // Project reads use the authenticated endpoint without a workspace path.
         let shown = Command::new(env!("CARGO_BIN_EXE_hive"))

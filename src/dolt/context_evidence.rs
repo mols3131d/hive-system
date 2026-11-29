@@ -12,9 +12,9 @@ use super::context_workflow::{
     self as workflow, CurrentBinding, Declaration, Operation, RecordKind,
 };
 use super::{is_uuid, is_uuid_v7};
-use crate::config::{absolute_env, current_dir, resolve_path};
 use crate::config_file::ScopedDirectory;
 use crate::error::{ErrorCode, HiveError};
+use crate::local_path::{absolute_env, current_dir, resolve_path};
 
 const MAX_EVIDENCE_BYTES: usize = 256 * 1024;
 pub(super) const MAX_DIRECTIVE_RECEIPTS: usize = 100;

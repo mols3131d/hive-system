@@ -4,7 +4,7 @@ description: "Use when implementing or verifying Dolt v2 workspace layout, descr
 
 # Dolt v2 Workspace Layout and Local File Contract
 
-This document specifies the Dolt v2 local filesystem layout, workspace descriptor, XDG configuration, local Area/resource bindings, canonical asset root, runtime state, and private Queen conversation storage for `#22`, `#18`, and `#20` against approved baseline `c66b3c50150e18426485d134de92c6b311dac125`. Existing workspaces continue under their [pinned v1 contracts](README.md#v1-compatibility). A workspace authority switch requires separate explicit operator approval.
+This document specifies the Dolt v2 local filesystem layout, workspace descriptor, XDG configuration, local Area/resource bindings, canonical asset root, runtime state, and private Queen conversation storage for `#22`, `#18`, and `#20` against approved baseline `c66b3c50150e18426485d134de92c6b311dac125`. A workspace authority switch requires separate explicit operator approval.
 
 The Rust CLI supports [descriptor inspection](../development/README.md#dolt-workspace-descriptor-inspection), [inactive workspace initialization](../development/README.md#dolt-workspace-initialization), and [offline workspace status](#workspace-status).
 
@@ -12,9 +12,9 @@ Read this with the [Dolt v2 architecture](dolt-redesign.md), [MVP contract](dolt
 
 ## Contract selection and XDG layout
 
-Select the CLI contract (`hive --contract 2`) **before** reading configuration or resolving a workspace. Never fall back silently between v1 (`hive/`) and v2 (`hive/v2/`).
+Hive reads configuration only from the documented `hive/v2/` XDG locations.
 
-V2 reuses the verified Unix XDG and environment rules from the v1 configuration loader:
+Hive uses these Unix XDG and environment rules:
 
 - Honor `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, and `XDG_RUNTIME_DIR` **only when absolute**.
 - Treat unset, empty, or relative values for `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `XDG_STATE_HOME` as absent and fall back to `$HOME/.config`, `$HOME/.local/share`, and `$HOME/.local/state`.
@@ -55,7 +55,7 @@ A v2 workspace root (`<workspace-root>/`) separates the nonsecret descriptor, au
 
 ## Shared YAML and filesystem validation
 
-V2 configuration, binding, and descriptor files reuse the verified v1 strict parsing and safe-open guarantees:
+Configuration, binding, and descriptor files use strict parsing and safe-open guarantees:
 
 - **File format:** UTF-8 YAML (`.yml`), maximum size `64 KiB`, single YAML document.
 - **Parser bounds:** `max_depth: 8`, `max_nodes: 128`, `max_anchors: 0`, `max_aliases: 0`, duplicate keys rejected, merge keys (`<<`) rejected, strict booleans and indentation, no custom or unsupported tags, no tagged field names, and `deny_unknown_fields`. Present optional fields must have their declared type rather than `null`.
@@ -65,7 +65,7 @@ V2 configuration, binding, and descriptor files reuse the verified v1 strict par
 
 ## Workspace descriptor (`hive-workspace.yml`)
 
-`<workspace-root>/hive-workspace.yml` is the required nonsecret marker for a v2 workspace. Using a distinct filename prevents confusion with v1's `hive.yml`.
+`<workspace-root>/hive-workspace.yml` is the required nonsecret marker for a v2 workspace.
 
 ```yaml
 version: 2
@@ -86,7 +86,7 @@ policy_revision: c66b3c50150e18426485d134de92c6b311dac125
 - Workspace initialization creates a private, nonsecret `.hive-init-publication-incomplete` sentinel before publishing workspace entries. V2 readers refuse any entry with this name in the root, including a symlink. Init clears the sentinel before final verification and installs the descriptor only after the checks and payload syncs pass. The descriptor move is the readiness event. For a descriptor with `bootstrap_layout`, readers take a nonblocking shared lock on the same directory, re-read the descriptor, and verify the layout. An active initializer at this point returns `CONCURRENT_CHANGE`.
 - The native layout check requires real directories and nonempty regular files at `db/.dolt/repo_state.json`, `db/.dolt/noms/manifest`, and `assets/.git/HEAD`, plus real Git `objects/` and `refs/` directories. A missing or unsafe layout returns `INVALID_CONFIG`. The check confirms the storage layout. Committed database identity and committed asset contents require separate verification.
 - `workspace init --target EMPTY_DIR --register-runtime` opts the fresh workspace UUID into machine-local runtime registration. Init verifies the moved database UUID and exact initial commit, then installs the bounded `active-root.json` under the stable workspace-ID lock before publishing the descriptor. Init without the flag leaves local runtime state untouched. An existing UUID state directory is refused, including an incomplete one. If init is interrupted after reserving the UUID but before publishing the descriptor, the local state is preserved and the root remains unselectable.
-- A v2 workspace has `hive-workspace.yml` and no v1 `hive.yml`. V2 selection returns `SCHEMA_INCOMPATIBLE` for a v1-only root or a root with both markers. A standalone v2-only root lacks the reviewed v1 workspace policy. V1 keeps its existing Git and policy checks, including its legacy rules for `hive.yml`.
+- The descriptor is required for workspace selection. Selection rejects a legacy `hive.yml` marker, and initialization refuses targets under an existing workspace marker.
 - A mismatch between `hive-workspace.yml` `workspace_id` and `workspace_meta.workspace_id` in `db/` returns `AUTHORITY_UNVERIFIED` and leaves all targets untouched.
 
 ## User configuration and local Area/resource bindings
@@ -206,7 +206,7 @@ $XDG_RUNTIME_DIR/hive/v2/         # Used only when XDG_RUNTIME_DIR is absolute a
 
 #### Workspace status
 
-`hive --contract 2 --json workspace status [--workspace PATH]` uses the descriptor selector with explicit workspace, applicable local binding, user configuration, and XDG candidate precedence. It opens the versioned state directory and selected UUID directory without following symlinks. Missing state is valid. Status reports the descriptor UUID, canonical root, selection source, policy pin, and storage schema version. It makes no network connection by default.
+`hive --json workspace status [--workspace PATH]` uses the descriptor selector with explicit workspace, applicable local binding, user configuration, and XDG candidate precedence. It opens the versioned state directory and selected UUID directory without following symlinks. Missing state is valid. Status reports the descriptor UUID, canonical root, selection source, policy pin, and storage schema version. It makes no network connection by default.
 
 Status and the lifecycle commands consume two strict UTF-8 JSON records, each bounded to 64 KiB, with integer `version: 2` and no extra or duplicate fields.
 
@@ -224,9 +224,9 @@ A safely readable `pending-request.json` is enough to report `recovery_required`
 #### Workspace start, stop and recovery
 
 ```sh
-hive --contract 2 --json --workspace PATH workspace start --dolt-bin PATH --port PORT
-hive --contract 2 --json --workspace PATH workspace stop
-hive --contract 2 --json --workspace PATH workspace recover --dolt-bin PATH
+hive --json --workspace PATH workspace start --dolt-bin PATH --port PORT
+hive --json --workspace PATH workspace stop
+hive --json --workspace PATH workspace recover --dolt-bin PATH
 ```
 
 Use an existing bootstrapped workspace and an already registered canonical root. The Linux lifecycle requires a workspace state directory owned by the caller with mode `0700`, Dolt 2.7.6, procfs, pidfds, and a local filesystem exposing the Dolt storage lock. All three commands acquire the stable workspace-ID lock. Start requires a free loopback port from 1024 through 65535. A pending request blocks start and is preserved by stop.

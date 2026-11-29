@@ -4,12 +4,11 @@ use std::path::PathBuf;
 use clap::{Arg, ArgAction, Args, FromArgMatches, Subcommand};
 
 use super::{
-    Command, CommonArgs, Contract, DoltTargetArgs, Invocation, ParseFailure, View, matched_leaf,
-    requested_contract, requested_format, safe_parse_message,
+    Command, CommonArgs, DoltTargetArgs, Invocation, ParseFailure, matched_leaf, requested_format,
+    safe_parse_message,
 };
 
-// The conversation parser uses this path to the shared recovery helper.
-pub(super) use super::recover_unknown_long;
+use super::recover_unknown_long;
 
 #[derive(Subcommand)]
 pub(crate) enum ProjectRead {
@@ -107,20 +106,13 @@ impl ProjectRead {
 }
 
 pub(super) fn parse(
-    legacy: &clap::Command,
+    cli: &clap::Command,
     args: &[OsString],
 ) -> Option<Result<Invocation, ParseFailure>> {
     if !args.iter().skip(1).any(|arg| arg == "project") {
         return None;
     }
-    // Both grammars use Clap so values and the -- delimiter retain their
-    // meaning. Opt into the replacement only after parsing contract 2.
-    let cli = legacy.clone().mut_subcommand("project", |_| {
-        ProjectWrite::augment_subcommands(ProjectRead::augment_subcommands(
-            clap::Command::new("project").about("Inspect and plan Projects."),
-        ))
-        .mut_subcommands(add_options)
-    });
+    let cli = cli.clone();
     let (matches, parse_error) = match cli.clone().try_get_matches_from(args) {
         Ok(matches) => (matches, None),
         Err(error) => {
@@ -143,9 +135,7 @@ pub(super) fn parse(
     };
     let (name, leaf) = matched_leaf(&cli, &matches)?;
     let writes = matches!(name.as_str(), "project create" | "project add-issue");
-    if !(writes || matches!(name.as_str(), "project list" | "project show"))
-        || requested_contract(Some(&matches), Some(leaf)) != Contract::V2
-    {
+    if !(writes || matches!(name.as_str(), "project list" | "project show")) {
         return None;
     }
     let format = requested_format(Some(&matches), Some(leaf));
@@ -167,10 +157,7 @@ pub(super) fn parse(
                     "Project mutations require --workspace, --workspace-id, --database, and --port.",
                 );
             }
-            if common.project.is_some()
-                || common.project_root.is_some()
-                || !matches!(common.view, View::WorkingTree)
-            {
+            if common.project.is_some() {
                 return Err(
                     "Project mutations require an explicit current workspace and positional record IDs.",
                 );
@@ -214,7 +201,6 @@ pub(super) fn parse(
         )));
     }
     Some(parsed().map_err(|message| ParseFailure::Invalid {
-        contract: Contract::V2,
         format,
         command: Some(name),
         message: message.to_owned(),
@@ -223,13 +209,9 @@ pub(super) fn parse(
 
 fn add_options(command: clap::Command) -> clap::Command {
     let read = matches!(command.get_name(), "list" | "show");
-    // Keep parsing through --help so contract selection can appear after it.
     CommonArgs::augment_args(command.disable_help_flag(true))
         .mut_arg("workspace", |arg| arg.hide(read))
         .mut_arg("project", |arg| arg.hide(true))
-        .mut_arg("project_root", |arg| arg.hide(true))
-        .mut_arg("at", |arg| arg.hide(true))
-        .mut_arg("authority", |arg| arg.hide(true))
         .arg(
             Arg::new("help")
                 .short('h')
@@ -237,4 +219,14 @@ fn add_options(command: clap::Command) -> clap::Command {
                 .action(ArgAction::SetTrue)
                 .help("Print help"),
         )
+}
+
+pub(super) fn add_commands(cli: clap::Command) -> clap::Command {
+    cli.subcommand(
+        ProjectWrite::augment_subcommands(ProjectRead::augment_subcommands(
+            clap::Command::new("project").about("Inspect and plan Projects."),
+        ))
+        .subcommand_required(true)
+        .mut_subcommands(add_options),
+    )
 }

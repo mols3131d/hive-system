@@ -314,7 +314,7 @@ impl<'a> DoltTarget<'a> {
                 "Supply the database, port, and expected workspace ID.",
             ));
         };
-        // Parse the value after clap has recognized the contract and output options.
+        // Parse the value after clap has recognized the output options.
         let port = parse_port(port)?;
         if !is_uuid(workspace_id) {
             return Err(HiveError::new(

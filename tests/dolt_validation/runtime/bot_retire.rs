@@ -54,7 +54,7 @@ fn bot_retire_preserves_both_conversations_and_the_queen_asset() {
             .env("TMPDIR", &fixture.root)
             .env("XDG_STATE_HOME", &state_home)
             .current_dir(&fixture.root)
-            .args(["--contract", "2", "--json", "--workspace"])
+            .args(["--json", "--workspace"])
             .arg(&workspace)
             .args(args);
         if read {
