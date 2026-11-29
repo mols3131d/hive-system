@@ -2563,9 +2563,9 @@ impl Command {
                     | Self::IssueCreate(_)
                     | Self::IssueUpdate(_)
                     | Self::IssueNote(_)
-                    | Self::Area(
-                        AreaCommand::List(_) | AreaCommand::Tree(_) | AreaCommand::Show(_)
-                    )
+                    | Self::Area(_)
+                    | Self::IssueDependency(_, _)
+                    | Self::IssueParent(_)
                     | Self::Resource(_)
                     | Self::Label(_)
                     | Self::Directive(_)
@@ -2764,12 +2764,7 @@ impl Command {
                 }
                 Ok(())
             }
-            Self::IssueDependency(args, _) => {
-                if common.workspace.is_none() || !args.target.has_all() {
-                    return Err(
-                        "Issue dependency edits require --workspace, --workspace-id, --database, and --port.",
-                    );
-                }
+            Self::IssueDependency(_, _) => {
                 if common.project.is_some() {
                     return Err(
                         "Issue dependency edits require exact current Issue and Area scopes.",
@@ -2777,12 +2772,7 @@ impl Command {
                 }
                 Ok(())
             }
-            Self::IssueParent(args) => {
-                if common.workspace.is_none() || !args.target.has_all() {
-                    return Err(
-                        "Issue parent edits require --workspace, --workspace-id, --database, and --port.",
-                    );
-                }
+            Self::IssueParent(_) => {
                 if common.project.is_some() {
                     return Err("Issue parent edits require exact current Issue and Area scopes.");
                 }
@@ -2920,12 +2910,7 @@ impl ValidateArgs {
 impl AreaCommand {
     fn validate_dolt_selection(&self, common: &CommonOptions) -> Result<(), &'static str> {
         match self {
-            Self::Create(args) => {
-                if common.workspace.is_none() || !args.target.has_all() {
-                    return Err(
-                        "Area create requires --workspace, --workspace-id, --database, and --port.",
-                    );
-                }
+            Self::Create(_) => {
                 if common.project.is_some() {
                     return Err("Area create requires explicit workspace or exact parent scope.");
                 }

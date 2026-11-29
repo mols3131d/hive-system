@@ -1,4 +1,4 @@
-use crate::cli::{Command, CommonOptions, DoltArtifactCommand, Format, IssueCommand};
+use crate::cli::{AreaCommand, Command, CommonOptions, DoltArtifactCommand, Format, IssueCommand};
 use crate::error::ErrorCode;
 #[cfg(not(target_os = "linux"))]
 use crate::error::HiveError;
@@ -93,6 +93,17 @@ pub(crate) fn dispatch(
             },
             write && args.area.is_some(),
         ),
+        Command::ProjectWrite(command) => (
+            &command.request().target,
+            None,
+            ScopeNeeds::default(),
+            write,
+        ),
+        Command::Area(AreaCommand::Create(args)) => {
+            (&args.target, None, ScopeNeeds::default(), write)
+        }
+        Command::IssueDependency(args, _) => (&args.target, None, ScopeNeeds::default(), write),
+        Command::IssueParent(args) => (&args.target, None, ScopeNeeds::default(), write),
         _ => {
             let (target, area, needs) = record_inputs?;
             (target, area, needs, read)
@@ -205,6 +216,22 @@ pub(crate) fn dispatch(
                 selected_area.expect("resolved Issue Area"),
             )
             .map_err(DoltFailure::without_context),
+            Command::ProjectWrite(command) => {
+                super::project::planning::write_resolved(workspace, target, command)
+                    .map_err(DoltFailure::without_context)
+            }
+            Command::Area(AreaCommand::Create(args)) => {
+                super::area::create::write_resolved(workspace, target, args)
+                    .map_err(DoltFailure::without_context)
+            }
+            Command::IssueDependency(args, add) => {
+                super::issue_dependency::write_resolved(workspace, target, args, *add)
+                    .map_err(DoltFailure::without_context)
+            }
+            Command::IssueParent(args) => {
+                super::issue_parent::write_resolved(workspace, target, args)
+                    .map_err(DoltFailure::without_context)
+            }
             _ => records::read(command, common, selected_area, project, source),
         };
         result.map_err(|mut failure| {

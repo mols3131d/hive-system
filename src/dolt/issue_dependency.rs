@@ -26,4 +26,4 @@ pub(crate) fn write(
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub(super) use linux::{ScopedDependency, check_receipt};
+pub(super) use linux::{ScopedDependency, check_receipt, write_resolved};

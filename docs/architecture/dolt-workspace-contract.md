@@ -153,8 +153,13 @@ Configured calls select the output format from the CLI, the user settings, or th
 | `directive list`, `show` | Workspace. | One explicit policy scope. The show requires an exact Directive UUIDv7. |
 | `bot list`, `show` (metadata) | Workspace. | The show requires an exact Bot UUIDv7. Soul inspection with `--asset-commit` continues to require an explicit workspace and endpoint. |
 | `validate --all` | Workspace. | `--all` confirms whole-workspace validation. |
+| `project create`, `add-issue` | Workspace. | Project name for creation. For membership, exact Project and Issue IDs, the Issue's owning Area and each record's expected revision. Actor, request ID and evidence remain explicit. |
+| `area create` | Workspace. | Slug, name, actor, request ID and evidence. With neither parent nor revision selector, create a root. For a child, supply `--parent` and the matching parent revision. |
+| `issue add-dependency`, `remove-dependency`, `set-parent` | Workspace. | Explicit Issue IDs, owning Areas and expected revisions for every affected endpoint. Parent edits identify the current and proposed endpoints as applicable. Actor, request ID and evidence remain explicit. |
 
 For Project, Area, Resource, Label, Directive, Bot metadata and validation, a complete endpoint without a workspace or work-root override uses the existing explicit path and its required selectors. Configured Label cursors use the verified launch endpoint, so a cursor issued before a port change must be restarted.
+
+Project, Area and Issue relationship writes reuse the registered connection only. Their saved Area and Project do not enter the write. The complete explicit write form includes `--workspace` and all three endpoint fields. A request binds the chosen workspace and explicit operation inputs in either mode, so a retry through either mode can verify the same receipt.
 
 For a different explicit workspace, supply the scope that the command needs. The saved Area and Project apply only to their matching workspace. Settings do not create links, alter revisions, or authorize operations. Configured readers and writers use the existing private per-launch credentials in the Hive process. Legacy explicit reads continue to use the operator's scoped reader environment. Other commands retain their existing explicit selectors. [Further command coverage](https://github.com/mols3131d/hive-system/issues/131)
 
