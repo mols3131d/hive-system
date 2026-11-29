@@ -3470,6 +3470,10 @@ fn malformed_commands_recover_only_actual_output_flags() {
             ][..],
         ),
         (
+            "backup restore",
+            &["backup", "restore", "--review-probe=synthetic-value"][..],
+        ),
+        (
             "conversation import",
             &[
                 "conversation",

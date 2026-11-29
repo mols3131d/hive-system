@@ -1869,15 +1869,14 @@ fn recover_unknown_long(
     let recovered = Arg::new(UNKNOWN_OPTION).long(unknown_long_name(leaf, invalid)?.to_owned());
 
     let workspace_init = (domain, action) == ("workspace", "init");
-    let allow_incomplete = named_write || positional_write;
+    let backup = domain == "backup";
+    let allow_incomplete = named_write || positional_write || backup;
     let accept_value = workspace_init
         || named_write
+        || backup
         || matches!(
             (domain, action),
-            ("label", "list")
-                | ("artifact", "create")
-                | ("backup", "create" | "restore")
-                | ("conversation", "import")
+            ("label", "list") | ("artifact", "create") | ("conversation", "import")
         );
     // When the command has positional IDs, first let those slots consume
     // ordinary tokens. Try a separated unknown-option value if that fails.
