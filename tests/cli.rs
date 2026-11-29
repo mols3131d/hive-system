@@ -3580,6 +3580,30 @@ fn workspace_recovers_output_flags_after_a_duplicate_target() {
 }
 
 #[test]
+fn workspace_rejects_removed_migration_commands() {
+    let sandbox = Sandbox::new();
+    let help = sandbox.run(&["--contract", "2", "workspace", "--help"]);
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap();
+
+    for command in ["migration-preflight", "migration-plan", "migration-stage"] {
+        assert!(!help.contains(command), "{help}");
+        for suffix in [&[][..], &["--help"][..]] {
+            let args = [&["--contract", "2", "workspace", command][..], suffix].concat();
+            let output = sandbox.run(&args);
+            assert_eq!(output.status.code(), Some(2), "hive {args:?}: {output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr)
+                    .contains("An argument or command is not recognized."),
+                "{output:?}"
+            );
+        }
+    }
+    sandbox.assert_empty();
+}
+
+#[test]
 fn workspace_recover_is_v2_only() {
     let sandbox = Sandbox::new();
     for selection in [&[][..], &["--contract", "1"][..]] {

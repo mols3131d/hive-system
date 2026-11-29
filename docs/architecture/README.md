@@ -12,4 +12,4 @@ The operator adopted Dolt v2 for MVP development in [#22](https://github.com/mol
 
 ## v1 compatibility
 
-Use the [v1 system design](system-design.md), [v1 CLI contract](cli-contract.md) and the applicable pinned [workspace policies](../policies/workspace/README.md) for Markdown/Git compatibility. The current [Rust CLI](../../src/main.rs) handles arguments, output, and read-only v1 configuration and context inspection. Existing workspaces operate under their reviewed pins. Live migration and a switch in workspace authority require separate explicit operator approval.
+Use the [v1 system design](system-design.md), [v1 CLI contract](cli-contract.md) and the applicable pinned [workspace policies](../policies/workspace/README.md) for Markdown/Git compatibility. The current [Rust CLI](../../src/main.rs) handles arguments, output, and read-only v1 configuration and context inspection. Existing workspaces operate under their reviewed pins. A workspace authority switch requires separate explicit operator approval.
