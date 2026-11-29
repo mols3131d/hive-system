@@ -43,25 +43,31 @@ pub(super) fn inputs<'a>(
     let mut needs = ScopeNeeds::default();
     let (target, area) = match command {
         Command::ProjectRead(command) => {
-            needs.project = matches!(command, ProjectRead::Show(args) if args.project_id.is_none());
+            needs.project = matches!(command, ProjectRead::Show(args) if args.project_id.is_none())
+                .then_some("the positional Project ID in project show PROJECT-ID");
             (command.target(), None)
         }
         Command::Area(AreaCommand::List(args)) => (&args.target, args.parent.as_deref()),
         Command::Area(AreaCommand::Tree(args)) => (&args.target, args.root.as_deref()),
         Command::Area(AreaCommand::Show(args)) => {
-            needs.area = args.area.is_none();
+            needs.area = args
+                .area
+                .is_none()
+                .then_some("the positional Area ID in area show ID");
             (&args.target, args.area.as_deref())
         }
         Command::Resource(ResourceCommand::List(args)) => {
-            needs.area = !args.all && args.area.is_none() && args.issue.is_none();
+            needs.area =
+                (!args.all && args.area.is_none() && args.issue.is_none()).then_some("--area");
             (&args.target, args.area.as_deref())
         }
         Command::Resource(ResourceCommand::Show(args)) => (&args.target, None),
         Command::Label(LabelCommand::List(args)) => {
-            needs.project = !args.all
+            needs.project = (!args.all
                 && args.area.is_none()
                 && args.issue.is_none()
-                && common.project.is_none();
+                && common.project.is_none())
+            .then_some("--project");
             (&args.target, args.area.as_deref())
         }
         Command::Directive(

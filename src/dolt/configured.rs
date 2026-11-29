@@ -31,8 +31,8 @@ pub(crate) fn dispatch(
             &args.target,
             None,
             ScopeNeeds {
-                project: args.scope.is_none(),
-                area: false,
+                project: (args.scope.is_none()).then_some("--project"),
+                area: None,
             },
             read && args.scope.is_some(),
         ),
@@ -41,8 +41,8 @@ pub(crate) fn dispatch(
             &args.target,
             args.area.as_deref(),
             ScopeNeeds {
-                area: args.area.is_some() || args.if_match.is_some(),
-                project: false,
+                area: (args.area.is_some() || args.if_match.is_some()).then_some("--area"),
+                project: None,
             },
             write,
         ),
@@ -61,8 +61,8 @@ pub(crate) fn dispatch(
             &args.target,
             args.area.as_deref(),
             ScopeNeeds {
-                area: !args.all,
-                project: !args.all,
+                area: (!args.all).then_some("--area"),
+                project: (!args.all).then_some("--project"),
             },
             read && (args.all || args.area.is_some() || common.project.is_some()),
         ),
@@ -70,8 +70,8 @@ pub(crate) fn dispatch(
             &args.target,
             args.area.as_deref(),
             ScopeNeeds {
-                area: true,
-                project: false,
+                area: Some("--area"),
+                project: None,
             },
             write && args.area.is_some(),
         ),
@@ -79,8 +79,8 @@ pub(crate) fn dispatch(
             &args.target,
             args.area.as_deref(),
             ScopeNeeds {
-                area: true,
-                project: false,
+                area: Some("--area"),
+                project: None,
             },
             write && args.area.is_some(),
         ),
@@ -88,8 +88,8 @@ pub(crate) fn dispatch(
             &args.target,
             args.area.as_deref(),
             ScopeNeeds {
-                area: true,
-                project: false,
+                area: Some("--area"),
+                project: None,
             },
             write && args.area.is_some(),
         ),
@@ -212,7 +212,7 @@ pub(crate) fn dispatch(
                 && failure.error.input.is_none()
                 && let Some((_, _, needs)) = record_inputs
             {
-                let scope = if needs.area {
+                let scope = if needs.area.is_some() {
                     selected.area_ref().map(|scope| ("area", scope.source))
                 } else {
                     selected

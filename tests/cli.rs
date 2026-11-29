@@ -1141,6 +1141,108 @@ fn configured_catalog_reads_require_setup_and_preserve_explicit_selectors() {
 }
 
 #[test]
+fn explicit_area_show_reports_missing_id_before_common_option_errors() {
+    let sandbox = Sandbox::new();
+    let command = [
+        "area",
+        "show",
+        "--workspace-id",
+        "01900000-0000-7000-8000-000000000001",
+        "--database",
+        "db",
+        "--port",
+        "0",
+    ];
+    for (root, leaf) in [
+        (&[][..], &["--project", "valid-slug", "--json"][..]),
+        (&["--json", "--project", "first"], &["--project", "second"]),
+        (&["--format", "text"], &["--json"]),
+    ] {
+        let args = [root, command.as_slice(), leaf].concat();
+        let output = sandbox.run(&args);
+        assert_json_failure(&output, &args, "area show", "INVALID_ARGUMENT", 2);
+        assert!(output.stderr.is_empty());
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            report["error"]["message"],
+            "A required argument or command is missing."
+        );
+    }
+
+    let args = [command.as_slice(), &["--project", "valid-slug"]].concat();
+    let output = sandbox.run(&args);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "error: A required argument or command is missing.\n\nUsage: hive area show [OPTIONS] <ID>\n"
+    );
+    sandbox.assert_empty();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn configured_other_workspace_errors_name_each_command_selector() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.0.join("work");
+    let config = root.join(".local/hive");
+    let saved = sandbox.0.join("saved");
+    let other = sandbox.0.join("other");
+    let id = "01900000-0000-7000-8000-000000000001";
+    let other_id = "01900000-0000-7000-8000-000000000002";
+    fs::create_dir_all(&config).unwrap();
+    for (path, workspace_id) in [(&saved, id), (&other, other_id)] {
+        fs::create_dir(path).unwrap();
+        fs::write(
+            path.join("hive-workspace.yml"),
+            format!("version: 2\nworkspace_id: {workspace_id}\nschema_version: 1\npolicy_revision: \"{REVISION}\"\n"),
+        ).unwrap();
+    }
+    fs::write(
+        config.join("hive.yml"),
+        format!(
+            "version: 1\nwork_root: {}\nworkspace: {}\nworkspace_id: {id}\narea_id: {id}\nproject_id: {id}\n",
+            serde_json::json!(root),
+            serde_json::json!(saved)
+        ),
+    ).unwrap();
+    for (command, selector, kind) in [
+        (
+            ["project", "show"],
+            "the positional Project ID in project show PROJECT-ID",
+            "project",
+        ),
+        (
+            ["area", "show"],
+            "the positional Area ID in area show ID",
+            "area",
+        ),
+        (["resource", "list"], "--area", "area"),
+        (["label", "list"], "--project", "project"),
+    ] {
+        let args = [
+            command.as_slice(),
+            &["--workspace", other.to_str().unwrap(), "--json"],
+        ]
+        .concat();
+        let output = sandbox.run_from(&root, &args);
+        assert_json_failure(&output, &args, &command.join(" "), "INVALID_ARGUMENT", 2);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            report["error"]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("Supply {selector} "))
+        );
+        assert_eq!(
+            report["error"]["input"],
+            serde_json::json!({ "kind": kind, "source": "cli" })
+        );
+        assert!(output.stderr.is_empty());
+    }
+}
+
+#[test]
 fn unknown_area_create_options_keep_the_late_envelope() {
     let sandbox = Sandbox::new();
     for unknown in [

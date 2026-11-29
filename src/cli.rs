@@ -1307,18 +1307,13 @@ pub(crate) fn parse() -> Result<Invocation, ParseFailure> {
             let leaf = matched.as_ref().map(|(_, args)| *args);
             let format = requested_format(root, leaf);
 
-            let message = safe_parse_message(error.kind());
-            let message = if format == Format::Text {
-                cli.build();
-                format!("{message}\n\n{}", usage_for(&mut cli, root))
-            } else {
-                message.to_owned()
-            };
-            return Err(ParseFailure::Invalid {
+            return Err(invalid_parse(
+                &mut cli,
+                root,
+                matched.map(|(name, _)| name),
                 format,
-                command: matched.map(|(name, _)| name),
-                message,
-            });
+                error.kind(),
+            ));
         }
     };
 
@@ -1331,6 +1326,31 @@ pub(crate) fn parse() -> Result<Invocation, ParseFailure> {
         command: None,
         message: "A command is required.".to_owned(),
     })?;
+    if command_name == "area show"
+        && !leaf.contains_id("area")
+        && ["workspace_id", "database", "port"]
+            .into_iter()
+            .all(|id| leaf.contains_id(id))
+        && ["workspace", "work_root"].into_iter().all(|id| {
+            matches.value_source(id) != Some(ValueSource::CommandLine)
+                && leaf.value_source(id) != Some(ValueSource::CommandLine)
+        })
+    {
+        // The positional is optional only for configured lookup. Preserve the
+        // explicit parse diagnostic before resolving or validating other selectors.
+        let mut explicit_usage = cli.mut_subcommand("area", |area| {
+            area.mut_subcommand("show", |show| {
+                show.mut_arg("area", |arg| arg.required(true))
+            })
+        });
+        return Err(invalid_parse(
+            &mut explicit_usage,
+            Some(&matches),
+            Some(command_name),
+            format,
+            ErrorKind::MissingRequiredArgument,
+        ));
+    }
     let parsed = || -> Result<_, &'static str> {
         if let Some(("context", context)) = matches.subcommand()
             && context.subcommand().is_some()
@@ -1490,6 +1510,27 @@ pub(crate) fn parse() -> Result<Invocation, ParseFailure> {
             command: Some(command_name),
             message: message.to_owned(),
         }),
+    }
+}
+
+fn invalid_parse(
+    cli: &mut clap::Command,
+    matches: Option<&ArgMatches>,
+    command: Option<String>,
+    format: Format,
+    kind: ErrorKind,
+) -> ParseFailure {
+    let message = safe_parse_message(kind);
+    let message = if format == Format::Text {
+        cli.build();
+        format!("{message}\n\n{}", usage_for(cli, matches))
+    } else {
+        message.to_owned()
+    };
+    ParseFailure::Invalid {
+        format,
+        command,
+        message,
     }
 }
 
@@ -2893,14 +2934,6 @@ impl AreaCommand {
                 return Err(
                     "Dolt Area reads accept only an explicit local database and workspace ID.",
                 );
-            }
-            Self::Show(args)
-                if args.area.is_none()
-                    && args.target.has_all()
-                    && common.workspace.is_none()
-                    && common.work_root.is_none() =>
-            {
-                return Err(safe_parse_message(ErrorKind::MissingRequiredArgument));
             }
             _ => {}
         }
