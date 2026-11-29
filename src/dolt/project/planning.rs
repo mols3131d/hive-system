@@ -171,6 +171,15 @@ pub(super) fn write(
     let workspace = crate::workspace_config::read_explicit(
         common.workspace.as_deref().expect("validated workspace"),
     )?;
+    write_resolved(&workspace, target.into(), command)
+}
+
+pub(in crate::dolt) fn write_resolved(
+    workspace: &crate::workspace_config::Candidate,
+    target: crate::workspace_status::RuntimeTarget<'_>,
+    command: &ProjectWrite,
+) -> Result<DoltSuccess, HiveError> {
+    let args = command.request();
     if !is_uuid(&args.request_id) || !workflow::valid_ref(&args.actor) {
         return Err(invalid("Supply a request UUID and an actor reference."));
     }
@@ -224,7 +233,7 @@ pub(super) fn write(
         intent,
         decision: issue_writer::read_decision(&args.evidence_file)?,
     };
-    issue_writer::execute(&workspace, target, &mutation)
+    issue_writer::execute(workspace, target, &mutation)
 }
 
 impl Mutation for Planning<'_> {

@@ -3100,6 +3100,107 @@ fn conversation_export_preserves_error_and_literal_boundaries() {
 }
 
 #[test]
+fn configured_planning_writes_only_default_the_connection() {
+    let sandbox = Sandbox::new();
+    let id = "01900000-0000-7000-8000-000000000001";
+    let other = "01900000-0000-7000-8000-000000000002";
+    let first_revision = format!("{id}={id}");
+    let second_revision = format!("{other}={other}");
+    let request = [
+        "--actor",
+        "fixture",
+        "--request-id",
+        id,
+        "--evidence-file",
+        FILE,
+        "--json",
+    ];
+    for (command, selectors) in [
+        (["project", "create"], vec!["--name", "Synthetic"]),
+        (
+            ["area", "create"],
+            vec!["--slug", "synthetic", "--name", "Synthetic"],
+        ),
+        (
+            ["project", "add-issue"],
+            vec![
+                id,
+                other,
+                "--area",
+                id,
+                "--if-match",
+                &first_revision,
+                "--if-match",
+                &second_revision,
+            ],
+        ),
+        (
+            ["issue", "add-dependency"],
+            vec![
+                id,
+                other,
+                "--area",
+                id,
+                "--prerequisite-area",
+                other,
+                "--if-match",
+                &first_revision,
+                "--if-match",
+                &second_revision,
+            ],
+        ),
+        (
+            ["issue", "remove-dependency"],
+            vec![
+                id,
+                other,
+                "--area",
+                id,
+                "--prerequisite-area",
+                other,
+                "--if-match",
+                &first_revision,
+                "--if-match",
+                &second_revision,
+            ],
+        ),
+        (
+            ["issue", "set-parent"],
+            vec![
+                id,
+                "--area",
+                id,
+                "--parent",
+                other,
+                "--parent-area",
+                other,
+                "--if-match",
+                &first_revision,
+                "--if-match",
+                &second_revision,
+            ],
+        ),
+    ] {
+        let args = [command.as_slice(), selectors.as_slice(), &request].concat();
+        let (code, status) = CONFIGURED_SETUP_ERROR;
+        assert_json_failure(&sandbox.run(&args), &args, &command.join(" "), code, status);
+        if let Some(owning_area) = selectors.iter().position(|arg| *arg == "--area") {
+            let mut missing = selectors;
+            missing.drain(owning_area..owning_area + 2);
+            let args = [command.as_slice(), missing.as_slice(), &request].concat();
+            assert_json_failure(
+                &sandbox.run(&args),
+                &args,
+                &command.join(" "),
+                "INVALID_ARGUMENT",
+                2,
+            );
+        }
+    }
+    sandbox.assert_empty();
+}
+
+#[test]
 fn operation_show_requires_and_exact_current_selection() {
     let sandbox = Sandbox::new();
     let id = "01900000-0000-7000-8000-000000000001";

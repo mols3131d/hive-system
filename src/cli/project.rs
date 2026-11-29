@@ -150,16 +150,8 @@ pub(super) fn parse(
         let common = root.resolve(options)?;
         let (_, project) = matches.subcommand().expect("matched project command");
         if writes {
-            if common.work_root.is_some() {
-                return Err("This command does not accept --work-root.");
-            }
             let command = ProjectWrite::from_arg_matches(project)
                 .map_err(|error| safe_parse_message(error.kind()))?;
-            if common.workspace.is_none() || !command.request().target.has_all() {
-                return Err(
-                    "Project mutations require --workspace, --workspace-id, --database, and --port.",
-                );
-            }
             if common.project.is_some() {
                 return Err(
                     "Project mutations require an explicit current workspace and positional record IDs.",

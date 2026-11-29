@@ -130,6 +130,14 @@ pub(super) fn write(
     let workspace = crate::workspace_config::read_explicit(
         common.workspace.as_deref().expect("validated workspace"),
     )?;
+    write_resolved(&workspace, target.into(), args)
+}
+
+pub(in crate::dolt) fn write_resolved(
+    workspace: &crate::workspace_config::Candidate,
+    target: crate::workspace_status::RuntimeTarget<'_>,
+    args: &AreaCreateArgs,
+) -> Result<DoltSuccess, HiveError> {
     let parent = match (args.parent.as_deref(), args.if_match.as_deref()) {
         (None, None) => None,
         (Some(parent), Some(expected)) if is_uuid_v7(parent) => Some((
@@ -163,7 +171,7 @@ pub(super) fn write(
         fingerprint: scope.fingerprint(&args.slug, &args.name),
         decision: issue_writer::read_decision(&args.evidence_file)?,
     };
-    issue_writer::execute(&workspace, target, &create)
+    issue_writer::execute(workspace, target, &create)
 }
 
 impl Mutation for Create<'_> {

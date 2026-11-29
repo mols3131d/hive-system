@@ -1,3 +1,5 @@
+use std::borrow::Borrow;
+
 use mysql::{Transaction, prelude::Queryable};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -110,6 +112,29 @@ pub(super) fn write(
     args: &IssueDependencyArgs,
     add: bool,
 ) -> Result<DoltSuccess, HiveError> {
+    write_with_target(args, add, || {
+        let workspace = workspace_config::read_explicit(
+            common.workspace.as_deref().expect("validated workspace"),
+        )?;
+        let target = DoltTarget::parse(&args.target)?;
+        Ok((workspace, target.into()))
+    })
+}
+
+pub(in crate::dolt) fn write_resolved(
+    workspace: &workspace_config::Candidate,
+    target: crate::workspace_status::RuntimeTarget<'_>,
+    args: &IssueDependencyArgs,
+    add: bool,
+) -> Result<DoltSuccess, HiveError> {
+    write_with_target(args, add, || Ok((workspace, target)))
+}
+
+fn write_with_target<'a, W: Borrow<workspace_config::Candidate>>(
+    args: &IssueDependencyArgs,
+    add: bool,
+    select_target: impl FnOnce() -> Result<(W, crate::workspace_status::RuntimeTarget<'a>), HiveError>,
+) -> Result<DoltSuccess, HiveError> {
     if args.issue == args.prerequisite {
         return Err(invalid("Select two distinct Issue endpoints."));
     }
@@ -130,9 +155,8 @@ pub(super) fn write(
         ));
     }
 
-    let workspace =
-        workspace_config::read_explicit(common.workspace.as_deref().expect("validated workspace"))?;
-    let target = DoltTarget::parse(&args.target)?;
+    let (workspace, target) = select_target()?;
+    let workspace = workspace.borrow();
     let request = Request {
         kind: if add {
             Kind::DependencyAdd
@@ -150,7 +174,7 @@ pub(super) fn write(
         decision: issue_writer::read_decision(&args.evidence_file)?,
         request,
     };
-    issue_writer::execute(&workspace, target, &mutation)
+    issue_writer::execute(workspace, target, &mutation)
 }
 
 impl Mutation for Dependency<'_> {
