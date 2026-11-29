@@ -280,31 +280,26 @@ impl Effective {
                 "The saved Hive workspace path is not canonical.",
             )));
         }
-        let scope = |required: bool, explicit: Option<&str>, stored: String, kind, flag| {
-            if !required {
-                Ok((None, "unused"))
-            } else if let Some(value) = explicit {
+        let scope = |selector: Option<&str>, explicit: Option<&str>, stored: String, kind| {
+            let Some(selector) = selector else {
+                return Ok((None, "unused"));
+            };
+            if let Some(value) = explicit {
                 Ok((Some(value.to_owned()), "cli"))
             } else if same_workspace {
                 Ok((Some(stored), "work-root"))
             } else {
                 let mut error = HiveError::new(
                     ErrorCode::InvalidArgument,
-                    format!("Supply {flag} for the explicitly selected workspace. Saved scope belongs to another workspace."),
+                    format!("Supply {selector} for the explicitly selected workspace. Saved scope belongs to another workspace."),
                 ).with_input(kind, "cli");
                 error.add_hint(&workspace_inspection(&workspace.root.path));
                 Err(work_root_error(error, &root.directory.path, root.source))
             }
         };
         let project = options.project.as_ref().map(|id| id.as_str());
-        let (area, area_source) = scope(needs.area, area, saved.area_id, "area", "--area")?;
-        let (project, project_source) = scope(
-            needs.project,
-            project,
-            saved.project_id,
-            "project",
-            "--project",
-        )?;
+        let (area, area_source) = scope(needs.area, area, saved.area_id, "area")?;
+        let (project, project_source) = scope(needs.project, project, saved.project_id, "project")?;
         let selected = Self {
             workspace,
             workspace_source,
@@ -470,8 +465,8 @@ pub(in crate::workspace_config) fn show(
             options,
             args.area.as_deref(),
             ScopeNeeds {
-                area: true,
-                project: true,
+                area: Some("--area"),
+                project: Some("--project"),
             },
         )?;
         if args.verify_runtime {
@@ -712,16 +707,16 @@ pub(crate) fn resolve_records(
     needs: ScopeNeeds,
 ) -> Result<Effective, HiveError> {
     let home = absolute_env("HOME");
-    let selected_area = area.filter(|_| needs.area);
+    let selected_area = area.filter(|_| needs.area.is_some());
     let selected_project = options
         .project
         .as_ref()
         .map(|id| id.as_str())
-        .filter(|_| needs.project);
+        .filter(|_| needs.project.is_some());
     if let Some(workspace) = options.workspace.as_deref()
         && options.work_root.is_none()
-        && (!needs.area || selected_area.is_some())
-        && (!needs.project || selected_project.is_some())
+        && (needs.area.is_none() || selected_area.is_some())
+        && (needs.project.is_none() || selected_project.is_some())
     {
         validate_scope_ids(
             selected_area,

@@ -7,7 +7,7 @@ use crate::cli::{LabelListArgs, ProjectId};
 use crate::error::{ErrorCode, HiveError};
 
 use super::records::is_canonical_label_name;
-use super::{DoltFailure, DoltSuccess, Snapshot, is_uuid_v7};
+use super::{DoltFailure, DoltSuccess, ReadSource, Snapshot, is_uuid_v7};
 
 const MAX_LIMIT: u64 = 100;
 const UUID_V7_PATTERN: &str =
@@ -23,7 +23,7 @@ enum Scope<'a> {
 }
 
 impl<'a> Scope<'a> {
-    fn parse(args: &'a LabelListArgs, project: Option<&'a ProjectId>) -> Result<Self, HiveError> {
+    fn parse(args: &'a LabelListArgs, project: Option<&'a str>) -> Result<Self, HiveError> {
         let scope = match (
             args.all,
             args.issue.as_deref(),
@@ -33,7 +33,7 @@ impl<'a> Scope<'a> {
             (true, None, None, None) => Self::All,
             (false, Some(id), None, None) => Self::Issue(id),
             (false, None, Some(id), None) => Self::Area(id),
-            (false, None, None, Some(id)) => Self::Project(id.as_str()),
+            (false, None, None, Some(id)) => Self::Project(id),
             (false, None, None, None) => {
                 return Err(HiveError::new(
                     ErrorCode::InvalidArgument,
@@ -72,6 +72,18 @@ pub(crate) fn list(
     args: &LabelListArgs,
     project: Option<&ProjectId>,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
+    list_selected(
+        args,
+        project.map(ProjectId::as_str),
+        ReadSource::Explicit(&args.target),
+    )
+}
+
+pub(super) fn list_selected(
+    args: &LabelListArgs,
+    project: Option<&str>,
+    source: ReadSource<'_>,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
     let scope = Scope::parse(args, project).map_err(DoltFailure::without_context)?;
     let limit = args
         .limit
@@ -84,35 +96,39 @@ pub(crate) fn list(
                 "Use a page size between 1 and 100.",
             ))
         })?;
-    let (mut snapshot, workspace_id) =
-        Snapshot::open(&args.target).map_err(DoltFailure::without_context)?;
-    let context = json!({
-        "workspace_id": workspace_id,
-        "db_commit": snapshot.commit,
-        "scope": scope,
-    });
-    let binding = json!([
-        "label-list-v1",
-        workspace_id,
-        args.target.database,
-        args.target
-            .port
-            .as_deref()
-            .and_then(std::ffi::OsStr::to_str),
-        snapshot.commit,
-        scope,
-        limit,
-    ]);
-    match list_page(
-        &mut snapshot,
-        scope,
-        limit,
-        &binding,
-        args.cursor.as_deref(),
-    ) {
-        Ok(data) => Ok(DoltSuccess { context, data }),
-        Err(error) => Err(DoltFailure::with_context(context, error)),
-    }
+    source.read_with_endpoint(|snapshot, workspace_id, endpoint| {
+        let database = endpoint
+            .as_ref()
+            .map(|target| target.database)
+            .or(args.target.database.as_deref());
+        let port = match endpoint {
+            Some(target) => Some(target.port.to_string()),
+            None => args
+                .target
+                .port
+                .as_deref()
+                .and_then(std::ffi::OsStr::to_str)
+                .map(str::to_owned),
+        };
+        let context = json!({
+            "workspace_id": workspace_id,
+            "db_commit": snapshot.commit,
+            "scope": scope,
+        });
+        let binding = json!([
+            "label-list-v1",
+            workspace_id,
+            database,
+            port,
+            snapshot.commit,
+            scope,
+            limit,
+        ]);
+        match list_page(snapshot, scope, limit, &binding, args.cursor.as_deref()) {
+            Ok(data) => Ok(DoltSuccess { context, data }),
+            Err(error) => Err(DoltFailure::with_context(context, error)),
+        }
+    })
 }
 
 fn verify_scope(snapshot: &mut Snapshot, scope: Scope<'_>) -> Result<(), HiveError> {

@@ -1,7 +1,8 @@
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ScopeNeeds {
-    pub(crate) area: bool,
-    pub(crate) project: bool,
+    // Required scopes carry the command's input syntax for overrides.
+    pub(crate) area: Option<&'static str>,
+    pub(crate) project: Option<&'static str>,
 }
 
 #[cfg(unix)]

@@ -698,7 +698,7 @@ pub(crate) struct AreaTreeArgs {
 pub(crate) struct AreaShowArgs {
     /// Canonical lowercase UUIDv7 Area selector.
     #[arg(value_name = "ID", allow_negative_numbers = true)]
-    pub(crate) area: String,
+    pub(crate) area: Option<String>,
     #[command(flatten)]
     pub(crate) target: DoltTargetArgs,
 }
@@ -1307,18 +1307,13 @@ pub(crate) fn parse() -> Result<Invocation, ParseFailure> {
             let leaf = matched.as_ref().map(|(_, args)| *args);
             let format = requested_format(root, leaf);
 
-            let message = safe_parse_message(error.kind());
-            let message = if format == Format::Text {
-                cli.build();
-                format!("{message}\n\n{}", usage_for(&mut cli, root))
-            } else {
-                message.to_owned()
-            };
-            return Err(ParseFailure::Invalid {
+            return Err(invalid_parse(
+                &mut cli,
+                root,
+                matched.map(|(name, _)| name),
                 format,
-                command: matched.map(|(name, _)| name),
-                message,
-            });
+                error.kind(),
+            ));
         }
     };
 
@@ -1331,6 +1326,31 @@ pub(crate) fn parse() -> Result<Invocation, ParseFailure> {
         command: None,
         message: "A command is required.".to_owned(),
     })?;
+    if command_name == "area show"
+        && !leaf.contains_id("area")
+        && ["workspace_id", "database", "port"]
+            .into_iter()
+            .all(|id| leaf.contains_id(id))
+        && ["workspace", "work_root"].into_iter().all(|id| {
+            matches.value_source(id) != Some(ValueSource::CommandLine)
+                && leaf.value_source(id) != Some(ValueSource::CommandLine)
+        })
+    {
+        // The positional is optional only for configured lookup. Preserve the
+        // explicit parse diagnostic before resolving or validating other selectors.
+        let mut explicit_usage = cli.mut_subcommand("area", |area| {
+            area.mut_subcommand("show", |show| {
+                show.mut_arg("area", |arg| arg.required(true))
+            })
+        });
+        return Err(invalid_parse(
+            &mut explicit_usage,
+            Some(&matches),
+            Some(command_name),
+            format,
+            ErrorKind::MissingRequiredArgument,
+        ));
+    }
     let parsed = || -> Result<_, &'static str> {
         if let Some(("context", context)) = matches.subcommand()
             && context.subcommand().is_some()
@@ -1490,6 +1510,27 @@ pub(crate) fn parse() -> Result<Invocation, ParseFailure> {
             command: Some(command_name),
             message: message.to_owned(),
         }),
+    }
+}
+
+fn invalid_parse(
+    cli: &mut clap::Command,
+    matches: Option<&ArgMatches>,
+    command: Option<String>,
+    format: Format,
+    kind: ErrorKind,
+) -> ParseFailure {
+    let message = safe_parse_message(kind);
+    let message = if format == Format::Text {
+        cli.build();
+        format!("{message}\n\n{}", usage_for(cli, matches))
+    } else {
+        message.to_owned()
+    };
+    ParseFailure::Invalid {
+        format,
+        command,
+        message,
     }
 }
 
@@ -2522,6 +2563,20 @@ impl Command {
                     | Self::IssueCreate(_)
                     | Self::IssueUpdate(_)
                     | Self::IssueNote(_)
+                    | Self::Area(
+                        AreaCommand::List(_) | AreaCommand::Tree(_) | AreaCommand::Show(_)
+                    )
+                    | Self::Resource(_)
+                    | Self::Label(_)
+                    | Self::Directive(_)
+                    | Self::Bot(
+                        BotCommand::List { .. }
+                            | BotCommand::Show {
+                                asset_commit: None,
+                                ..
+                            }
+                    )
+                    | Self::Validate(_)
             )
         {
             return Err("This command does not accept --work-root.");
@@ -2635,14 +2690,6 @@ impl Command {
                 if common.workspace.is_none() || common.project.is_some() {
                     return Err(
                         "Workspace start, stop, and recover require an explicit --workspace and do not accept --project.",
-                    );
-                }
-                Ok(())
-            }
-            Self::Label(LabelCommand::List(args)) => {
-                if !args.target.has_all() || common.workspace.is_some() {
-                    return Err(
-                        "Dolt Label reads require --workspace-id, --database, and --port with explicit scope.",
                     );
                 }
                 Ok(())
@@ -2783,7 +2830,6 @@ impl Command {
                 Ok(())
             }
             Self::Bot(command) => command.validate(common),
-            Self::Directive(command) => command.validate(common),
             Self::Workspace(WorkspaceAction::Init { .. })
                 if common.workspace.is_some() || common.project.is_some() =>
             {
@@ -2791,23 +2837,6 @@ impl Command {
             }
             _ => Ok(()),
         }
-    }
-}
-
-impl DirectiveCommand {
-    fn validate(&self, common: &CommonOptions) -> Result<(), &'static str> {
-        let selection = match self {
-            Self::List { selection, .. } | Self::Show { selection, .. } => selection,
-        };
-        if common.workspace.is_some() {
-            return Err(
-                "Dolt Directive reads require an explicit local database and workspace ID.",
-            );
-        }
-        if !selection.target.has_all() {
-            return Err("Dolt Directive reads require --workspace-id, --database, and --port.");
-        }
-        Ok(())
     }
 }
 
@@ -2852,14 +2881,13 @@ impl BotCommand {
             if common.project.is_some() {
                 return Err("Soul inspection accepts only explicit workspace and Bot selection.");
             }
-        } else {
-            target.validate_common(
-                common,
+            if !target.has_all() {
+                return Err("Dolt Bot inspection requires --workspace-id, --database, and --port.");
+            }
+        } else if common.project.is_some() {
+            return Err(
                 "Dolt Bot inspection accepts only an explicit local database and workspace ID.",
-            )?;
-        }
-        if !target.has_all() {
-            return Err("Dolt Bot inspection requires --workspace-id, --database, and --port.");
+            );
         }
         Ok(())
     }
@@ -2868,17 +2896,6 @@ impl BotCommand {
 impl DoltTargetArgs {
     pub(crate) fn has_any(&self) -> bool {
         self.workspace_id.is_some() || self.database.is_some() || self.port.is_some()
-    }
-
-    fn validate_common(
-        &self,
-        common: &CommonOptions,
-        error: &'static str,
-    ) -> Result<(), &'static str> {
-        if common.workspace.is_some() || common.project.is_some() {
-            return Err(error);
-        }
-        Ok(())
     }
 
     pub(crate) fn has_all(&self) -> bool {
@@ -2890,8 +2907,10 @@ impl ValidateArgs {
     fn validate_dolt_selection(&self, common: &CommonOptions) -> Result<(), &'static str> {
         const ERROR: &str =
             "Dolt validation accepts only an explicit local database and whole-workspace scope.";
-        self.target.validate_common(common, ERROR)?;
-        if !self.all || !self.target.has_all() {
+        if common.project.is_some() || (!self.all && common.workspace.is_some()) {
+            return Err(ERROR);
+        }
+        if !self.all {
             return Err("Dolt validation requires --all, --workspace-id, --database, and --port.");
         }
         Ok(())
@@ -2900,10 +2919,7 @@ impl ValidateArgs {
 
 impl AreaCommand {
     fn validate_dolt_selection(&self, common: &CommonOptions) -> Result<(), &'static str> {
-        let target = match self {
-            Self::List(args) => &args.target,
-            Self::Tree(args) => &args.target,
-            Self::Show(args) => &args.target,
+        match self {
             Self::Create(args) => {
                 if common.workspace.is_none() || !args.target.has_all() {
                     return Err(
@@ -2913,15 +2929,13 @@ impl AreaCommand {
                 if common.project.is_some() {
                     return Err("Area create requires explicit workspace or exact parent scope.");
                 }
-                return Ok(());
             }
-        };
-        target.validate_common(
-            common,
-            "Dolt Area reads accept only an explicit local database and workspace ID.",
-        )?;
-        if !target.has_all() {
-            return Err("Dolt Area reads require --workspace-id, --database, and --port.");
+            _ if common.project.is_some() => {
+                return Err(
+                    "Dolt Area reads accept only an explicit local database and workspace ID.",
+                );
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -2929,16 +2943,10 @@ impl AreaCommand {
 
 impl ResourceCommand {
     fn validate_dolt_selection(&self, common: &CommonOptions) -> Result<(), &'static str> {
-        let target = match self {
-            Self::List(args) => &args.target,
-            Self::Show(args) => &args.target,
-        };
-        target.validate_common(
-            common,
-            "Dolt Resource reads accept only an explicit local database and workspace ID.",
-        )?;
-        if !target.has_all() {
-            return Err("Dolt Resource reads require --workspace-id, --database, and --port.");
+        if common.project.is_some() {
+            return Err(
+                "Dolt Resource reads accept only an explicit local database and workspace ID.",
+            );
         }
         Ok(())
     }
