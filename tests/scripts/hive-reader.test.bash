@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-source "$(dirname "${BASH_SOURCE[0]}")/../../agents-configs/skills/hive-workflow/scripts/reader.bash"
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/consumers/codex/reader.bash"
 
 fixture=$(mktemp -d)
 trap 'rm -r -- "$fixture"' EXIT
