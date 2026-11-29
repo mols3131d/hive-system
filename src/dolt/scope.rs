@@ -33,6 +33,15 @@ pub(crate) fn verify_scope(
 ) -> Result<VerifiedScope, HiveError> {
     let (mut snapshot, _) =
         Snapshot::open_target(target).map_err(|error| error.with_input("dolt_target", "cli"))?;
+    verify_scope_at(&mut snapshot, resource, area, project)
+}
+
+pub(crate) fn verify_scope_at(
+    snapshot: &mut Snapshot,
+    resource: Option<ScopeRef<'_>>,
+    area: Option<ScopeRef<'_>>,
+    project: Option<ScopeRef<'_>>,
+) -> Result<VerifiedScope, HiveError> {
     for (table, reference, kind, label) in [
         ("resources", resource, "resource", "Resource"),
         ("areas", area, "area", "Area"),
@@ -59,13 +68,13 @@ pub(crate) fn verify_scope(
         .map(|resource| {
             let (kind, source) =
                 area.map_or(("resource", resource.source), |area| ("area", area.source));
-            linked_area(&mut snapshot, resource.id, area.map(|area| area.id))
+            linked_area(snapshot, resource.id, area.map(|area| area.id))
                 .map_err(|error| error.with_input(kind, source))
         })
         .transpose()?
         .flatten();
     Ok(VerifiedScope {
-        commit: snapshot.commit,
+        commit: snapshot.commit.clone(),
         inferred_area,
     })
 }

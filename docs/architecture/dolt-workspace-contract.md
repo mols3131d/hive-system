@@ -12,7 +12,7 @@ Read this with the [Dolt v2 architecture](dolt-redesign.md), [MVP contract](dolt
 
 ## Contract selection and XDG layout
 
-Hive reads configuration only from the documented `hive/v2/` XDG locations.
+Global user defaults live under `hive/`. The existing machine-local Resource bindings, workspace discovery, and runtime state remain under their documented `hive/v2/` XDG locations.
 
 Hive uses these Unix XDG and environment rules:
 
@@ -24,7 +24,8 @@ Hive uses these Unix XDG and environment rules:
 
 | Surface | Path | Default fallback | Permissions | Shared / tracked |
 | --- | --- | --- | --- | --- |
-| User configuration | `$XDG_CONFIG_HOME/hive/v2/config.yml` | `$HOME/.config/hive/v2/config.yml` | `0700` dir / `0600` file | Never |
+| Global defaults | `$XDG_CONFIG_HOME/hive/config.yml` | `$HOME/.config/hive/config.yml` | `0700` dir / `0600` file | Never |
+| Version 2 user configuration | `$XDG_CONFIG_HOME/hive/v2/config.yml` | `$HOME/.config/hive/v2/config.yml` | `0700` dir / `0600` file | Never |
 | User-local bindings | `$XDG_CONFIG_HOME/hive/v2/bindings.yml` | `$HOME/.config/hive/v2/bindings.yml` | `0700` dir / `0600` file | Never |
 | Default workspace candidate | `$XDG_DATA_HOME/hive/v2/userdata/` | `$HOME/.local/share/hive/v2/userdata/` | `0700` dir | Workspace-owned |
 | Local state and locks | `$XDG_STATE_HOME/hive/v2/` | `$HOME/.local/state/hive/v2/` | `0700` dir / `0600` file | Never |
@@ -93,10 +94,10 @@ policy_revision: c66b3c50150e18426485d134de92c6b311dac125
 
 ### User configuration (`config.yml`)
 
-Location: `$XDG_CONFIG_HOME/hive/v2/config.yml` (default `~/.config/hive/v2/config.yml`). Absent file is valid.
+Use `$XDG_CONFIG_HOME/hive/config.yml` with `version: 1`. When that file is absent, Hive reads `hive/v2/config.yml` with `version: 2` from the same XDG base. The two versions accept the same default fields. Each relative workspace path resolves from its file's directory. A present global file replaces the older defaults as a unit. Invalid contents report an error when the file is selected. Users can leave the older files in place. Legacy Resource bindings that omit their workspace continue to use the default workspace from the version 2 file.
 
 ```yaml
-version: 2
+version: 1
 workspace: ~/work/hive-userdata
 output:
   format: json
@@ -104,9 +105,31 @@ output:
 
 | Field | Type | Requirement |
 | --- | --- | --- |
-| `version` | integer | Required; must equal `2`. |
+| `version` | integer | Required. Use `1` in `hive/config.yml` and `2` in `hive/v2/config.yml`. |
 | `workspace` | string | Optional local path to the default Dolt workspace root. |
 | `output.format` | string | Optional; `text` or `json`. |
+
+### Work-root selection
+
+On Linux, `hive config setup` saves an explicitly confirmed workspace, Area and Project in `<work-root>/.local/hive/hive.yml`. This file is local to the selected work root. The data workspace is a separate directory with its own `hive-workspace.yml` descriptor. Setup verifies the supplied endpoint against the registered workspace and verifies that the exact Area and Project IDs exist at the same committed Dolt snapshot. One Project can span Areas through its Issues.
+
+| Local field | Meaning |
+| --- | --- |
+| `version` | Settings layout version `1`. |
+| `work_root` | Canonical absolute work root used to detect copied settings. |
+| `workspace` | Canonical absolute path to the data workspace. |
+| `workspace_id` | Descriptor UUID checked when reusing the selection. |
+| `area_id`, `project_id` | Exact lowercase UUIDv7 selections. |
+
+Keep this file out of version control. Setup creates private directories as needed, writes a private file atomically, and refuses to overwrite a selection. This operation leaves the data workspace and Git configuration alone.
+
+With `--work-root`, Hive uses the specified directory if it contains the invocation directory. Without it, a Git invocation looks for the nearest saved selection within the nearest Git worktree. Each linked worktree has its own boundary. Outside Git, the default is the current directory. Pass the original root when reusing a non-Git work root from a subdirectory.
+
+Workspace precedence is explicit workspace, saved selection for that root, then the global default as a setup candidate. Setup requires the workspace to be supplied or confirmed. Area and Project come from explicit selectors or the saved selection for the same workspace. An explicit different workspace requires both scope selectors. CLI output selection takes precedence over the chosen global file and then the built-in default. A missing selection guides the operator to setup. Malformed settings, symlinks, cross-root copies, and descriptor mismatches fail without picking another root.
+
+`config show --scope work-root` reports active selectors and their sources. An offline report verifies the descriptor and leaves committed scope membership unverified. Supply the complete explicit endpoint for an owned snapshot check. `artifact list` uses the saved Project when `--scope` is omitted and requires the full explicit endpoint. The list verifies that endpoint against the selected registered root. The existing complete `--scope` invocation continues to use the explicit reader path.
+
+The files carry selection and presentation preferences. Roles, actors, credentials, endpoints and grants are excluded. The current Codex reader helper supplies process-scoped connection input. Verified host assignment enforcement belongs to [#132](https://github.com/mols3131d/hive-system/issues/132). A future verified host binding must constrain both saved and effective selections. Shared runtime argument resolution is tracked in [#131](https://github.com/mols3131d/hive-system/issues/131).
 
 ### Local Area and resource bindings
 
@@ -145,7 +168,7 @@ Resolve workspace and scope in strict order:
 
 1. Explicit CLI flags (`--workspace`, `--area`, `--project`, `--resource`).
 2. Applicable verified local binding in `bindings.yml`.
-3. User configuration default (`$XDG_CONFIG_HOME/hive/v2/config.yml`).
+3. Global workspace default, with version 2 fallback as described above.
 4. Validated XDG default candidate (`$XDG_DATA_HOME/hive/v2/userdata/`).
 
 Refusal rules (fail closed):
@@ -160,10 +183,10 @@ Every config, context, and doctor report records explicit source provenance and 
 
 | Provenance field | Allowed values |
 | --- | --- |
-| `sources.workspace` | `cli`, `binding`, `user`, `xdg-default` |
-| `sources.area` | `cli`, `binding`, `issue` |
-| `sources.project` | `cli`, `binding` |
-| `sources.output_format` | `cli`, `user`, `default` |
+| `sources.workspace` | `cli`, `binding`, `work-root`, `global`, `user`, `xdg-default` |
+| `sources.area` | `cli`, `binding`, `work-root`, `issue` |
+| `sources.project` | `cli`, `binding`, `work-root` |
+| `sources.output_format` | `cli`, `global`, `user`, `default` |
 
 Reports also include `workspace_id`, canonical `workspace_root`, `policy_revision`, and the nonsecret source file paths that contributed to resolution (`user_config`, `binding`, `descriptor`).
 

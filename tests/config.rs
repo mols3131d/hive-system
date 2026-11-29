@@ -1933,3 +1933,139 @@ fn context_resolve_accepts_only_bounded_exact_evidence_inputs() {
     fs::remove_file(&path).unwrap();
     expect(&["--evidence-file", file], 7, "AUTHORITY_UNVERIFIED");
 }
+
+#[test]
+fn global_defaults_replace_v2_as_a_unit_without_retargeting_legacy_bindings() {
+    let fixture = Sandbox::new();
+    let old = fixture.0.join("xdg/hive/v2/config.yml");
+    let new = fixture.0.join("xdg/hive/config.yml");
+    for name in ["old", "new"] {
+        write(&fixture.0.join(name).join("hive-workspace.yml"), DESCRIPTOR);
+    }
+    write(
+        &old,
+        "version: 2\nworkspace: ../../../old\noutput:\n  format: json\n",
+    );
+    let report = json(fixture.run(SHOW), 0);
+    assert_eq!(report["data"]["sources"]["workspace"], "user");
+
+    write(
+        &new,
+        "version: 1\nworkspace: ../../new\noutput:\n  format: json\n",
+    );
+    let report = json(fixture.run(SHOW), 0);
+    assert_eq!(report["data"]["sources"]["workspace"], "global");
+    assert_eq!(report["data"]["sources"]["output_format"], "global");
+    assert_eq!(
+        report["data"]["workspace_root"],
+        fixture.0.join("new").to_str().unwrap()
+    );
+
+    write(
+        &old.with_file_name("bindings.yml"),
+        format!(
+            "version: 2\nbindings:\n  - path: ../../../invocation\n    resource_id: {RESOURCE}\n"
+        ),
+    );
+    let report = json(fixture.run(RESOLVED), 0);
+    assert_eq!(
+        report["data"]["workspace_root"],
+        fixture.0.join("old").to_str().unwrap()
+    );
+    assert_eq!(report["data"]["sources"]["workspace"], "binding");
+
+    write(&new, "version: 1\noutput:\n  format: json\n");
+    error(fixture.run(&[SHOW, &["--json"]].concat()), 3, "NOT_FOUND");
+    write(&new, "version: 1\npassword: synthetic-private\n");
+    error(
+        fixture.run(&[SHOW, &["--json"]].concat()),
+        2,
+        "INVALID_CONFIG",
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn work_root_selection_is_local_and_explicit_overrides_do_not_save() {
+    let fixture = Sandbox::new();
+    let root = fixture.init_repo("project");
+    fixture.commit(&root);
+    let second = fixture.0.join("second");
+    fixture.git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            second.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let workspace = fixture.0.join("data");
+    let other = fixture.0.join("other-data");
+    write(&workspace.join("hive-workspace.yml"), DESCRIPTOR);
+    write(&other.join("hive-workspace.yml"), DESCRIPTOR);
+    let settings = root.join(".local/hive/hive.yml");
+    let project = "0195f1b2-4000-7000-8000-000000000024";
+    let area = "0195f1b2-4000-7000-8000-000000000025";
+    let different_area = "0195f1b2-4000-7000-8000-000000000026";
+    let scope_report = ["--json", "config", "show", "--scope", "work-root"];
+    let contents = format!(
+        "version: 1\nwork_root: {}\nworkspace: {}\nworkspace_id: 0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b\narea_id: {area}\nproject_id: {project}\n",
+        root.display(),
+        workspace.display(),
+    );
+    write(&settings, &contents);
+    let child = root.join("child");
+    fs::create_dir(&child).unwrap();
+    let report = json(fixture.run_in(&child, &scope_report), 0);
+    assert_eq!(report["data"]["project_id"], project);
+    assert_eq!(report["data"]["sources"]["workspace"], "work-root");
+    assert_eq!(
+        report["data"]["verification"]["scope_membership"],
+        "unverified"
+    );
+    let report = json(
+        fixture.run_in(
+            &child,
+            &[&scope_report[..], &["--area", different_area]].concat(),
+        ),
+        0,
+    );
+    assert_eq!(report["data"]["area_id"], different_area);
+    assert_eq!(report["data"]["sources"]["area"], "cli");
+    assert_eq!(report["data"]["sources"]["project"], "work-root");
+    assert_eq!(fs::read_to_string(&settings).unwrap(), contents);
+
+    error(
+        fixture.run_in(
+            &child,
+            &[&scope_report[..], &["--workspace", other.to_str().unwrap()]].concat(),
+        ),
+        2,
+        "INVALID_ARGUMENT",
+    );
+    let report = json(fixture.run_in(&second, &scope_report), 2);
+    assert!(
+        report["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("hive config setup")
+    );
+    let missing = fixture.run_in(&second, &["--json", "artifact", "list"]);
+    assert_eq!(missing.status.code(), Some(2));
+    let report: Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(report["command"], "artifact list");
+    assert!(
+        report["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("hive config setup")
+    );
+    assert!(!second.join(".local").exists());
+
+    write(&second.join(".local/hive/hive.yml"), &contents);
+    error(fixture.run_in(&second, &scope_report), 2, "INVALID_CONFIG");
+    write(&settings, format!("{contents}role: synthetic-private\n"));
+    error(fixture.run_in(&child, &scope_report), 2, "INVALID_CONFIG");
+}

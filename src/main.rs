@@ -45,7 +45,7 @@ fn main() -> ExitCode {
 
 fn dispatch(invocation: Invocation) -> ExitCode {
     let name = &invocation.command_name;
-    let format = invocation.common.format.unwrap_or_default();
+    let mut format = invocation.common.format.unwrap_or_default();
     if let Command::Backup(command) = &invocation.command {
         let (format, result) = workspace_status::backup(&invocation.common, command);
         return match result {
@@ -82,20 +82,27 @@ fn dispatch(invocation: Invocation) -> ExitCode {
             Err(error) => output::failure(format, Some(name), None, error),
         };
     }
-    if let Command::Config(ConfigCommand::Show(args)) = &invocation.command
-        && matches!(
-            args.target.scope,
-            cli::ConfigScope::Workspace | cli::ConfigScope::Resolved
-        )
-    {
-        let (format, result) = workspace_config::show(&invocation.common, args);
+    if let Command::Config(command) = &invocation.command {
+        let (format, result) = match command {
+            ConfigCommand::Show(args) => workspace_config::show(&invocation.common, args),
+            ConfigCommand::Setup(args) => workspace_config::setup(&invocation.common, args),
+        };
         return match result {
             Ok(data) => output::success(format, name, None, &data),
             Err(error) => output::failure(format, Some(name), None, error),
         };
     }
     let result = match invocation.command {
-        Command::DoltArtifact(DoltArtifactCommand::List(args)) => dolt::artifact::list(&args),
+        Command::DoltArtifact(DoltArtifactCommand::List(args)) => {
+            if args.scope.is_none() {
+                let (selected_format, result) =
+                    workspace_config::list_artifacts(&invocation.common, &args);
+                format = selected_format;
+                result
+            } else {
+                dolt::artifact::list(&args)
+            }
+        }
         Command::DoltArtifact(DoltArtifactCommand::Show(args)) => dolt::artifact::show(&args),
         Command::DoltArtifact(DoltArtifactCommand::Create(args)) => {
             dolt::artifact::create(&invocation.common, &args)
