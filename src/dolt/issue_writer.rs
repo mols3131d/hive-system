@@ -23,8 +23,8 @@ use super::{
         HistoricalReceipt, has_receipt_history, receipt_at, receipt_introduction, valid_sha256,
     },
 };
-use crate::config_v2::Candidate;
 use crate::error::{ErrorCode, HiveError};
+use crate::workspace_config::Candidate;
 use crate::workspace_status::{WriterRuntime, token, with_writer_runtime};
 
 #[derive(Clone, Copy, Deserialize, Serialize)]

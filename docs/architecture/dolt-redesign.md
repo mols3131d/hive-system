@@ -75,7 +75,7 @@ Keep machine-readable JSON, stable errors, explicit scope selection and safe mut
 
 The adoption decision follows independent design review and pinned Dolt/Rust experiments on Linux. The recovery fixture covers writer death before commit and after Dolt acknowledges SQL COMMIT, before the caller receives the outcome. Recovery and supported host operation remain acceptance work. [Design review (#23)](https://github.com/mols3131d/hive-system/pull/23#issuecomment-7198009441) · [Synthetic evidence (#24)](https://github.com/mols3131d/hive-system/pull/24)
 
-1. Implement and verify the reviewed baseline in the delivery order in [#15](https://github.com/mols3131d/hive-system/issues/15). Coordinate the v2 workspace semantics, schema, CLI, templates, tests and distributable assets with their implementation. Preserve the current Dolt workspace paths and data guarantees.
+1. Implement and verify the reviewed baseline in the delivery order in [#15](https://github.com/mols3131d/hive-system/issues/15). Coordinate the Dolt workspace semantics, schema, CLI, templates, tests and distributable assets with their implementation. Preserve the current Dolt workspace paths and data guarantees.
 2. Obtain separate explicit approval for policy-pin changes and an authority switch. Confirm old execution has stopped or been safely handed off before switching authority.
 
 See the [relational schema](dolt-schema.md) for candidate DDL, ready queries and concurrency invariants.

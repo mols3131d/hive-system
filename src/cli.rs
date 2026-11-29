@@ -1,5 +1,5 @@
-mod conversation_v2;
-mod project_v2;
+mod conversation;
+mod project;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -14,8 +14,8 @@ use clap::{
     value_parser,
 };
 
-pub(crate) use conversation_v2::{ConversationImportArgs, ConversationListArgs};
-pub(crate) use project_v2::{ProjectRead, ProjectWrite};
+pub(crate) use conversation::{ConversationImportArgs, ConversationListArgs};
+pub(crate) use project::{ProjectRead, ProjectWrite};
 
 pub(crate) struct Invocation {
     pub(crate) common: CommonOptions,
@@ -1084,8 +1084,8 @@ fn command_tree() -> clap::Command {
     let cli = CommonArgs::augment_args(Cli::command().mut_subcommands(add_leaf_options));
     let cli = issue_commands(cli);
     let cli = bot_commands(cli);
-    let cli = project_v2::add_commands(cli);
-    let cli = conversation_v2::add_commands(cli);
+    let cli = project::add_commands(cli);
+    let cli = conversation::add_commands(cli);
     let cli = cli.subcommand(
         clap::Command::new("artifact")
             .about("Inspect and manage committed Artifacts.")
@@ -1223,10 +1223,10 @@ pub(crate) fn parse() -> Result<Invocation, ParseFailure> {
     if let Some(result) = parse_dolt_artifact(&cli, &args) {
         return result;
     }
-    if let Some(result) = conversation_v2::parse(&cli, &args) {
+    if let Some(result) = conversation::parse(&cli, &args) {
         return result;
     }
-    if let Some(result) = project_v2::parse(&cli, &args) {
+    if let Some(result) = project::parse(&cli, &args) {
         return result;
     }
     let mut config_error_matches = None;
@@ -2077,7 +2077,7 @@ fn extended_help_probe(command: clap::Command) -> clap::Command {
 }
 
 fn retry_issue_query(cli: &clap::Command, args: &[OsString]) -> Option<ArgMatches> {
-    // A malformed Project must reach the v2 UUID check after Clap has read
+    // A malformed Project must reach the Project UUID check after Clap has read
     // the output format. Keep the original parser for all other commands.
     let retry = defer_project_check(cli.clone().mut_subcommand("issue", |issue| {
         issue
@@ -2106,11 +2106,11 @@ fn retry_config_show(
     let retry = accept_numeric_project(cli.clone().mut_subcommand("config", |config| {
         config.mut_subcommand("show", accept_numeric_project)
     }));
-    let is_v2_config = |matches: &ArgMatches| {
+    let is_config_show = |matches: &ArgMatches| {
         matched_leaf(cli, matches).is_some_and(|(command, _)| command == "config show")
     };
     match retry.clone().try_get_matches_from(args) {
-        Ok(matches) => is_v2_config(&matches).then_some(Ok(matches)),
+        Ok(matches) => is_config_show(&matches).then_some(Ok(matches)),
         Err(error) => {
             // Recover metadata past duplicate, missing, or empty values.
             // Clap still distinguishes flags from values.
@@ -2131,7 +2131,7 @@ fn retry_config_show(
                 })
                 .try_get_matches_from(args)
                 .ok()
-                .filter(is_v2_config);
+                .filter(is_config_show);
             error_matches.as_ref().map(|_| Err(error))
         }
     }

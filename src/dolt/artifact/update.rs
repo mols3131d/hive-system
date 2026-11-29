@@ -128,8 +128,9 @@ pub(super) fn write(
     args: &ArtifactUpdateArgs,
 ) -> Result<DoltSuccess, HiveError> {
     let target = DoltTarget::parse(&args.target)?;
-    let workspace =
-        crate::config_v2::read_explicit(common.workspace.as_deref().expect("validated workspace"))?;
+    let workspace = crate::workspace_config::read_explicit(
+        common.workspace.as_deref().expect("validated workspace"),
+    )?;
     let area = args.area.as_deref();
     if !is_uuid_v7(&args.id) || area.is_some_and(|id| !is_uuid_v7(id)) {
         return Err(invalid(

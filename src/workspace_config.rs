@@ -8,7 +8,9 @@ mod unix {
     use serde_json::{Value, json};
 
     use crate::cli::{CommonOptions, ConfigScope, ConfigShowArgs, Format};
-    use crate::config_file::{self, OutputFields, ScopedDirectory, parse_v2, present, untagged};
+    use crate::config_file::{
+        self, OutputFields, ScopedDirectory, parse_strict_yaml, present, untagged,
+    };
     use crate::dolt::{
         DoltTarget, STORAGE_SCHEMA_VERSION, ScopeRef, is_uuid, is_uuid_v7, verify_scope,
     };
@@ -423,7 +425,7 @@ mod unix {
         fallback: &str,
     ) -> Result<PathBuf, HiveError> {
         versioned_xdg_root(variable, home, fallback)
-            .ok_or_else(|| invalid("The v2 XDG fallback requires an absolute home directory."))
+            .ok_or_else(|| invalid("The XDG fallback requires an absolute home directory."))
     }
 
     fn versioned_xdg_root(variable: &str, home: Option<&Path>, fallback: &str) -> Option<PathBuf> {
@@ -435,13 +437,13 @@ mod unix {
         let Some(bytes) = config_file::read_regular(&path).map_err(|error| {
             HiveError::new(
                 error.code,
-                format!("Could not read v2 user configuration. {error}"),
+                format!("Could not read user configuration. {error}"),
             )
         })?
         else {
             return Ok(None);
         };
-        let fields: UserFields = parse_v2(&bytes, "V2 user configuration")?;
+        let fields: UserFields = parse_strict_yaml(&bytes, "User configuration")?;
         require_version(&fields.version, 2, "User configuration version")?;
         let workspace = fields.workspace.map(PathBuf::from);
         if let Some(path) = &workspace {
@@ -477,7 +479,7 @@ mod unix {
         if root.contains(c"hive.yml")? {
             return Err(HiveError::new(
                 ErrorCode::SchemaIncompatible,
-                "A v2 workspace cannot contain a v1 marker.",
+                "The workspace cannot contain a legacy hive.yml marker.",
             ));
         }
         let bytes = root
@@ -489,10 +491,7 @@ mod unix {
                 )
             })?
             .ok_or_else(|| {
-                HiveError::new(
-                    ErrorCode::NotFound,
-                    "The v2 workspace descriptor is missing.",
-                )
+                HiveError::new(ErrorCode::NotFound, "The workspace descriptor is missing.")
             })?;
         let descriptor = parse_descriptor(&bytes)?;
         if descriptor.bootstrap_layout.is_some() {
@@ -555,7 +554,7 @@ mod unix {
     }
 
     fn parse_descriptor(bytes: &[u8]) -> Result<Descriptor, HiveError> {
-        let descriptor: Descriptor = parse_v2(bytes, "Workspace descriptor")?;
+        let descriptor: Descriptor = parse_strict_yaml(bytes, "Workspace descriptor")?;
         require_version(&descriptor.version, 2, "Workspace descriptor version")?;
         require_version(
             &descriptor.schema_version,
@@ -655,6 +654,15 @@ pub(crate) const INIT_PENDING: &std::ffi::CStr = c".hive-init-publication-incomp
 
 #[cfg(unix)]
 pub(crate) const BOOTSTRAP_LAYOUT: &str = "dolt-native-v1";
+
+#[cfg(target_os = "linux")]
+pub(crate) fn bootstrap_descriptor(workspace_id: &str, policy_revision: &str) -> String {
+    use crate::dolt::STORAGE_SCHEMA_VERSION;
+
+    format!(
+        "version: 2\nworkspace_id: {workspace_id}\nschema_version: {STORAGE_SCHEMA_VERSION}\npolicy_revision: {policy_revision}\nbootstrap_layout: {BOOTSTRAP_LAYOUT}\n"
+    )
+}
 
 #[cfg(unix)]
 pub(crate) const INIT_STAGE_PREFIX: &str = ".hive-init-incomplete-";

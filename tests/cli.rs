@@ -163,7 +163,7 @@ fn explicit_dolt_validation_refuses_ambiguous_selection_without_touching_config(
 }
 
 #[test]
-fn context_resolve_rejects_parent_options_with_the_requested_v2_envelope() {
+fn context_resolve_rejects_parent_options_with_the_requested_envelope() {
     let sandbox = Sandbox::new();
     for args in [
         &["context", "--json", "resolve"][..],
@@ -215,7 +215,7 @@ fn context_resolve_rejects_parent_options_with_the_requested_v2_envelope() {
 }
 
 #[test]
-fn unknown_context_resolve_option_preserves_v2_errors_and_literal_boundaries() {
+fn unknown_context_resolve_option_preserves_errors_and_literal_boundaries() {
     let sandbox = Sandbox::new();
     let command = ["context", "resolve"];
     for (prefix, options) in [
@@ -627,7 +627,7 @@ fn issue_queries_require_one_explicit_scope_and_show_help() {
 }
 
 #[test]
-fn malformed_dolt_list_project_preserves_late_v2_and_json_options() {
+fn malformed_dolt_list_project_preserves_late_and_json_options() {
     let sandbox = Sandbox::new();
     let target = [
         "issue",
@@ -669,7 +669,7 @@ fn malformed_dolt_list_project_preserves_late_v2_and_json_options() {
 }
 
 #[test]
-fn malformed_dolt_config_scope_preserves_late_v2_and_json_options() {
+fn malformed_dolt_config_scope_preserves_late_and_json_options() {
     let sandbox = Sandbox::new();
     let command = ["config", "show"];
     let assert_scope_error = |args: &[&str], flag: &str| {
@@ -974,7 +974,7 @@ fn area_reads_require_an_explicit_target() {
 }
 
 #[test]
-fn unknown_area_create_options_keep_the_late_v2_envelope() {
+fn unknown_area_create_options_keep_the_late_envelope() {
     let sandbox = Sandbox::new();
     for unknown in [
         &["--unknown=--contract=1"][..],
@@ -1007,7 +1007,7 @@ fn unknown_area_create_options_keep_the_late_v2_envelope() {
 }
 
 #[test]
-fn malformed_area_create_values_and_conflicts_keep_the_v2_envelope() {
+fn malformed_area_create_values_and_conflicts_keep_the_envelope() {
     let sandbox = Sandbox::new();
     let command = [
         "area",
@@ -1082,7 +1082,7 @@ fn malformed_area_create_values_and_conflicts_keep_the_v2_envelope() {
 }
 
 #[test]
-fn malformed_dolt_area_options_preserve_v2_json_at_root_and_leaf() {
+fn malformed_dolt_area_options_preserve_json_at_root_and_leaf() {
     let sandbox = Sandbox::new();
     let target = [
         "--workspace-id",
@@ -1416,7 +1416,7 @@ fn directive_help_and_late_json_errors_cover_current_options() {
 }
 
 #[test]
-fn unknown_directive_long_option_preserves_v2_errors_and_literal_boundaries() {
+fn unknown_directive_long_option_preserves_errors_and_literal_boundaries() {
     let sandbox = Sandbox::new();
     let directive = "01900000-0000-7000-8000-000000000004";
     for leaf in ["list", "show"] {
@@ -1530,7 +1530,7 @@ fn artifact_help_and_error_boundaries_use_committed_records() {
 }
 
 #[test]
-fn unknown_artifact_long_option_preserves_v2_errors_and_literal_boundaries() {
+fn unknown_artifact_long_option_preserves_errors_and_literal_boundaries() {
     let sandbox = Sandbox::new();
     let artifact = "01900000-0000-7000-8000-000000000004";
     for leaf in ["list", "show"] {
@@ -1589,7 +1589,7 @@ fn unknown_artifact_long_option_preserves_v2_errors_and_literal_boundaries() {
 }
 
 #[test]
-fn project_reads_parse_late_v2_flags_and_preserve_literal_values() {
+fn project_reads_parse_late_flags_and_preserve_literal_values() {
     let sandbox = Sandbox::new();
     let target = [
         "--database",
@@ -1649,7 +1649,7 @@ fn project_reads_parse_late_v2_flags_and_preserve_literal_values() {
 }
 
 #[test]
-fn unknown_project_long_option_keeps_original_error_with_late_v2_json() {
+fn unknown_project_long_option_keeps_original_error_with_late_json() {
     let sandbox = Sandbox::new();
     for (command, args) in [
         (
@@ -1700,7 +1700,7 @@ fn unknown_project_long_option_keeps_original_error_with_late_v2_json() {
 }
 
 #[test]
-fn malformed_dependency_options_keep_the_late_v2_envelope() {
+fn malformed_dependency_options_keep_the_late_envelope() {
     let sandbox = Sandbox::new();
     let issue = "01900000-0000-7000-8000-000000000003";
     let prerequisite = "01900000-0000-7000-8000-000000000004";
@@ -1763,7 +1763,7 @@ fn malformed_dependency_options_keep_the_late_v2_envelope() {
 }
 
 #[test]
-fn unknown_project_write_options_keep_the_late_v2_envelope() {
+fn unknown_project_write_options_keep_the_late_envelope() {
     let sandbox = Sandbox::new();
     let project = "01900000-0000-7000-8000-000000000003";
     let issue = "01900000-0000-7000-8000-000000000004";
@@ -1835,7 +1835,7 @@ fn unknown_project_write_options_keep_the_late_v2_envelope() {
 }
 
 #[test]
-fn malformed_project_write_values_keep_the_v2_envelope() {
+fn malformed_project_write_values_keep_the_envelope() {
     let sandbox = Sandbox::new();
     let workspace = "01900000-0000-7000-8000-000000000001";
     let project = "01900000-0000-7000-8000-000000000002";
@@ -1912,7 +1912,7 @@ fn malformed_project_write_values_keep_the_v2_envelope() {
 }
 
 #[test]
-fn malformed_bot_register_keeps_the_late_v2_envelope() {
+fn malformed_bot_register_keeps_the_late_envelope() {
     let sandbox = Sandbox::new();
     for command in [["help", "bot", "register"], ["bot", "help", "register"]] {
         for args in [
@@ -1949,7 +1949,7 @@ fn malformed_bot_register_keeps_the_late_v2_envelope() {
 }
 
 #[test]
-fn bot_retire_uses_only_the_v2_help_and_error_surface() {
+fn bot_retire_uses_only_the_help_and_error_surface() {
     let sandbox = Sandbox::new();
     for command in [
         ["bot", "retire", "--help"],
@@ -2025,7 +2025,7 @@ fn unknown_project_long_option_recovery_keeps_literals() {
 }
 
 #[test]
-fn duplicate_and_missing_config_scope_options_preserve_v2_parse_errors() {
+fn duplicate_and_missing_config_scope_options_preserve_parse_errors() {
     let sandbox = Sandbox::new();
     let command = ["config", "show"];
     let selectors = ["--json"];
@@ -2078,7 +2078,7 @@ fn duplicate_and_missing_config_scope_options_preserve_v2_parse_errors() {
 }
 
 #[test]
-fn conversation_show_rejects_default_selection_and_preserves_late_v2_json() {
+fn conversation_show_rejects_default_selection_and_preserves_late_json() {
     let sandbox = Sandbox::new();
     let uuid = "01900000-0000-7000-8000-000000000001";
     let target = [
@@ -2159,7 +2159,7 @@ fn conversation_show_rejects_default_selection_and_preserves_late_v2_json() {
 }
 
 #[test]
-fn conversation_show_recovers_v2_json_for_duplicate_and_hyphenated_selectors() {
+fn conversation_show_recovers_json_for_duplicate_and_hyphenated_selectors() {
     let sandbox = Sandbox::new();
     let uuid = "01900000-0000-7000-8000-000000000001";
     let command = [
@@ -2458,7 +2458,7 @@ fn label_list_preserves_scope_and_output_boundaries() {
 }
 
 #[test]
-fn conversation_list_recovers_scoped_v2_output_without_consuming_values_as_flags() {
+fn conversation_list_recovers_scoped_output_without_consuming_values_as_flags() {
     let sandbox = Sandbox::new();
     let uuid = "01900000-0000-7000-8000-000000000001";
     let command = [
@@ -2756,7 +2756,7 @@ fn workspace_recover_keeps_the_marker_on_unavailable_evidence() {
 }
 
 #[test]
-fn conversation_export_preserves_v2_error_and_literal_boundaries() {
+fn conversation_export_preserves_error_and_literal_boundaries() {
     let sandbox = Sandbox::new();
     let uuid = "01900000-0000-7000-8000-000000000001";
     let command = [
@@ -2820,7 +2820,7 @@ fn conversation_export_preserves_v2_error_and_literal_boundaries() {
 }
 
 #[test]
-fn operation_show_requires_v2_and_exact_current_selection() {
+fn operation_show_requires_and_exact_current_selection() {
     let sandbox = Sandbox::new();
     let id = "01900000-0000-7000-8000-000000000001";
     for (request, extra, exit, code) in [
@@ -3209,7 +3209,7 @@ fn reviewed_issue_commands_preserve_contract_and_literal_boundaries() {
 }
 
 #[test]
-fn issue_set_parent_keeps_late_v2_errors_and_literal_argument_boundaries() {
+fn issue_set_parent_keeps_late_errors_and_literal_argument_boundaries() {
     let sandbox = Sandbox::new();
     let issue = "01900000-0000-7000-8000-000000000001";
     let parent = "01900000-0000-7000-8000-000000000002";

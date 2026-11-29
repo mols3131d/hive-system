@@ -132,13 +132,13 @@ mod unix {
     use super::Registration;
     use crate::cli::{CommonOptions, DoltTargetArgs, Format};
     use crate::config_file::ScopedDirectory;
-    use crate::config_v2::{select_workspace, xdg_root};
     use crate::dolt::{
         DoltTarget, STORAGE_SCHEMA_VERSION, committed_identity, inspect_workspace_db,
         is_database_name, is_uuid,
     };
     use crate::error::{ErrorCode, HiveError};
     use crate::local_path::{absolute_env, json_path};
+    use crate::workspace_config::{select_workspace, xdg_root};
 
     #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
     #[serde(deny_unknown_fields)]
@@ -264,7 +264,7 @@ mod unix {
                 "output_format": selection.output_source,
             });
             report["descriptor"] = json!(json_path(
-                &workspace.root.path.join(crate::config_v2::MARKER)
+                &workspace.root.path.join(crate::workspace_config::MARKER)
             )?);
             if let Some(path) = selection.user_config() {
                 report["user_config"] = json!(json_path(path)?);
@@ -316,7 +316,7 @@ mod unix {
             .starts_with(root)
         {
             return Err(invalid(
-                "The v2 state directory must be outside the selected workspace.",
+                "The runtime state directory must be outside the selected workspace.",
             ));
         }
         match state.open_child_directory(OsStr::new("workspaces"))? {

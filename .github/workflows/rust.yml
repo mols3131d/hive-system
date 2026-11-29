@@ -66,6 +66,10 @@ jobs:
             'policy_revision: c66b3c50150e18426485d134de92c6b311dac125' \
             > "$workspace/hive-workspace.yml"
           "$hive" workspace doctor --help
+          "$hive" workspace recover --help
+          "$hive" issue ready --help
+          "$hive" conversation import --help
+          "$hive" backup restore --help
           config_report=$("$hive" --json config show --scope workspace --workspace "$workspace")
           jq -e '.schema_version == 2 and .ok and .data.scope == "workspace"' <<< "$config_report"
           test ! -e "$XDG_CONFIG_HOME"

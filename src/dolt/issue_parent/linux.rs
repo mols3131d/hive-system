@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
-use crate::{config_v2, error::HiveError};
+use crate::{error::HiveError, workspace_config};
 
 use super::{CommonOptions, DoltSuccess, IssueParentArgs};
 use crate::dolt::{
@@ -199,7 +199,7 @@ pub(super) fn write(
         ));
     }
     let workspace =
-        config_v2::read_explicit(common.workspace.as_deref().expect("validated workspace"))?;
+        workspace_config::read_explicit(common.workspace.as_deref().expect("validated workspace"))?;
     let target = DoltTarget::parse(&args.target)?;
     let request = Request {
         workspace: workspace.workspace_id(),

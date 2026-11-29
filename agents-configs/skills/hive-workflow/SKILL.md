@@ -1,9 +1,9 @@
 ---
 name: hive-workflow
-description: Inspect, resume, coordinate or review work in an explicitly selected Hive Dolt v2 workspace. Use for guarded Issue and Claim workflows, private Queen conversation recall, or local Hive backup and restore.
+description: Inspect, resume, coordinate or review work in an explicitly selected Hive Dolt workspace. Use for guarded Issue and Claim workflows, private Queen conversation recall, or local Hive backup and restore.
 ---
 
-# Hive v2 workflow
+# Hive workflow
 
 Confirm the user-selected backend, workspace root and UUID, role, actor, intended mode and exact scope before reading Hive records. For a Project, verify actual membership. Each Issue has one owning Area. If the user selected another backend, follow that selection.
 

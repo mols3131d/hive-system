@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
-use crate::config_v2;
 use crate::error::{ErrorCode, HiveError};
+use crate::workspace_config;
 
 use super::{CommonOptions, DoltSuccess, IssueDependencyArgs};
 use crate::dolt::{
@@ -131,7 +131,7 @@ pub(super) fn write(
     }
 
     let workspace =
-        config_v2::read_explicit(common.workspace.as_deref().expect("validated workspace"))?;
+        workspace_config::read_explicit(common.workspace.as_deref().expect("validated workspace"))?;
     let target = DoltTarget::parse(&args.target)?;
     let request = Request {
         kind: if add {

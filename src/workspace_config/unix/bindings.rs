@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::config_file::{ScopedDirectory, parse_v2, present, untagged};
+use crate::config_file::{ScopedDirectory, parse_strict_yaml, present, untagged};
 use crate::dolt::{is_uuid, is_uuid_v7};
 use crate::error::{ErrorCode, HiveError};
 use crate::local_path::{current_dir, resolve_path};
@@ -99,7 +99,7 @@ fn select_binding(
     let Some(bytes) = directory_handle.read(OsStr::new(FILE))? else {
         return Ok(None);
     };
-    let fields: BindingFile = parse_v2(&bytes, "Bindings file")?;
+    let fields: BindingFile = parse_strict_yaml(&bytes, "Bindings file")?;
     require_version(&fields.version, 2, "Bindings version")?;
     let invocation = match exact_root {
         Some(root) => root.to_path_buf(),

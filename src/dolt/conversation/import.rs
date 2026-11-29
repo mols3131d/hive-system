@@ -14,9 +14,9 @@ use super::{
 };
 use crate::cli::{CommonOptions, ConversationImportArgs, is_slug};
 use crate::config_file::ScopedDirectory;
-use crate::config_v2;
 use crate::dolt::{DoltSuccess, DoltTarget};
 use crate::error::{ErrorCode, HiveError};
+use crate::workspace_config;
 use crate::workspace_status::with_exclusive_owned_snapshot;
 
 use serde_json::json;
@@ -36,7 +36,7 @@ pub(in crate::dolt) fn run(
             "Supply an explicit --workspace.",
         )
     })?;
-    let candidate = config_v2::read_explicit(workspace)?;
+    let candidate = workspace_config::read_explicit(workspace)?;
     let workspace_id = candidate.workspace_id();
     with_exclusive_owned_snapshot(
         &candidate,

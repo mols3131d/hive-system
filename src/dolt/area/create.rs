@@ -127,8 +127,9 @@ pub(super) fn write(
     args: &AreaCreateArgs,
 ) -> Result<DoltSuccess, HiveError> {
     let target = DoltTarget::parse(&args.target)?;
-    let workspace =
-        crate::config_v2::read_explicit(common.workspace.as_deref().expect("validated workspace"))?;
+    let workspace = crate::workspace_config::read_explicit(
+        common.workspace.as_deref().expect("validated workspace"),
+    )?;
     let parent = match (args.parent.as_deref(), args.if_match.as_deref()) {
         (None, None) => None,
         (Some(parent), Some(expected)) if is_uuid_v7(parent) => Some((

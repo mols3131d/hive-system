@@ -4,9 +4,9 @@ use super::{
     sync_directory, verify_entry,
 };
 use crate::config_file::{MAX_FILE_BYTES, ScopedDirectory};
-use crate::config_v2::xdg_root;
 use crate::error::{ErrorCode, HiveError};
 use crate::local_path::{absolute_env, json_path};
+use crate::workspace_config::xdg_root;
 use crate::workspace_status::Registration;
 
 use std::ffi::OsStr;

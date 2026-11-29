@@ -34,7 +34,7 @@ pub(crate) fn output_format(output: Option<OutputFields>) -> Result<Option<Forma
 }
 
 #[cfg(unix)]
-pub(crate) fn parse_v2<T: de::DeserializeOwned>(
+pub(crate) fn parse_strict_yaml<T: de::DeserializeOwned>(
     bytes: &[u8],
     source: &str,
 ) -> Result<T, HiveError> {
@@ -42,7 +42,7 @@ pub(crate) fn parse_v2<T: de::DeserializeOwned>(
 
     let input = yaml_input(bytes, source)?;
     // serde-saphyr 2.2.0 allows explicit string tags on struct fields even
-    // with reject_tagged_field_names. Check the original node events for v2.
+    // with reject_tagged_field_names. Check the original node events before deserializing.
     let options = granit_parser::options! {
         strict_indentation: true,
         flow_nesting_limit: MAX_YAML_DEPTH,

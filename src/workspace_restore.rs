@@ -40,7 +40,6 @@ mod linux {
 
     use crate::config_file::ScopedDirectory;
     use crate::config_git::{ASSET_BACKUP_REF, is_full_lowercase_oid, verify_checkout_tree};
-    use crate::config_v2::{BOOTSTRAP_LAYOUT, MARKER, verify_bootstrap_layout};
     use crate::dolt::{
         DOLT_VERSION, STORAGE_SCHEMA_VERSION, conversation_archive, is_commit_hash, is_uuid,
         validate_restored_records,
@@ -51,6 +50,7 @@ mod linux {
         DigestEntry, MAX_FILES, MAX_MANIFEST_BYTES, MAX_PAYLOAD_BYTES, digest_file, verify_db,
         visit_payload,
     };
+    use crate::workspace_config::{MARKER, bootstrap_descriptor, verify_bootstrap_layout};
     use crate::workspace_init::{
         Installed, fd_path, inspect_target_parent, lock_target, require_entries, restrict_db_modes,
         same_directory, sync_tree_with_links, verify_target_directory,
@@ -168,11 +168,11 @@ mod linux {
         }
         verify_bootstrap_layout(&payload_dir)?;
         let mut descriptor = private_file(&payload.join(MARKER))?;
-        write!(
-            descriptor,
-            "version: 2\nworkspace_id: {}\nschema_version: {STORAGE_SCHEMA_VERSION}\npolicy_revision: {}\nbootstrap_layout: {BOOTSTRAP_LAYOUT}\n",
-            manifest.workspace_id, manifest.policy_revision,
-        ).map_err(io_error)?;
+        descriptor
+            .write_all(
+                bootstrap_descriptor(&manifest.workspace_id, &manifest.policy_revision).as_bytes(),
+            )
+            .map_err(io_error)?;
         sync_tree_with_links(&payload_dir, Path::new(""), &links)?;
 
         target.publish(&manifest.workspace_id, &stage_dir, &payload_dir)?;
@@ -229,7 +229,7 @@ mod linux {
         fn stage(&self, workspace_id: &str) -> Result<(tempfile::TempDir, File), HiveError> {
             self.verify_inactive(workspace_id)?;
             let stage = tempfile::Builder::new()
-                .prefix(crate::config_v2::INIT_STAGE_PREFIX)
+                .prefix(crate::workspace_config::INIT_STAGE_PREFIX)
                 .permissions(fs::Permissions::from_mode(0o700))
                 .tempdir_in(fd_path(&self.parent))
                 .map_err(io_error)?;

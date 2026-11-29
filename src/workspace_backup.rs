@@ -12,12 +12,12 @@ use sha2::{Digest, Sha256};
 
 use crate::config_file::ScopedDirectory;
 use crate::config_git::with_asset_bundle;
-use crate::config_v2::Candidate;
 use crate::dolt::{
     DOLT_VERSION, INITIAL_SCHEMA, STORAGE_SCHEMA_VERSION, conversation_archive, is_commit_hash,
     is_uuid, validate_backup_souls,
 };
 use crate::error::{ErrorCode, HiveError};
+use crate::workspace_config::Candidate;
 use crate::workspace_init::{Installed, fd_path, sync_tree};
 use crate::workspace_status::require_local_filesystem;
 
@@ -343,7 +343,7 @@ fn verify_server_config(state: &ScopedDirectory, db: &ScopedDirectory) -> Result
         .read_bounded(&[OsStr::new("config.yaml")], MAX_SERVER_CONFIG_BYTES)
         .map_err(|_| unsupported())?
         .ok_or_else(unsupported)?;
-    let config: Value = crate::config_file::parse_v2(&bytes, "Dolt server configuration")
+    let config: Value = crate::config_file::parse_strict_yaml(&bytes, "Dolt server configuration")
         .map_err(|_| unsupported())?;
     let run = Path::new(config["cfg_dir"].as_str().ok_or_else(unsupported)?);
     let nonce = run

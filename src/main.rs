@@ -1,13 +1,13 @@
 mod cli;
 mod config_file;
 mod config_git;
-mod config_v2;
 mod dolt;
 mod error;
 mod local_path;
 mod output;
 #[cfg(target_os = "linux")]
 mod workspace_backup;
+mod workspace_config;
 mod workspace_doctor;
 mod workspace_init;
 mod workspace_restore;
@@ -88,7 +88,7 @@ fn dispatch(invocation: Invocation) -> ExitCode {
             cli::ConfigScope::Workspace | cli::ConfigScope::Resolved
         )
     {
-        let (format, result) = config_v2::show(&invocation.common, args);
+        let (format, result) = workspace_config::show(&invocation.common, args);
         return match result {
             Ok(data) => output::success(format, name, None, &data),
             Err(error) => output::failure(format, Some(name), None, error),
