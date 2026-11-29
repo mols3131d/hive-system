@@ -1,5 +1,7 @@
 # Hive System
 
+Hive is in unreleased development (`0.0.1-dev`) toward its first MVP release (`0.0.1`). See [MVP acceptance](https://github.com/mols3131d/hive-system/issues/15). Development revisions are identified by Git commit SHA.
+
 A personal collaboration system for an individual developer managing multiple AI agent sessions across multiple projects. Dolt v2 is the adopted MVP development baseline. Existing Markdown/Git workspaces follow their pinned v1 contracts.
 
 > [!WARNING]
