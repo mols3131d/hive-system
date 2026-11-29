@@ -110,7 +110,7 @@ output:
 
 ### Local Area and resource bindings
 
-Hive reads local Area and Resource bindings from the optional machine-local `$XDG_CONFIG_HOME/hive/v2/bindings.yml`. A binding maps a canonical resource directory to a registered Resource and optional scope. This also supports non-Git directories and keeps the binding file outside external projects. V1 continues to use its pinned project binding rules.
+Hive reads local Area and Resource bindings from the optional machine-local `$XDG_CONFIG_HOME/hive/v2/bindings.yml`. A binding maps a canonical resource directory to a registered Resource and optional scope. This also supports non-Git directories and keeps the binding file outside external projects.
 
 Example `$XDG_CONFIG_HOME/hive/v2/bindings.yml`:
 
