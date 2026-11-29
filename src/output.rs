@@ -4,7 +4,9 @@ use std::process::ExitCode;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::cli::{Contract, Format};
+use crate::cli::Format;
+
+const SCHEMA_VERSION: u8 = 2;
 use crate::error::HiveError;
 
 #[derive(Serialize)]
@@ -28,7 +30,6 @@ enum Outcome<'a> {
 }
 
 pub(crate) fn success(
-    contract: Contract,
     format: Format,
     command: &str,
     context: Option<&Value>,
@@ -50,7 +51,7 @@ pub(crate) fn success(
         Format::Json => write_json(
             &mut stdout,
             &Envelope {
-                schema_version: contract.schema_version(),
+                schema_version: SCHEMA_VERSION,
                 ok: true,
                 command: Some(command),
                 context,
@@ -73,7 +74,7 @@ fn write_json(output: &mut impl Write, envelope: &Envelope<'_>) -> bool {
 #[cfg(any(test, target_os = "linux"))]
 pub(crate) fn context_json_bytes(context: &Value, data: &Value) -> Result<usize, HiveError> {
     let envelope = Envelope {
-        schema_version: Contract::V2.schema_version(),
+        schema_version: SCHEMA_VERSION,
         ok: true,
         command: Some("context resolve"),
         context: Some(context),
@@ -91,7 +92,6 @@ pub(crate) fn context_json_bytes(context: &Value, data: &Value) -> Result<usize,
 }
 
 pub(crate) fn failure(
-    contract: Contract,
     format: Format,
     command: Option<&str>,
     context: Option<&Value>,
@@ -101,7 +101,7 @@ pub(crate) fn failure(
         Format::Text => write_failure(io::stderr().lock(), &error).is_ok(),
         Format::Json => {
             let envelope = Envelope {
-                schema_version: contract.schema_version(),
+                schema_version: SCHEMA_VERSION,
                 ok: false,
                 command,
                 context,
@@ -154,16 +154,16 @@ fn write_failure(mut output: impl Write, error: &HiveError) -> io::Result<()> {
 mod tests {
     use serde_json::json;
 
-    use super::{Contract, Envelope, Outcome};
+    use super::{Envelope, Outcome, SCHEMA_VERSION};
 
     #[test]
-    fn v1_success_preserves_the_scope_data_and_warning_fields() {
+    fn success_preserves_the_scope_data_and_warning_fields() {
         let context = json!({"project_id": "example-project", "view": "working-tree"});
         let data = json!({"items": [], "truncated": false});
         let envelope = Envelope {
-            schema_version: Contract::V1.schema_version(),
+            schema_version: SCHEMA_VERSION,
             ok: true,
-            command: Some("task list"),
+            command: Some("issue list"),
             context: Some(&context),
             outcome: Outcome::Success { data: &data },
             warnings: &[],
@@ -171,7 +171,7 @@ mod tests {
 
         assert_eq!(
             serde_json::to_value(envelope).unwrap(),
-            json!({"schema_version": 1, "ok": true, "command": "task list", "context": context, "data": data, "warnings": []}),
+            json!({"schema_version": 2, "ok": true, "command": "issue list", "context": context, "data": data, "warnings": []}),
         );
     }
 }

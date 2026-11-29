@@ -80,7 +80,7 @@ fn bot_register_checks_soul_and_confirms_replays_and_recovers() {
             .env("TMPDIR", &fixture.root)
             .env("XDG_STATE_HOME", &state_home)
             .current_dir(&fixture.root)
-            .args(["--contract", "2", "--json", "--workspace"])
+            .args(["--json", "--workspace"])
             .arg(&workspace)
             .args(args)
             .output()

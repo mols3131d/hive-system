@@ -128,7 +128,7 @@ fn preflight(
     role: ContextRole,
     budget: usize,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
-    use crate::{config, config_v2};
+    use crate::{config_v2, local_path};
     use serde_json::json;
 
     let workspace =
@@ -140,12 +140,12 @@ fn preflight(
             "The descriptor identity differs from the explicit workspace ID.",
         )));
     }
-    let policy = config::current_dir()
+    let policy = local_path::current_dir()
         .and_then(|cwd| {
-            config::resolve_path(
+            local_path::resolve_path(
                 args.policy_root.as_deref().expect("validated policy root"),
                 &cwd,
-                config::absolute_env("HOME").as_deref(),
+                local_path::absolute_env("HOME").as_deref(),
             )
         })
         .and_then(|root| read_role(&root, workspace.policy_revision(), role))

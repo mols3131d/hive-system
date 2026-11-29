@@ -21,11 +21,11 @@ use super::unix::{
     read_json,
 };
 use crate::cli::{CommonOptions, Format, WorkspaceCommand};
-use crate::config::json_path;
 use crate::config_file::ScopedDirectory;
 use crate::config_v2::{Candidate, read_explicit, select_workspace};
 use crate::dolt::{DOLT_VERSION, DoltTarget, Snapshot, is_uuid, parse_port};
 use crate::error::{ErrorCode, HiveError};
+use crate::local_path::json_path;
 
 const WAIT: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_millis(25);

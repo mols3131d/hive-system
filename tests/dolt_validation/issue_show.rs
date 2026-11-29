@@ -27,7 +27,7 @@ fn show_issue_with(
     json: bool,
 ) -> Output {
     let port_str = port.to_string();
-    let mut args = vec!["--contract", "2"];
+    let mut args = vec![];
     if json {
         args.push("--json");
     }

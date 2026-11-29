@@ -32,20 +32,20 @@ cargo install --locked --path . --root "$hive_install_root"
 "$hive_install_root/bin/hive" --version
 ```
 
-Use an isolated synthetic workspace to test `config show`, `config validate`, `context` and local `doctor`. Git-backed inspection requires native Git with `--no-lazy-fetch` support and was tested on Linux with Git 2.53.0. Commands that are still pending return `NOT_IMPLEMENTED`. Follow the [CLI contract](../architecture/cli-contract.md) for configuration, output and exit codes.
+Use an isolated synthetic workspace to exercise `config show`, `context resolve`, and `workspace doctor`. Git-backed policy and Soul inspection require native Git. See the [Dolt workspace contract](../architecture/dolt-workspace-contract.md) for configuration and lifecycle rules.
 
 ## Dolt workspace descriptor inspection
 
 On an isolated synthetic v2 workspace, use the read-only configuration command to check the descriptor and how the CLI selected it.
 
 ```sh
-hive --contract 2 --json config show --scope workspace \
+hive --json config show --scope workspace \
   --workspace /example/hive-v2-userdata
 ```
 
 An explicit workspace takes precedence. Without one, the CLI uses the v2 user configuration or checks the v2 XDG data candidate. The report identifies the selected source and marks the committed Dolt identity and runtime as unverified. Continue to supply the explicit database, port, and expected workspace UUID for Dolt record commands. See the [v2 local file contract](../architecture/dolt-workspace-contract.md) for configuration and descriptor fields.
 
-Use `hive --contract 2 --json config show` for the resolved report. It reads machine-local `bindings.yml` and selects the longest registered directory that contains the invocation directory. Use `--resource PATH` after `show` to require an exact bound directory. An explicit workspace takes precedence over the binding, and explicit `--area UUID` and `--project UUID` override the applicable binding defaults. Both IDs must be canonical lowercase UUIDv7 values. The report includes the contributing paths and marks Dolt scope membership, committed identity, and runtime as unverified.
+Use `hive --json config show` for the resolved report. It reads machine-local `bindings.yml` and selects the longest registered directory that contains the invocation directory. Use `--resource PATH` after `show` to require an exact bound directory. An explicit workspace takes precedence over the binding, and explicit `--area UUID` and `--project UUID` override the applicable binding defaults. Both IDs must be canonical lowercase UUIDv7 values. The report includes the contributing paths and marks Dolt scope membership, committed identity, and runtime as unverified.
 
 Supply `--workspace-id UUID --database NAME --port PORT` together on the resolved report to verify the selected scope at one committed Dolt revision. The reader uses `HIVE_DOLT_USER` and `HIVE_DOLT_PASSWORD` on loopback. The report adds the verified commit as `data.dolt_commit`. Hive checks the selected Resource and its direct link to the selected Area, and checks that the selected Project exists. If the Resource has one linked Area and no Area was selected, Hive infers it. Multiple links without an Area selection return `AMBIGUOUS_SCOPE` with up to 16 candidate Area IDs and slugs. Treat this report as evidence of committed scope membership. Runtime ownership requires process and store verification.
 
@@ -57,14 +57,14 @@ Run the read-only preflight against the explicit empty directory before init.
 
 ```sh
 workspace=$(mktemp -d)
-hive --contract 2 --json workspace doctor --target "$workspace"
-hive --contract 2 --json workspace init --target "$workspace"
-hive --contract 2 --json config show --scope workspace --workspace "$workspace"
+hive --json workspace doctor --target "$workspace"
+hive --json workspace init --target "$workspace"
+hive --json config show --scope workspace --workspace "$workspace"
 ```
 
 Preflight uses init's target and ancestry checks and attempts the same advisory lock on the open directory. A competing lock returns `LOCK_BUSY`. It reports the filesystem, available blocks and block size, the running Hive version, the observed Git version, and the verified Dolt 2.7.6 version. Git version reporting accepts numeric dotted releases. Each version probe has a 1 KiB stdout limit and a three-second deadline. Dolt's version command initializes global config and event files, so the probe uses a disposable mode-`0700` home and working directory under `/tmp` and removes it after use. The target, user config, and XDG directories stay untouched. Preflight uses the CLI format or the built-in default and defers descriptor, runtime, and committed identity checks. The block count and lock check describe the preflight observation. Init reacquires the lock when invoked.
 
-For an initialized workspace, use `hive --contract 2 --json workspace doctor --workspace "$workspace"`. It reports versions, [workspace status observations](../architecture/dolt-workspace-contract.md#workspace-status), the descriptor path, output format provenance, and the user config path when it contributes to the selection. It also reports caller ownership and mode for the existing workspace state directory or marks that evidence unavailable. Supply all of `--workspace-id`, `--database`, and `--port` with the status reader credentials in the environment to verify committed identity. A separate SELECT on the same connection reports staged and unstaged changes at that endpoint. If the SELECT fails or HEAD differs from the verified commit, doctor marks working-set evidence unavailable. Endpoint ownership and runtime readiness require separate evidence.
+For an initialized workspace, use `hive --json workspace doctor --workspace "$workspace"`. It reports versions, [workspace status observations](../architecture/dolt-workspace-contract.md#workspace-status), the descriptor path, output format provenance, and the user config path when it contributes to the selection. It also reports caller ownership and mode for the existing workspace state directory or marks that evidence unavailable. Supply all of `--workspace-id`, `--database`, and `--port` with the status reader credentials in the environment to verify committed identity. A separate SELECT on the same connection reports staged and unstaged changes at that endpoint. If the SELECT fails or HEAD differs from the verified commit, doctor marks working-set evidence unavailable. Endpoint ownership and runtime readiness require separate evidence.
 
 Init builds and verifies the Dolt and Git commits in private sibling staging. It locks the original target directory, installs a private `.hive-init-publication-incomplete` sentinel, and moves the verified payload without replacing existing names. After removing the sentinel, it rechecks the named target and parent, the prepared repository directories, the initial Git HEAD, commit and empty tree, and the staged descriptor. The pinned Dolt engine re-verifies the committed main revision, migration ledger, workspace identity, counter, and schema in the moved database before the payload sync. Init syncs the payload and descriptor before moving the descriptor into place as the final readiness event, then syncs the target directory. The published workspace is inactive, with private `conversations/` storage, and XDG configuration and runtime state stay untouched.
 
@@ -95,12 +95,12 @@ The validator compares each required table's `SHOW CREATE TABLE ... AS OF` outpu
 For an explicitly provisioned synthetic server on Dolt 2.7.6, supply the reader credentials in the process environment as `HIVE_DOLT_USER` and `HIVE_DOLT_PASSWORD`. Select the database, port and expected UUID explicitly.
 
 ```sh
-hive --contract 2 --json validate --all \
+hive --json validate --all \
   --database fixture_db --port 3307 \
   --workspace-id 01900000-0000-7000-8000-000000000001
 ```
 
-Contract 1 remains the CLI default. Under contract 2, schema incompatibility and record violations exit 4. Reader authentication failures exit 6. Unverified workspace identity and unavailable runtime exit 7. Explicit workspace path and scoped validation and full lifecycle provenance checks are follow-up work.
+Schema incompatibility and record violations exit 4. Reader authentication failures exit 6. Unverified workspace identity and unavailable runtime exit 7. Explicit workspace path and scoped validation and full lifecycle provenance checks are follow-up work.
 
 Run the integration tests with the pinned Dolt executable. The fixtures provision disposable data and accounts, invoke the Hive binary built by Cargo, and compare the database commit and working and staged states before and after validation.
 
@@ -120,7 +120,7 @@ HIVE_DOLT_BIN=/absolute/path/to/dolt cargo test --locked --test dolt_validation 
 Use the same synthetic Dolt target and SELECT-only account for `issue show`. Supply a canonical lowercase UUIDv7 or quote a positive Issue number so the shell passes the `#` prefix.
 
 ```sh
-hive --contract 2 --json issue show '#42' \
+hive --json issue show '#42' \
   --database fixture_db --port 3307 \
   --workspace-id 01900000-0000-7000-8000-000000000001
 ```
@@ -130,7 +130,7 @@ The result includes the verified workspace and Dolt commit, the selected Issue, 
 `issue list` uses the same verified committed snapshot. Select exactly one of `--all`, `--area UUID`, or `--project UUID`. Area and Project selectors use canonical lowercase UUIDv7 IDs. Area selection covers only Issues owned by that Area. Project selection covers only direct members of that Project, including members across Areas.
 
 ```sh
-hive --contract 2 --json issue list --area 01900000-0000-7000-8000-000000000002 \
+hive --json issue list --area 01900000-0000-7000-8000-000000000002 \
   --status todo --limit 10 --database fixture_db --port 3307 \
   --workspace-id 01900000-0000-7000-8000-000000000001
 ```
@@ -148,7 +148,7 @@ Global discovery and context resolution are follow-up work.
 Use the same synthetic Dolt target and SELECT-only account for `area tree`. Omit `--root` to read the forest of committed root Areas, or select one subtree by its canonical lowercase UUIDv7.
 
 ```sh
-hive --contract 2 --json area tree \
+hive --json area tree \
   --root 01900000-0000-7000-8000-000000000002 \
   --database fixture_db --port 3307 \
   --workspace-id 01900000-0000-7000-8000-000000000001
@@ -158,14 +158,14 @@ The result contains an array of root summaries, including archived Areas, and a 
 
 ## Committed Project inspection
 
-Use the same explicit Dolt target and SELECT-only account for `project list` and `project show` under contract 2.
+Use the same explicit Dolt target and SELECT-only account for `project list` and `project show`.
 
 ```sh
-hive --contract 2 --json project list --status active --limit 10 \
+hive --json project list --status active --limit 10 \
   --database fixture_db --port 3307 \
   --workspace-id 01900000-0000-7000-8000-000000000001
 
-hive --contract 2 --json project show 01900000-0000-7000-8000-000000000003 \
+hive --json project show 01900000-0000-7000-8000-000000000003 \
   --database fixture_db --port 3307 \
   --workspace-id 01900000-0000-7000-8000-000000000001
 ```
@@ -176,12 +176,12 @@ Show takes a canonical lowercase UUIDv7 and returns Project details and up to 25
 
 ## Committed Directive inspection
 
-Use the explicit Dolt target and SELECT-only account under contract 2. Select exactly one scope with `--workspace-scope`, `--area UUID`, or `--project UUID`. Area and Project selectors match exact scopes without expanding to descendants or members. Scope and Directive IDs use canonical lowercase UUIDv7.
+Use the explicit Dolt target and SELECT-only account. Select exactly one scope with `--workspace-scope`, `--area UUID`, or `--project UUID`. Area and Project selectors match exact scopes without expanding to descendants or members. Scope and Directive IDs use canonical lowercase UUIDv7.
 
 ```sh
-hive --contract 2 --json directive list --workspace-scope --status all \
+hive --json directive list --workspace-scope --status all \
   --database fixture_db --port 3307 --workspace-id 01900000-0000-7000-8000-000000000001
-hive --contract 2 --json directive show 01900000-0000-7000-8000-000000000061 \
+hive --json directive show 01900000-0000-7000-8000-000000000061 \
   --area 01900000-0000-7000-8000-000000000002 \
   --database fixture_db --port 3307 --workspace-id 01900000-0000-7000-8000-000000000001
 ```
@@ -192,15 +192,15 @@ Show returns the selected Directive at the verified commit, including historical
 
 ## Committed Artifact inspection
 
-Use an explicit Dolt target and SELECT-only account for contract 2 Artifact reads.
+Use an explicit Dolt target and SELECT-only account for Artifact reads.
 
 ```sh
-hive --contract 2 --json artifact list \
+hive --json artifact list \
   --scope area:01900000-0000-7000-8000-000000000002 \
   --database fixture_db --port 3307 \
   --workspace-id 01900000-0000-7000-8000-000000000001
 
-hive --contract 2 --json artifact show 01900000-0000-7000-8000-000000000004 \
+hive --json artifact show 01900000-0000-7000-8000-000000000004 \
   --scope area:01900000-0000-7000-8000-000000000002 \
   --scope project:01900000-0000-7000-8000-000000000003 \
   --database fixture_db --port 3307 \
@@ -213,12 +213,12 @@ Show takes an exact canonical lowercase UUIDv7. An exact ID alone suffices for a
 
 ## Committed Bot metadata
 
-Use the same explicit Dolt target and SELECT-only account for contract 2 Bot reads.
+Use the same explicit Dolt target and SELECT-only account for Bot reads.
 
 ```sh
-hive --contract 2 --json bot list --status retired --limit 10 \
+hive --json bot list --status retired --limit 10 \
   --database fixture_db --port 3307 --workspace-id 01900000-0000-7000-8000-000000000001
-hive --contract 2 --json bot show 01900000-0000-7000-8000-00000000000a \
+hive --json bot show 01900000-0000-7000-8000-00000000000a \
   --database fixture_db --port 3307 --workspace-id 01900000-0000-7000-8000-000000000001
 ```
 
@@ -229,7 +229,7 @@ hive --contract 2 --json bot show 01900000-0000-7000-8000-00000000000a \
 For read-only Soul inspection of an explicitly selected workspace copy, add the descriptor root and the full Git commit object ID from its dedicated `assets/.git` repository.
 
 ```sh
-hive --contract 2 --json bot show 01900000-0000-7000-8000-00000000000a \
+hive --json bot show 01900000-0000-7000-8000-00000000000a \
   --database fixture_db --port 3307 --workspace-id 01900000-0000-7000-8000-000000000001 \
   --workspace ./fixture-copy --asset-commit "$asset_commit"
 ```
@@ -242,12 +242,12 @@ Inspection establishes portable identity agreement for the selected revisions. P
 
 ## Committed Resource reads
 
-Use the same explicit Dolt target and SELECT-only account for contract 2 Resource reads.
+Use the same explicit Dolt target and SELECT-only account for Resource reads.
 
 ```sh
-hive --contract 2 --json resource list --area 01900000-0000-7000-8000-000000000002 \
+hive --json resource list --area 01900000-0000-7000-8000-000000000002 \
   --database fixture_db --port 3307 --workspace-id 01900000-0000-7000-8000-000000000001
-hive --contract 2 --json resource show 01900000-0000-7000-8000-000000000014 \
+hive --json resource show 01900000-0000-7000-8000-000000000014 \
   --database fixture_db --port 3307 --workspace-id 01900000-0000-7000-8000-000000000001
 ```
 
@@ -260,7 +260,7 @@ List pages contain Resource IDs, kinds, names, and revisions in ascending bytewi
 For the first Linux backup path, select a registered, stopped workspace with clean Dolt and Git revisions, quiesced asset editors, and no active claims or pending requests. Dolt 2.7.6 uses a clean `main` with an unconfigured local repository. Choose a new destination directory outside the workspace and runtime state.
 
 ```sh
-hive --contract 2 --json backup create --workspace /example/hive-v2-userdata \
+hive --json backup create --workspace /example/hive-v2-userdata \
   --destination /example/backups/snapshot
 ```
 
@@ -271,7 +271,7 @@ Hive verifies the staged Dolt history and Git asset bundle before publishing the
 On Linux, restore a format-1 or format-2 backup with installed Dolt 2.7.6 and Git. Select an explicit local backup directory and a separate target with an existing parent. Hive atomically publishes the verified workspace at a new path or replaces an explicitly selected empty directory. An occupied target causes the operation to fail.
 
 ```sh
-hive --contract 2 --json backup restore --source /example/backups/snapshot \
+hive --json backup restore --source /example/backups/snapshot \
   --target /example/restored-userdata
 ```
 
@@ -284,7 +284,7 @@ The result is inactive. By default, the private `conversations/` directory is em
 On Linux, explicitly import UTF-8 Markdown for an active registered Queen in a running, owned workspace. Use exactly one of `--file PATH` and `--stdin`. Each successful import returns a fresh conversation ID and preserves the original body bytes in private local storage.
 
 ```sh
-hive --contract 2 --json conversation import --workspace /example/hive-v2-userdata \
+hive --json conversation import --workspace /example/hive-v2-userdata \
   --database db --port 3307 --workspace-id 01900000-0000-7000-8000-000000000001 \
   --bot 01900000-0000-7000-8000-00000000000a --file /example/input/conversation.md
 ```
@@ -293,10 +293,10 @@ The selected Queen is verified in the committed registry under the exclusive wor
 
 ## Historical Queen conversations
 
-Use contract 2 with an explicit workspace root, the same authenticated Dolt reader and target options, and exact lowercase UUIDv7 selectors for the Queen and conversation.
+Use an explicit workspace root, the same authenticated Dolt reader and target options, and exact lowercase UUIDv7 selectors for the Queen and conversation.
 
 ```sh
-hive --contract 2 --json conversation show --workspace /example/hive-v2-userdata \
+hive --json conversation show --workspace /example/hive-v2-userdata \
   --database fixture_db --port 3307 --workspace-id 01900000-0000-7000-8000-000000000001 \
   --bot 01900000-0000-7000-8000-00000000000a --id 01900000-0000-7000-8000-00000000000b
 ```
@@ -306,7 +306,7 @@ The read returns validated metadata and the verbatim Markdown body for an active
 On Linux and macOS, list a Queen's published conversation metadata with the same explicit workspace and Dolt selection.
 
 ```sh
-hive --contract 2 --json conversation list --workspace /example/hive-v2-userdata \
+hive --json conversation list --workspace /example/hive-v2-userdata \
   --database fixture_db --port 3307 --workspace-id 01900000-0000-7000-8000-000000000001 \
   --bot 01900000-0000-7000-8000-00000000000a --limit 25
 ```
@@ -316,7 +316,7 @@ List returns metadata in descending conversation UUID order for one active or re
 On Linux, export the validated Markdown body for an active or retired Queen to a new file. Supply `--destination PATH` as an absolute path or a path relative to the current directory. Its parent directory must already exist outside the selected workspace's `conversations/` tree. Hive refuses symlink traversal. Publication requires procfs and a local filesystem with `O_TMPFILE` support.
 
 ```sh
-hive --contract 2 --json conversation export --workspace /example/hive-v2-userdata \
+hive --json conversation export --workspace /example/hive-v2-userdata \
   --database fixture_db --port 3307 --workspace-id 01900000-0000-7000-8000-000000000001 \
   --bot 01900000-0000-7000-8000-00000000000a --id 01900000-0000-7000-8000-00000000000b \
   --destination /example/exports/conversation.md
@@ -326,7 +326,7 @@ The export writes the exact body bytes to the selected path with owner-only perm
 
 ## V2 current context
 
-On Linux, run `hive --contract 2 --json context resolve` with an explicit workspace, Dolt target, policy checkout, asset commit, actor, role or Bot, and Area, Issue, or Project selection. The Dolt target must match the workspace's owned running server. The asset commit must be the clean asset repository HEAD, and the system checkout must match the descriptor's policy pin. Hive holds a shared lifecycle lock while it reads the checked asset tree and one authenticated committed Dolt snapshot.
+On Linux, run `hive --json context resolve` with an explicit workspace, Dolt target, policy checkout, asset commit, actor, role or Bot, and Area, Issue, or Project selection. The Dolt target must match the workspace's owned running server. The asset commit must be the clean asset repository HEAD, and the system checkout must match the descriptor's policy pin. Hive holds a shared lifecycle lock while it reads the checked asset tree and one authenticated committed Dolt snapshot.
 
 On Linux and macOS, `--evidence-file PATH` selects one local version 1 JSON object of at most 256 KiB. Paths may be absolute or relative to the current directory. Hive refuses parent traversal, symlinks and nonregular files. Fields besides `version` are optional.
 

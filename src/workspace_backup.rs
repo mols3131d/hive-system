@@ -66,7 +66,7 @@ pub(crate) fn create(
     if parent.path.starts_with(&workspace.root.path) || parent.path.starts_with(&state.path) {
         return Err(invalid_destination());
     }
-    let destination_path = crate::config::json_path(&parent.path.join(name))?.to_owned();
+    let destination_path = crate::local_path::json_path(&parent.path.join(name))?.to_owned();
     require_local_filesystem(&parent)?;
     let parent_fd = fd_path(parent.directory_file());
     match fs::symlink_metadata(parent_fd.join(name)) {

@@ -103,8 +103,6 @@ fn verifies_resolved_binding_against_committed_scope() {
     let port = fixture.port.to_string();
     let run = |expected_id: &str, options: &[&str], password: &str, exit| {
         let args = [
-            "--contract",
-            "2",
             "--json",
             "config",
             "show",

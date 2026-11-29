@@ -1,10 +1,10 @@
 mod cli;
-mod config;
 mod config_file;
 mod config_git;
 mod config_v2;
 mod dolt;
 mod error;
+mod local_path;
 mod output;
 #[cfg(target_os = "linux")]
 mod workspace_backup;
@@ -17,9 +17,9 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use cli::{
-    AreaCommand, BotCommand, Command, ConfigCommand, ContextArgs, ContextCommand, Contract,
-    ConversationCommand, DirectiveCommand, DoltArtifactCommand, Invocation, IssueCommand,
-    ParseFailure, ResourceCommand, WorkspaceAction,
+    AreaCommand, BotCommand, Command, ConfigCommand, ContextCommand, ConversationCommand,
+    DirectiveCommand, DoltArtifactCommand, Invocation, IssueCommand, ParseFailure, ResourceCommand,
+    WorkspaceAction,
 };
 use error::{ErrorCode, HiveError};
 
@@ -31,12 +31,10 @@ fn main() -> ExitCode {
             Err(_) => ExitCode::FAILURE,
         },
         Err(ParseFailure::Invalid {
-            contract,
             format,
             command,
             message,
         }) => output::failure(
-            contract,
             format,
             command.as_deref(),
             None,
@@ -46,63 +44,13 @@ fn main() -> ExitCode {
 }
 
 fn dispatch(invocation: Invocation) -> ExitCode {
-    if invocation.common.contract == Contract::V2 {
-        return dispatch_dolt(invocation);
-    }
-    let name = &invocation.command_name;
-    let diagnose = matches!(
-        &invocation.command,
-        Command::Config(ConfigCommand::Validate(_)) | Command::Doctor
-    );
-    let operation = match invocation.command {
-        Command::Config(ConfigCommand::Show(args)) => config::Operation::Config(args.target.scope),
-        Command::Config(ConfigCommand::Validate(args)) => config::Operation::Config(args.scope),
-        Command::Context(_) => config::Operation::Context,
-        Command::Doctor => config::Operation::Doctor,
-        _ => {
-            return output::failure(
-                Contract::V1,
-                invocation.common.format.unwrap_or_default(),
-                Some(name),
-                None,
-                HiveError::new(
-                    ErrorCode::NotImplemented,
-                    "This operation is not available in this build.",
-                ),
-            );
-        }
-    };
-    let (format, result) = config::run(&invocation.common, operation);
-    match result {
-        Ok(report) => output::success(
-            Contract::V1,
-            format,
-            name,
-            report.context.as_ref(),
-            &report.data,
-        ),
-        Err(error) => output::failure(
-            Contract::V1,
-            format,
-            Some(name),
-            None,
-            if diagnose {
-                error.diagnostic(None)
-            } else {
-                error
-            },
-        ),
-    }
-}
-
-fn dispatch_dolt(invocation: Invocation) -> ExitCode {
     let name = &invocation.command_name;
     let format = invocation.common.format.unwrap_or_default();
     if let Command::Backup(command) = &invocation.command {
         let (format, result) = workspace_status::backup(&invocation.common, command);
         return match result {
             Ok(data) => {
-                let status = output::success(Contract::V2, format, name, None, &data);
+                let status = output::success(format, name, None, &data);
                 if status != ExitCode::SUCCESS {
                     let published = match command {
                         cli::BackupCommand::Create { .. } => "backup",
@@ -115,7 +63,7 @@ fn dispatch_dolt(invocation: Invocation) -> ExitCode {
                 }
                 status
             }
-            Err(error) => output::failure(Contract::V2, format, Some(name), None, error),
+            Err(error) => output::failure(format, Some(name), None, error),
         };
     }
     if let Command::Workspace(action) = &invocation.command {
@@ -130,8 +78,8 @@ fn dispatch_dolt(invocation: Invocation) -> ExitCode {
             WorkspaceAction::Runtime(command) => workspace_status::run(&invocation.common, command),
         };
         return match result {
-            Ok(data) => output::success(Contract::V2, format, name, None, &data),
-            Err(error) => output::failure(Contract::V2, format, Some(name), None, error),
+            Ok(data) => output::success(format, name, None, &data),
+            Err(error) => output::failure(format, Some(name), None, error),
         };
     }
     if let Command::Config(ConfigCommand::Show(args)) = &invocation.command
@@ -142,8 +90,8 @@ fn dispatch_dolt(invocation: Invocation) -> ExitCode {
     {
         let (format, result) = config_v2::show(&invocation.common, args);
         return match result {
-            Ok(data) => output::success(Contract::V2, format, name, None, &data),
-            Err(error) => output::failure(Contract::V2, format, Some(name), None, error),
+            Ok(data) => output::success(format, name, None, &data),
+            Err(error) => output::failure(format, Some(name), None, error),
         };
     }
     let result = match invocation.command {
@@ -159,9 +107,9 @@ fn dispatch_dolt(invocation: Invocation) -> ExitCode {
         Command::Operation(cli::OperationCommand::Show(args)) => {
             dolt::operation::show(&invocation.common, &args)
         }
-        Command::Context(ContextArgs {
-            command: Some(ContextCommand::Resolve(args)),
-        }) => dolt::context_resolve::resolve(&invocation.common, &args),
+        Command::Context(ContextCommand::Resolve(args)) => {
+            dolt::context_resolve::resolve(&invocation.common, &args)
+        }
         Command::Area(AreaCommand::List(args)) => dolt::area::list(&args),
         Command::Area(AreaCommand::Tree(args)) => dolt::area::tree(&args),
         Command::Area(AreaCommand::Show(args)) => dolt::area::show(&args),
@@ -279,18 +227,12 @@ fn dispatch_dolt(invocation: Invocation) -> ExitCode {
         ),
         _ => Err(dolt::DoltFailure::without_context(HiveError::new(
             ErrorCode::NotImplemented,
-            "This operation is unavailable under contract 2.",
+            "This operation is unavailable.",
         ))),
     };
     match result {
         Ok(report) => {
-            let status = output::success(
-                Contract::V2,
-                format,
-                name,
-                Some(&report.context),
-                &report.data,
-            );
+            let status = output::success(format, name, Some(&report.context), &report.data);
             if status != ExitCode::SUCCESS {
                 let mut stderr = std::io::stderr().lock();
                 match name.as_str() {
@@ -312,12 +254,8 @@ fn dispatch_dolt(invocation: Invocation) -> ExitCode {
             }
             status
         }
-        Err(failure) => output::failure(
-            Contract::V2,
-            format,
-            Some(name),
-            failure.context.as_ref(),
-            failure.error,
-        ),
+        Err(failure) => {
+            output::failure(format, Some(name), failure.context.as_ref(), failure.error)
+        }
     }
 }

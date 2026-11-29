@@ -38,7 +38,6 @@ mod linux {
     use serde::{Deserialize, Deserializer};
     use serde_json::{Value, json, value::RawValue};
 
-    use crate::config::json_path;
     use crate::config_file::ScopedDirectory;
     use crate::config_git::{ASSET_BACKUP_REF, is_full_lowercase_oid, verify_checkout_tree};
     use crate::config_v2::{BOOTSTRAP_LAYOUT, MARKER, verify_bootstrap_layout};
@@ -47,6 +46,7 @@ mod linux {
         validate_restored_records,
     };
     use crate::error::{ErrorCode, HiveError};
+    use crate::local_path::json_path;
     use crate::workspace_backup::{
         DigestEntry, MAX_FILES, MAX_MANIFEST_BYTES, MAX_PAYLOAD_BYTES, digest_file, verify_db,
         visit_payload,

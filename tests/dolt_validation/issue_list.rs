@@ -10,7 +10,7 @@ fn lists_exact_committed_issue_scopes_with_stable_pages() {
     let mut writer = fixture.connect(ADMIN);
     let run = |options: &[&str], exit| {
         let before = storage_state(&mut fixture.connect(ADMIN));
-        let mut args = vec!["--contract", "2", "--json", "issue", "list"];
+        let mut args = vec!["--json", "issue", "list"];
         let port = fixture.port.to_string();
         let workspace = id(1);
         args.extend([

@@ -10,14 +10,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-const POLICY: &str = "0e584830a7eff314d85b7af8c6f8cd69e735730a";
-const LEGACY_POLICY: &str = "0fd0f8dbe632d14094a93599cb1b5f653789ac9c";
-const PROJECT: &str = "fixture-project";
-const PROJECT_URL: &str = "https://forge.example/fixture/project";
-const BINDING: &str = ".local/hive/config.yml";
-const LOCAL_CONFIG: &str = "version: 1\ncoordination:\n  mode: local\n";
-const USER_CONFIG: &str = "workspace: ../../workspace\noutput:\n  format: json\n";
-
 struct Sandbox(PathBuf);
 
 impl Sandbox {
@@ -103,35 +95,6 @@ impl Sandbox {
             ],
         );
     }
-
-    fn workspace(&self, name: &str, project_url: &str) -> PathBuf {
-        let root = self.init_repo(name);
-        write_policy(&root, POLICY);
-        write(&root.join("hive.yml"), LOCAL_CONFIG);
-        write(
-            &root.join("tasks").join(PROJECT).join("README.md"),
-            format!("# Project fixture\n\nProject: [Fixture repository]({project_url})\n"),
-        );
-        self.commit(&root);
-        root
-    }
-
-    fn project(&self, name: &str, origin: &str) -> PathBuf {
-        let root = self.init_repo(name);
-        self.git(&root, &["remote", "add", "origin", origin]);
-        write(&root.join("src/README.md"), "Tracked project file\n");
-        self.commit(&root);
-        root
-    }
-
-    fn binding(&self, root: &Path, yaml: &str) {
-        write(&root.join(".git/info/exclude"), format!("/{BINDING}\n"));
-        write(&root.join(BINDING), yaml);
-    }
-
-    fn user_config(&self, yaml: &str) {
-        write(&self.0.join("xdg/hive/config.yml"), yaml);
-    }
 }
 
 impl Drop for Sandbox {
@@ -143,48 +106,6 @@ impl Drop for Sandbox {
 fn write(path: &Path, contents: impl AsRef<[u8]>) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, contents).unwrap();
-}
-
-fn write_policy(root: &Path, revision: &str) {
-    write(
-        &root.join("AGENTS.md"),
-        format!(
-            "# Workspace fixture\n\n[Workspace policy](https://github.com/mols3131d/hive-system/blob/{revision}/docs/policies/workspace/README.md)\n"
-        ),
-    );
-}
-
-fn json_result(output: &Output, command: &str, exit: i32) -> Value {
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(
-        output.status.code(),
-        Some(exit),
-        "hive {command}\nstdout: {stdout}\nstderr: {stderr}"
-    );
-    let result: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-        panic!("hive {command} printed invalid JSON: {error}\nstdout: {stdout}\nstderr: {stderr}")
-    });
-    assert_eq!(result["schema_version"], 1);
-    assert_eq!(result["ok"], exit == 0);
-    assert_eq!(result["command"], command);
-    assert!(result["warnings"].is_array());
-    if exit == 0 {
-        assert!(result.get("error").is_none());
-        assert!(result["data"].is_object());
-    } else {
-        assert!(result.get("data").is_none());
-        assert!(
-            result["error"]["message"]
-                .as_str()
-                .is_some_and(|message| !message.is_empty())
-        );
-    }
-    result
-}
-
-fn assert_error(output: &Output, command: &str, code: &str, exit: i32) {
-    assert_eq!(json_result(output, command, exit)["error"]["code"], code);
 }
 
 fn assert_redacted(output: &Output, private_values: &[&str]) {
@@ -235,650 +156,12 @@ fn assert_unchanged(root: &Path, before: &BTreeMap<PathBuf, Vec<u8>>) {
     }
 }
 
-#[test]
-fn user_defaults_use_absolute_xdg_or_home_and_relative_path_at_source() {
-    let fixture = Sandbox::new();
-    let workspace = fixture.workspace("workspace", PROJECT_URL);
-    let fallback = fixture.workspace("fallback-workspace", PROJECT_URL);
-    fixture.user_config(USER_CONFIG);
-    let fallback_source = fixture.0.join("home/.config/hive/config.yml");
-    write(
-        &fallback_source,
-        "workspace: ../../../fallback-workspace\noutput:\n  format: json\n",
-    );
-
-    let context = json_result(&fixture.run(&["context"]), "context", 0);
-    assert_eq!(
-        context["data"]["workspace_root"],
-        workspace.to_str().unwrap()
-    );
-    assert_eq!(context["data"]["policy_revision"], POLICY);
-    assert_eq!(context["data"]["output_format"], "json");
-    assert_eq!(context["context"]["view"], "working-tree");
-    assert_eq!(context["context"]["freshness"], "local");
-
-    let cwd = fixture.0.join("invocation");
-    write(&cwd.join("relative-xdg/hive/config.yml"), "malformed: [\n");
-    let output = fixture
-        .hive(&cwd, &["config", "show", "--scope", "user"])
-        .env("XDG_CONFIG_HOME", "relative-xdg")
-        .output()
-        .unwrap();
-    let user = json_result(&output, "config show", 0);
-    assert_eq!(user["data"]["source"], fallback_source.to_str().unwrap());
-    let declared_workspace = Path::new(user["data"]["workspace"].as_str().unwrap());
-    assert!(declared_workspace.is_absolute());
-    assert_eq!(declared_workspace.canonicalize().unwrap(), fallback);
-
-    let output = fixture.run(&["context", "--format", "text"]);
-    assert!(output.status.success());
-    assert!(serde_json::from_slice::<Value>(&output.stdout).is_err());
-    assert!(String::from_utf8_lossy(&output.stdout).contains(workspace.to_str().unwrap()));
-}
-
-#[test]
-fn absent_user_config_and_help_work_without_resolution() {
-    let fixture = Sandbox::new();
-    let output = fixture.run(&["config", "show", "--scope", "user", "--json"]);
-    let user = json_result(&output, "config show", 0);
-    assert_eq!(user["data"]["present"], false);
-    assert!(user["data"]["workspace"].is_null());
-
-    fixture.user_config("unsupported: !fixture broken\n");
-    for args in [
-        &["--json", "context", "--help"][..],
-        &["config", "show", "--json", "--help"],
-        &["--json", "--version"],
-    ] {
-        let output = fixture.run(args);
-        assert!(output.status.success(), "hive {args:?}");
-        assert!(output.stderr.is_empty(), "hive {args:?}");
-        assert!(String::from_utf8_lossy(&output.stdout).contains("hive"));
-        assert!(serde_json::from_slice::<Value>(&output.stdout).is_err());
-    }
-}
-
-#[test]
-fn yaml_owners_reject_incorrect_or_unsupported_values() {
-    let fixture = Sandbox::new();
-    let workspace = fixture.workspace("workspace", PROJECT_URL);
-    let project = fixture.project("project", PROJECT_URL);
-    let invalid_user = [
-        "workspace: one\nworkspace: two\n",
-        "output:\n  format: json\n  format: text\n",
-        "workspace: true\n",
-        "workspace: null\n",
-        "output:\n  format: xml\n",
-        "output:\n  format: !fixture json\n",
-        "workspace: [unterminated\n",
-        "workspace: one\n---\nworkspace: two\n",
-        "credential: fixture-secret-canary\n",
-    ];
-    let user_validation = ["config", "validate", "--scope", "user", "--json"];
-    for yaml in invalid_user {
-        fixture.user_config(yaml);
-        let output = fixture.run(&user_validation);
-        let result = json_result(&output, "config validate", 2);
-        assert_eq!(result["error"]["code"], "INVALID_CONFIG");
-        let diagnostic = &result["error"]["details"]["diagnostics"][0];
-        assert_eq!(diagnostic["code"], "INVALID_CONFIG");
-        assert_eq!(diagnostic["severity"], "error");
-        assert_eq!(diagnostic["path"], "hive/config.yml");
-        assert!(diagnostic["message"].is_string());
-        assert_redacted(&output, &["fixture-secret-canary"]);
-    }
-
-    fixture.user_config(&"#\n".repeat(64 * 1024));
-    assert_error(
-        &fixture.run(&user_validation),
-        "config validate",
-        "INVALID_CONFIG",
-        2,
-    );
-    let user_source = fixture.0.join("xdg/hive/config.yml");
-    fs::remove_file(&user_source).unwrap();
-    symlink(fixture.0.join("absent.yml"), user_source).unwrap();
-    assert_error(
-        &fixture.run(&user_validation),
-        "config validate",
-        "INVALID_CONFIG",
-        2,
-    );
-
-    for yaml in [
-        "project_id: false\n",
-        "project_id: ../unsafe\n",
-        "workspace: ../../../workspace\n",
-    ] {
-        fixture.binding(&project, yaml);
-        let output = fixture.run(&[
-            "config",
-            "validate",
-            "--scope",
-            "project",
-            "--project-root",
-            "../project",
-            "--json",
-        ]);
-        assert_error(&output, "config validate", "INVALID_CONFIG", 2);
-    }
-
-    let workspace_validation = [
-        "config",
-        "validate",
-        "--scope",
-        "workspace",
-        "--workspace",
-        "../workspace",
-        "--json",
-    ];
-    for yaml in [
-        "version: '1'\ncoordination: {mode: local}\n",
-        "version: 1\ncoordination: {mode: local, remote: origin}\n",
-        "version: 1\ncoordination: {mode: remote}\n",
-        "version: 1\ncoordination: {mode: local, ref: refs/heads/other}\n",
-    ] {
-        write(&workspace.join("hive.yml"), yaml);
-        fixture.commit(&workspace);
-        let output = fixture.run(&workspace_validation);
-        assert_error(&output, "config validate", "INVALID_CONFIG", 2);
-    }
-
-    write(
-        &workspace.join("hive.yml"),
-        "version: 2\ncoordination: {mode: local}\n",
-    );
-    fixture.commit(&workspace);
-    assert_error(
-        &fixture.run(&workspace_validation),
-        "config validate",
-        "INCOMPATIBLE_POLICY",
-        4,
-    );
-}
-
-#[test]
-fn source_scopes_do_not_require_unrelated_valid_configurations() {
-    let fixture = Sandbox::new();
-    let workspace = fixture.workspace("workspace", PROJECT_URL);
-    let project = fixture.project("project", PROJECT_URL);
-    fixture.binding(&project, "project_id: [broken\n");
-    write(&workspace.join("hive.yml"), "coordination: [broken\n");
-    fixture.user_config(USER_CONFIG);
-
-    let output = fixture.run_in(
-        &project,
-        &["config", "validate", "--scope", "user", "--json"],
-    );
-    assert_eq!(
-        json_result(&output, "config validate", 0)["data"]["scope"],
-        "user"
-    );
-
-    fixture.user_config("workspace: [broken\n");
-    fixture.binding(
-        &project,
-        "project_id: fixture-project\nworkspace: ../../../workspace\n",
-    );
-    let output = fixture.run_in(
-        &project.join("src"),
-        &["config", "show", "--scope", "project", "--json"],
-    );
-    let selected = json_result(&output, "config show", 0);
-    assert_eq!(selected["data"]["scope"], "project");
-    assert_eq!(
-        selected["data"]["source"],
-        project.join(BINDING).to_str().unwrap()
-    );
-    assert_eq!(selected["data"]["project_id"], PROJECT);
-    let declared_workspace = Path::new(selected["data"]["workspace"].as_str().unwrap());
-    assert!(declared_workspace.is_absolute());
-    assert_eq!(declared_workspace.canonicalize().unwrap(), workspace);
-
-    fixture.binding(&project, "project_id: [broken\n");
-    write(&workspace.join("hive.yml"), LOCAL_CONFIG);
-    let output = fixture.run_in(
-        &project,
-        &[
-            "config",
-            "validate",
-            "--scope",
-            "workspace",
-            "--workspace",
-            "../workspace",
-            "--json",
-        ],
-    );
-    assert_eq!(
-        json_result(&output, "config validate", 0)["data"]["scope"],
-        "workspace"
-    );
-}
-
-#[test]
-fn project_binding_resolves_only_a_verified_workspace_project_pair() {
-    let fixture = Sandbox::new();
-    let workspace = fixture.workspace("workspace", PROJECT_URL);
-    let alternate = fixture.workspace("alternate", "https://forge.example/fixture/other");
-    fixture.user_config(USER_CONFIG);
-    let project = fixture.project("project", PROJECT_URL);
-    fixture.git(&project, &["remote", "rename", "origin", "upstream"]);
-    fixture.binding(&project, "project_id: fixture-project\n");
-
-    let cwd = project.join("src");
-    let output = fixture.run_in(&cwd, &["context"]);
-    let context = json_result(&output, "context", 0);
-    assert_eq!(
-        context["data"]["workspace_root"],
-        workspace.to_str().unwrap()
-    );
-    assert_eq!(context["data"]["project_id"], PROJECT);
-    assert_eq!(context["data"]["project_root"], project.to_str().unwrap());
-    assert!(context["data"]["sources"].is_object());
-
-    let output = fixture.run_in(&cwd, &["context", "--workspace", "../../alternate"]);
-    assert_error(&output, "context", "AMBIGUOUS_SCOPE", 2);
-
-    let output = fixture.run_in(
-        &cwd,
-        &[
-            "context",
-            "--workspace",
-            "../../alternate",
-            "--project",
-            PROJECT,
-        ],
-    );
-    let context = json_result(&output, "context", 0);
-    assert_eq!(
-        context["data"]["workspace_root"],
-        alternate.to_str().unwrap()
-    );
-    assert_eq!(context["data"]["project_id"], PROJECT);
-    assert!(context["data"].get("project_root").is_none());
-
-    fixture.git(
-        &project,
-        &[
-            "remote",
-            "set-url",
-            "upstream",
-            "https://forge.example/fixture/unrelated",
-        ],
-    );
-    let output = fixture.run_in(&cwd, &["context"]);
-    assert_error(&output, "context", "AMBIGUOUS_SCOPE", 2);
-}
-
-#[test]
-fn an_existing_malformed_or_tracked_binding_cannot_be_bypassed() {
-    let fixture = Sandbox::new();
-    fixture.workspace("workspace", PROJECT_URL);
-    let project = fixture.project("project", PROJECT_URL);
-
-    let args = [
-        "context",
-        "--workspace",
-        "../workspace",
-        "--project",
-        PROJECT,
-        "--json",
-    ];
-    fixture.binding(&project, "project_id: fixture-project\n");
-    assert_error(
-        &fixture.run_in(&project, &args),
-        "context",
-        "INVALID_CONFIG",
-        2,
-    );
-    fixture.user_config(USER_CONFIG);
-    fixture.binding(&project, "project_id: !fixture fixture-project\n");
-    let output = fixture.run_in(&project, &args);
-    assert_error(&output, "context", "INVALID_CONFIG", 2);
-
-    let binding_contents = "project_id: fixture-project\nworkspace: ../../../workspace\n";
-    let outside_binding = fixture.0.join("outside-binding.yml");
-    write(&outside_binding, binding_contents);
-    let binding = project.join(BINDING);
-    fs::remove_file(&binding).unwrap();
-    symlink(outside_binding, &binding).unwrap();
-    assert_error(
-        &fixture.run_in(&project, &args),
-        "context",
-        "INVALID_CONFIG",
-        2,
-    );
-
-    fs::remove_file(&binding).unwrap();
-    write(&binding, binding_contents);
-    fixture.git(&project, &["add", "--force", BINDING]);
-    fixture.commit(&project);
-    let output = fixture.run_in(&project, &args);
-    assert_error(&output, "context", "INVALID_CONFIG", 2);
-}
-
-#[test]
-fn binding_canonical_references_preserve_git_address_distinctions() {
-    let fixture = Sandbox::new();
-    let reference = "git@forge.example:operators/project.git";
-    let workspace = fixture.workspace("workspace", reference);
-    let project = fixture.project("project", reference);
-    fixture.binding(
-        &project,
-        "project_id: fixture-project\nworkspace: ../../../workspace\n",
-    );
-    let output = fixture.run_in(&project, &["context", "--json"]);
-    assert_eq!(
-        json_result(&output, "context", 0)["data"]["workspace_root"],
-        workspace.to_str().unwrap()
-    );
-
-    for other in [
-        "other@forge.example:operators/project.git",
-        "git@forge.example:/operators/project.git",
-        "https://forge.example/operators/project.git",
-    ] {
-        fixture.git(&project, &["remote", "set-url", "origin", other]);
-        assert_error(
-            &fixture.run_in(&project, &["context", "--json"]),
-            "context",
-            "AMBIGUOUS_SCOPE",
-            2,
-        );
-    }
-    for (reference, different) in [
-        (
-            "https://forge.example/project.",
-            "https://forge.example/project",
-        ),
-        ("/example/project copy", "/example/project"),
-    ] {
-        write(
-            &workspace.join("tasks").join(PROJECT).join("README.md"),
-            format!("# Project fixture\n\nProject: [Repository]({reference})\n"),
-        );
-        fixture.commit(&workspace);
-        fixture.git(&project, &["remote", "set-url", "origin", different]);
-        assert_error(
-            &fixture.run_in(&project, &["context", "--json"]),
-            "context",
-            "AMBIGUOUS_SCOPE",
-            2,
-        );
-    }
-}
-
-#[test]
-fn project_binding_cannot_traverse_an_intermediate_symbolic_link() {
-    let fixture = Sandbox::new();
-    fixture.workspace("workspace", PROJECT_URL);
-    fixture.user_config(USER_CONFIG);
-    let project = fixture.project("project", PROJECT_URL);
-    write(&project.join(".git/info/exclude"), format!("/{BINDING}\n"));
-    let outside = fixture.0.join("outside");
-    write(
-        &outside.join("hive/config.yml"),
-        "project_id: fixture-project\n",
-    );
-    symlink(outside, project.join(".local")).unwrap();
-    assert_error(
-        &fixture.run_in(&project, &["context", "--json"]),
-        "context",
-        "INVALID_CONFIG",
-        2,
-    );
-}
-
-#[test]
-fn git_discovery_rejects_an_ancestor_with_a_different_git_directory() {
-    let fixture = Sandbox::new();
-    let parent = fixture.project("parent", PROJECT_URL);
-    let nested = fixture.init_repo("parent/child");
-    fixture.git(
-        &nested,
-        &["config", "core.worktree", parent.to_str().unwrap()],
-    );
-    assert_eq!(
-        fixture.git(&nested, &["rev-parse", "--show-toplevel"]),
-        parent.to_str().unwrap(),
-    );
-    assert_error(
-        &fixture.run_in(&nested, &["config", "show", "--scope", "project", "--json"]),
-        "config show",
-        "INVALID_CONFIG",
-        2,
-    );
-}
-
-#[test]
-fn native_git_resolution_isolated_from_inherited_overrides_and_project_writes() {
-    let fixture = Sandbox::new();
-    let workspace = fixture.workspace("workspace", PROJECT_URL);
-    let project = fixture.project("project", PROJECT_URL);
-    let unrelated = fixture.project("unrelated", "https://forge.example/fixture/unrelated");
-    write(&project.join("untracked.md"), "Keep user changes\n");
-    write(
-        &project.join("src/README.md"),
-        "Keep tracked user changes\n",
-    );
-    write(
-        &project.join("project-hooks/pre-commit"),
-        "#!/bin/sh\nexit 1\n",
-    );
-    fixture.git(&project, &["config", "core.hooksPath", "project-hooks"]);
-
-    let injected_config = fixture.0.join("injected.gitconfig");
-    write(
-        &injected_config,
-        "[url \"https://redirect.example/\"]\n  insteadOf = https://forge.example/\n",
-    );
-    let git_trace = fixture.0.join("inherited-git-trace");
-    let project_before = snapshot(&project);
-    let workspace_before = snapshot(&workspace);
-    let output = fixture
-        .hive(
-            &fixture.0.join("invocation"),
-            &[
-                "--json",
-                "context",
-                "--workspace",
-                "../workspace",
-                "--project",
-                PROJECT,
-                "--project-root",
-                "../project",
-            ],
-        )
-        .env("GIT_DIR", unrelated.join(".git"))
-        .env("GIT_WORK_TREE", &unrelated)
-        .env("GIT_COMMON_DIR", unrelated.join(".git"))
-        .env("GIT_CONFIG_GLOBAL", &injected_config)
-        .env("GIT_CONFIG_COUNT", "1")
-        .env("GIT_CONFIG_KEY_0", "remote.origin.url")
-        .env(
-            "GIT_CONFIG_VALUE_0",
-            "https://unrelated.example/override-secret-canary",
-        )
-        .env("GIT_TRACE", &git_trace)
-        .output()
-        .unwrap();
-    let context = json_result(&output, "context", 0);
-    assert_eq!(
-        context["data"]["workspace_root"],
-        workspace.to_str().unwrap()
-    );
-    assert_eq!(context["data"]["project_root"], project.to_str().unwrap());
-    assert_eq!(context["data"]["project_id"], PROJECT);
-    assert_redacted(&output, &["override-secret-canary", "redirect.example"]);
-    assert!(!git_trace.exists());
-
-    let output = fixture.run(&[
-        "config",
-        "bind",
-        "--workspace",
-        "../workspace",
-        "--project",
-        PROJECT,
-        "--project-root",
-        "../project",
-        "--json",
-    ]);
-    assert_error(&output, "config bind", "NOT_IMPLEMENTED", 7);
-    assert_unchanged(&project, &project_before);
-    assert_unchanged(&workspace, &workspace_before);
-    assert!(!project.join(BINDING).exists());
-}
-
-#[test]
-fn workspace_policy_is_reviewed_and_resolved_at_the_selected_view() {
-    let fixture = Sandbox::new();
-    let workspace = fixture.workspace("workspace", PROJECT_URL);
-    let args = ["context", "--workspace", "../workspace", "--json"];
-
-    fs::remove_file(workspace.join("hive.yml")).unwrap();
-    write_policy(&workspace, LEGACY_POLICY);
-    fixture.commit(&workspace);
-    let legacy_revision = fixture.git(&workspace, &["rev-parse", "HEAD"]);
-    let report = json_result(&fixture.run(&args), "context", 0);
-    assert_eq!(report["data"]["policy_revision"], LEGACY_POLICY);
-    assert!(report["data"]["coordination"].is_null());
-
-    write_policy(&workspace, POLICY);
-    write(&workspace.join("hive.yml"), LOCAL_CONFIG);
-    fixture.commit(&workspace);
-    let report = json_result(&fixture.run(&args), "context", 0);
-    assert_eq!(report["data"]["policy_revision"], POLICY);
-    assert_eq!(report["data"]["coordination"]["ref"], "refs/heads/main");
-
-    let output = fixture.run(&[args.as_slice(), &["--at", &legacy_revision]].concat());
-    let historic = json_result(&output, "context", 0);
-    assert_eq!(historic["context"]["view"], "commit");
-    assert_eq!(historic["context"]["revision"], legacy_revision.as_str());
-    assert_eq!(historic["context"]["policy_revision"], LEGACY_POLICY);
-    let text = fixture.run(&[
-        "context",
-        "--workspace",
-        "../workspace",
-        "--at",
-        &legacy_revision,
-        "--format",
-        "text",
-    ]);
-    assert!(text.status.success());
-    let text = String::from_utf8(text.stdout).unwrap();
-    assert!(text.contains(&legacy_revision));
-    assert!(text.contains("\"view\": \"commit\""));
-    assert!(text.contains("\"freshness\": \"local\""));
-
-    write(
-        &workspace.join("hive.yml"),
-        format!("{LOCAL_CONFIG}# Unreviewed change\n"),
-    );
-    assert_error(&fixture.run(&args), "context", "INVALID_CONFIG", 2);
-    let project = fixture.project("project", PROJECT_URL);
-    fixture.binding(
-        &project,
-        "project_id: fixture-project\nworkspace: ../../../workspace\n",
-    );
-    let historic = json_result(
-        &fixture.run_in(&project, &["context", "--json", "--at", &legacy_revision]),
-        "context",
-        0,
-    );
-    assert_eq!(historic["context"]["policy_revision"], LEGACY_POLICY);
-    assert_eq!(historic["data"]["project_id"], PROJECT);
-    assert!(historic["data"]["coordination"].is_null());
-    write(&workspace.join("hive.yml"), LOCAL_CONFIG);
-    fixture.git(&workspace, &["rm", "--cached", "--", "hive.yml"]);
-    assert_error(&fixture.run(&args), "context", "INVALID_CONFIG", 2);
-    fixture.git(&workspace, &["add", "--", "hive.yml"]);
-
-    write_policy(&workspace, "main");
-    fixture.commit(&workspace);
-    assert_error(&fixture.run(&args), "context", "POLICY_UNAVAILABLE", 7);
-    write_policy(&workspace, "1111111111111111111111111111111111111111");
-    fixture.commit(&workspace);
-    assert_error(&fixture.run(&args), "context", "INCOMPATIBLE_POLICY", 4);
-}
-
-#[test]
-fn remote_coordination_checks_local_metadata_without_contacting_the_remote() {
-    let fixture = Sandbox::new();
-    let workspace = fixture.workspace("workspace", PROJECT_URL);
-    write(
-        &workspace.join("hive.yml"),
-        "version: 1\ncoordination:\n  mode: remote\n  remote: origin\n",
-    );
-    fixture.git(
-        &workspace,
-        &[
-            "remote",
-            "add",
-            "origin",
-            "ssh://git@forge.example/fixture/workspace.git",
-        ],
-    );
-    let transport = workspace.join(".git/network-probe");
-    let marker = workspace.join(".git/network-probe.called");
-    write(&transport, "#!/bin/sh\n: > \"$0.called\"\nexit 1\n");
-    fs::set_permissions(&transport, fs::Permissions::from_mode(0o700)).unwrap();
-    let transport_command = format!("'{}'", transport.to_str().unwrap().replace('\'', "'\\''"));
-    fixture.git(
-        &workspace,
-        &["config", "core.sshCommand", &transport_command],
-    );
-    fixture.commit(&workspace);
-
-    let args = ["--workspace", "../workspace", "--json"];
-    let before = snapshot(&workspace);
-    for command in ["context", "doctor"] {
-        let output = fixture.run(&[&[command], args.as_slice()].concat());
-        let report = json_result(&output, command, 0);
-        assert_eq!(
-            report["data"]["workspace_root"],
-            workspace.to_str().unwrap()
-        );
-        assert_eq!(report["data"]["coordination"]["mode"], "remote");
-        assert_redacted(&output, &["git@forge.example/fixture/workspace.git"]);
-
-        let output = fixture.run(&[&[command, "--authority"], args.as_slice()].concat());
-        assert_error(&output, command, "NOT_IMPLEMENTED", 7);
-    }
-    assert!(!marker.exists(), "the remote transport was invoked");
-    assert_unchanged(&workspace, &before);
-
-    fixture.git(
-        &workspace,
-        &[
-            "remote",
-            "set-url",
-            "--push",
-            "origin",
-            "https://fixture-secret-user:fixture-secret-password@forge.example/fixture/other.git",
-        ],
-    );
-    let output = fixture.run(&[&["context"], args.as_slice()].concat());
-    assert_error(&output, "context", "INVALID_CONFIG", 2);
-    assert_redacted(
-        &output,
-        &[
-            "fixture-secret-user",
-            "fixture-secret-password",
-            "forge.example",
-        ],
-    );
-    assert!(
-        !marker.exists(),
-        "the invalid remote caused a transport invocation"
-    );
-}
-
 const V2_DESCRIPTOR: &str = "version: 2
 workspace_id: 0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b
 schema_version: 1
 policy_revision: c66b3c50150e18426485d134de92c6b311dac125
 ";
-const V2_SHOW: &[&str] = &["--contract", "2", "config", "show", "--scope", "workspace"];
+const V2_SHOW: &[&str] = &["config", "show", "--scope", "workspace"];
 
 fn show_v2(fixture: &Sandbox, extra: &[&str]) -> Command {
     fixture.hive(&fixture.0.join("invocation"), &[V2_SHOW, extra].concat())
@@ -909,10 +192,8 @@ fn v2_error(output: Output, exit: i32, code: &str) {
 }
 
 #[test]
-fn v2_descriptor_show_coexists_with_v1_and_keeps_targets_read_only() {
+fn descriptor_show_keeps_targets_read_only() {
     let fixture = Sandbox::new();
-    let v1 = fixture.workspace("workspace", PROJECT_URL);
-    fixture.user_config(USER_CONFIG);
 
     let user = fixture.0.join("xdg/hive/v2/config.yml");
     let default = fixture.0.join("user-default");
@@ -932,13 +213,6 @@ fn v2_descriptor_show_coexists_with_v1_and_keeps_targets_read_only() {
         "synthetic project file",
     );
     let before = snapshot(&fixture.0);
-
-    let legacy = json_result(
-        &fixture.run(&["config", "show", "--scope", "workspace"]),
-        "config show",
-        0,
-    );
-    assert_eq!(legacy["data"]["workspace_root"], v1.to_str().unwrap());
 
     let state = fixture.0.join("state");
     let runtime = fixture.0.join("runtime");
@@ -1000,7 +274,6 @@ fn v2_descriptor_show_coexists_with_v1_and_keeps_targets_read_only() {
 
     for (target, exit, code) in [
         ("../synthetic-private-absent", 3, "NOT_FOUND"),
-        ("../workspace", 4, "SCHEMA_INCOMPATIBLE"),
         ("https://synthetic-private.example", 2, "INVALID_CONFIG"),
         ("synthetic-private\n", 2, "INVALID_CONFIG"),
     ] {
@@ -1313,14 +586,6 @@ fn v2_reports_strict_schema_errors_without_disclosing_inputs() {
 #[test]
 fn v2_rejects_tagged_field_names_and_accepts_quoted_tag_like_values() {
     let fixture = Sandbox::new();
-    fixture.user_config("!!str output: {!!str format: json}\n");
-    let legacy = json_result(
-        &fixture.run(&["--json", "config", "show", "--scope", "user"]),
-        "config show",
-        0,
-    );
-    assert_eq!(legacy["data"]["output_format"], "json");
-
     let candidate = fixture.0.join("xdg/hive/v2/!!str candidate");
     let marker = candidate.join("hive-workspace.yml");
     let user = fixture.0.join("xdg/hive/v2/config.yml");
@@ -1366,7 +631,7 @@ fn v2_rejects_tagged_field_names_and_accepts_quoted_tag_like_values() {
     }
 }
 
-const V2_RESOLVED: &[&str] = &["--contract", "2", "config", "show", "--json"];
+const V2_RESOLVED: &[&str] = &["config", "show", "--json"];
 const RESOURCE: &str = "0195f1b2-4000-7000-8000-000000000010";
 const AREA: &str = "0195f1b2-4000-7000-8000-000000000001";
 const PROJECT_V2: &str = "0195f1b2-4000-7000-8000-000000000020";
@@ -1452,7 +717,9 @@ fn v2_binding(path: &str, workspace: &str) -> String {
 #[test]
 fn v2_resolved_selects_canonical_roots_and_reports_sources_offline() {
     let fixture = Sandbox::new();
-    let external = fixture.project("external", PROJECT_URL);
+    let external = fixture.init_repo("external");
+    write(&external.join("src/README.md"), "Tracked project file\n");
+    fixture.commit(&external);
     write(&external.join("src/untracked.txt"), "synthetic local file");
     write(&external.join(".git/hooks/pre-commit"), "synthetic hook");
     write(
@@ -1493,10 +760,7 @@ fn v2_resolved_selects_canonical_roots_and_reports_sources_offline() {
     let before = snapshot(&fixture.0);
     let inspect = |cwd: &Path, extra: &[&str]| {
         let output = fixture
-            .hive(
-                cwd,
-                &[&["--contract", "2", "config", "show"][..], extra].concat(),
-            )
+            .hive(cwd, &[&["config", "show"][..], extra].concat())
             .env("PATH", fixture.0.join("no-executables"))
             .env("XDG_DATA_HOME", fixture.0.join("xdg"))
             .env("XDG_STATE_HOME", fixture.0.join("state"))
@@ -1752,7 +1016,7 @@ fn v2_bindings_refuse_invalid_selected_inputs_and_unsafe_files() {
         (format!("{valid}---\n{{}}\n"), 2, "INVALID_CONFIG"),
     ] {
         write(&bindings, yaml);
-        let output = fixture.run(&["--contract", "2", "config", "show"]);
+        let output = fixture.run(&["config", "show"]);
         assert!(String::from_utf8_lossy(&output.stdout).contains("binding"));
         v2_error(output, exit, code);
     }
@@ -1838,7 +1102,7 @@ fn v2_explicit_unbound_resource_precedes_malformed_user_config() {
         "synthetic-private: [",
     );
     let message = "The CLI Resource directory has no exact machine-local binding.";
-    let output = fixture.run(&["--contract", "2", "config", "show", "--resource", "."]);
+    let output = fixture.run(&["config", "show", "--resource", "."]);
     assert_eq!(output.status.code(), Some(3));
     assert!(output.stdout.is_empty());
     assert_eq!(output.stderr, format!("error: {message}\n").as_bytes());
@@ -1860,7 +1124,7 @@ fn v2_exact_resource_validates_its_workspace_before_output_preferences() {
             V2_DESCRIPTOR,
         );
     }
-    let exact = ["--contract", "2", "config", "show", "--resource", "."];
+    let exact = ["config", "show", "--resource", "."];
     let pair = [&exact[..], &["--workspace", "../workspace"]].concat();
     let header = "version: 2\nbindings:\n";
     let same_path = v2_binding("../../../invocation", "../../../workspace");
@@ -1923,7 +1187,7 @@ fn v2_workspace_scope_preserves_descriptor_failure_diagnostics() {
             "Workspace directory does not exist",
         ),
         (
-            &["--authority"][..],
+            &["--area", RESOURCE][..],
             2,
             "INVALID_ARGUMENT",
             "Workspace descriptor inspection accepts only workspace and output selection.",
@@ -1978,7 +1242,7 @@ fn workspace_status_resolves_offline_without_creating_state() {
     let command = || {
         fixture.hive(
             &fixture.0.join("invocation"),
-            &["workspace", "status", "--contract", "2", "--json"],
+            &["workspace", "status", "--json"],
         )
     };
     let report = status_report(command(), &[], 0);
@@ -2025,14 +1289,7 @@ fn workspace_status_resolves_offline_without_creating_state() {
     );
     let late_options = fixture.hive(
         &fixture.0.join("invocation"),
-        &[
-            "workspace",
-            "status",
-            "--unknown",
-            "--contract",
-            "2",
-            "--json",
-        ],
+        &["workspace", "status", "--unknown", "--json"],
     );
     let report = status_report(late_options, &[], 2);
     assert_eq!(report["error"]["code"], "INVALID_ARGUMENT");
@@ -2056,7 +1313,7 @@ fn workspace_status_explicit_root_does_not_require_a_binding_workspace() {
     let explicit = ["--workspace", "../workspace"];
     let command = fixture.hive(
         &fixture.0.join("invocation"),
-        &["--contract", "2", "--json", "workspace", "status"],
+        &["--json", "workspace", "status"],
     );
     let report = status_report(command, &explicit, 0);
     assert_eq!(report["data"]["workspace_source"], "cli");
@@ -2109,7 +1366,7 @@ fn workspace_status_checks_registration_and_scopes_state_to_its_uuid() {
     let command = || {
         let mut command = fixture.hive(
             &fixture.0.join("invocation"),
-            &["--contract", "2", "--json", "workspace", "status"],
+            &["--json", "workspace", "status"],
         );
         command.env("XDG_STATE_HOME", "relative-state");
         command
@@ -2178,14 +1435,7 @@ fn workspace_commands_reject_state_at_or_below_the_selected_root() {
         ] {
             let mut command = fixture.hive(
                 &fixture.0.join("invocation"),
-                &[
-                    "--contract",
-                    "2",
-                    "--json",
-                    "--workspace",
-                    root.to_str().unwrap(),
-                    "workspace",
-                ],
+                &["--json", "--workspace", root.to_str().unwrap(), "workspace"],
             );
             let output = command
                 .env("XDG_STATE_HOME", &xdg_state)
@@ -2246,8 +1496,6 @@ fn workspace_status_checks_process_start_and_endpoint_independently() {
         let mut command = fixture.hive(
             &fixture.0.join("invocation"),
             &[
-                "--contract",
-                "2",
                 "workspace",
                 "status",
                 "--json",
@@ -2344,8 +1592,6 @@ fn context_resolve_binds_the_committed_role_policy_to_the_descriptor() {
     };
     write(&descriptor, descriptor_at(&pin));
     let common = [
-        "--contract",
-        "2",
         "context",
         "resolve",
         "--workspace",
@@ -2384,15 +1630,7 @@ fn context_resolve_binds_the_committed_role_policy_to_the_descriptor() {
     };
 
     expect(
-        &[
-            "context",
-            "resolve",
-            "--role",
-            "invalid-role",
-            "--contract",
-            "2",
-            "--json",
-        ],
+        &["context", "resolve", "--role", "invalid-role", "--json"],
         2,
         "INVALID_ARGUMENT",
     );
@@ -2418,14 +1656,7 @@ fn context_resolve_binds_the_committed_role_policy_to_the_descriptor() {
         );
     }
     expect(
-        &[
-            "context",
-            "resolve",
-            "--asset-commit",
-            "--contract",
-            "2",
-            "--json",
-        ],
+        &["context", "resolve", "--asset-commit", "--json"],
         2,
         "INVALID_ARGUMENT",
     );
@@ -2515,7 +1746,7 @@ fn context_resolve_accepts_only_bounded_exact_evidence_inputs() {
         area,
     ];
     let expect = |extra: &[&str], exit, code| {
-        let args = [common.as_slice(), extra, &["--contract", "2", "--json"]].concat();
+        let args = [common.as_slice(), extra, &["--json"]].concat();
         let output = fixture.run(&args);
         let report: Value = serde_json::from_slice(&output.stdout)
             .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));

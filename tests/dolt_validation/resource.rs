@@ -56,8 +56,6 @@ fn reads_committed_resources_in_exact_scope() {
         let workspace = id(1);
         let port = fixture.port.to_string();
         let mut args = vec![
-            "--contract",
-            "2",
             "--json",
             "resource",
             command,

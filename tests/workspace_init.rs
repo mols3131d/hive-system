@@ -43,7 +43,7 @@ impl Fixture {
     fn init(&self, target: &Path) -> Command {
         let mut command = self.hive();
         command
-            .args(["--contract", "2", "--json", "workspace", "init", "--target"])
+            .args(["--json", "workspace", "init", "--target"])
             .arg(target);
         command
     }
@@ -51,14 +51,7 @@ impl Fixture {
     fn doctor_target(&self, target: &Path) -> Command {
         let mut command = self.hive();
         command
-            .args([
-                "--contract",
-                "2",
-                "--json",
-                "workspace",
-                "doctor",
-                "--target",
-            ])
+            .args(["--json", "workspace", "doctor", "--target"])
             .arg(target);
         command
     }
@@ -325,7 +318,7 @@ fn doctor_uses_status_for_initialized_inspection_and_requires_explicit_selection
     let doctor = || {
         let mut command = fixture.hive();
         command
-            .args(["--contract", "2", "--json", "workspace", "doctor"])
+            .args(["--json", "workspace", "doctor"])
             .env("XDG_STATE_HOME", &state)
             .env("XDG_CONFIG_HOME", &config);
         command
@@ -396,7 +389,7 @@ fn doctor_uses_status_for_initialized_inspection_and_requires_explicit_selection
     let configured_doctor = || {
         let mut command = fixture.hive();
         command
-            .args(["--contract", "2", "workspace", "doctor", "--workspace"])
+            .args(["workspace", "doctor", "--workspace"])
             .arg(&target)
             .env("XDG_CONFIG_HOME", &config)
             .env("XDG_STATE_HOME", &state);
@@ -460,31 +453,10 @@ fn refuses_implicit_unsafe_and_existing_destinations_before_tools() {
         assert_eq!(error["error"]["code"], code, "{error}");
     }
 
-    for contract in [vec![], vec!["--contract", "1"]] {
-        let error = response(
-            fixture
-                .hive()
-                .args(contract)
-                .args(["--json", "workspace", "init", "--target"])
-                .arg(&empty)
-                .output()
-                .unwrap(),
-            2,
-        );
-        assert_eq!(error["schema_version"], 1);
-        assert_eq!(error["error"]["code"], "INVALID_ARGUMENT");
-    }
     let error = response(
         fixture
             .hive()
-            .args([
-                "--contract",
-                "2",
-                "--json",
-                "workspace",
-                "init",
-                "--workspace",
-            ])
+            .args(["--json", "workspace", "init", "--workspace"])
             .arg(legacy)
             .output()
             .unwrap(),
@@ -530,16 +502,7 @@ fn config_readers_refuse_incomplete_staging_even_with_a_valid_descriptor() {
         let error = response(
             fixture
                 .hive()
-                .args([
-                    "--contract",
-                    "2",
-                    "--json",
-                    "config",
-                    "show",
-                    "--scope",
-                    scope,
-                    "--workspace",
-                ])
+                .args(["--json", "config", "show", "--scope", scope, "--workspace"])
                 .arg(&payload)
                 .output()
                 .unwrap(),
@@ -572,16 +535,7 @@ fn config_and_conversation_readers_refuse_the_publication_sentinel() {
         let error = response(
             fixture
                 .hive()
-                .args([
-                    "--contract",
-                    "2",
-                    "--json",
-                    "config",
-                    "show",
-                    "--scope",
-                    scope,
-                    "--workspace",
-                ])
+                .args(["--json", "config", "show", "--scope", scope, "--workspace"])
                 .arg(&target)
                 .output()
                 .unwrap(),
@@ -599,14 +553,7 @@ fn config_and_conversation_readers_refuse_the_publication_sentinel() {
         fixture
             .hive()
             .env_clear()
-            .args([
-                "--contract",
-                "2",
-                "--json",
-                "conversation",
-                "show",
-                "--workspace",
-            ])
+            .args(["--json", "conversation", "show", "--workspace"])
             .arg(&target)
             .args([
                 "--workspace-id",
@@ -647,8 +594,6 @@ fn bootstrap_layout_refuses_missing_empty_and_symlinked_native_markers() {
         fixture
             .hive()
             .args([
-                "--contract",
-                "2",
                 "--json",
                 "config",
                 "show",
@@ -977,8 +922,6 @@ fn publishes_verified_workspace_with_isolated_children() {
             .args([
                 "config",
                 "show",
-                "--contract",
-                "2",
                 "--json",
                 "--scope",
                 "workspace",
@@ -1060,14 +1003,7 @@ fn publishes_verified_workspace_with_isolated_children() {
     let status = response(
         fixture
             .hive()
-            .args([
-                "--contract",
-                "2",
-                "--json",
-                "workspace",
-                "status",
-                "--workspace",
-            ])
+            .args(["--json", "workspace", "status", "--workspace"])
             .arg(&registered)
             .env("XDG_CONFIG_HOME", &xdg)
             .env("XDG_STATE_HOME", &xdg)
@@ -1302,27 +1238,19 @@ exec {dolt} "$@"
 }
 
 #[test]
-fn backup_help_and_conversation_flag_are_contract_two_only() {
+fn backup_help_includes_conversation_option() {
     let fixture = Fixture::new();
     let run = |args: &[&str]| fixture.hive().args(args).output().unwrap();
-    for args in [
-        &["--help"][..],
-        &["backup", "--help"],
-        &["--contract", "1", "backup", "create", "--help"],
-        &["--contract", "1", "backup", "restore", "--help"],
-    ] {
-        let result = run(args);
-        assert!(!String::from_utf8_lossy(&result.stdout).contains("Create a local"));
-    }
-    let v2_root = run(&["--contract", "2", "--help"]);
+    let v2_root = run(&["--help"]);
     assert!(v2_root.status.success());
     assert!(
-        String::from_utf8_lossy(&v2_root.stdout).contains("Create a local v2 workspace backup")
+        String::from_utf8_lossy(&v2_root.stdout)
+            .contains("Create or restore a local workspace backup")
     );
-    let help = run(&["backup", "create", "--help", "--contract", "2"]);
+    let help = run(&["backup", "create", "--help"]);
     assert!(help.status.success(), "{help:?}");
     assert!(String::from_utf8_lossy(&help.stdout).contains("--include-conversations"));
-    let help = run(&["backup", "restore", "--help", "--contract", "2"]);
+    let help = run(&["backup", "restore", "--help"]);
     assert!(help.status.success(), "{help:?}");
     assert!(String::from_utf8_lossy(&help.stdout).contains("--source <SNAPSHOT>"));
     assert!(String::from_utf8_lossy(&help.stdout).contains("--include-conversations"));
@@ -1476,7 +1404,7 @@ Two lines.
         fixture
             .hive()
             .env("XDG_STATE_HOME", &xdg)
-            .args(["--contract", "2", "--json", "--workspace"])
+            .args(["--json", "--workspace"])
             .arg(&root)
             .args(["backup", "create", "--destination", destination])
             .output()
@@ -1534,7 +1462,7 @@ Two lines.
     let output = fixture
         .hive()
         .env("XDG_STATE_HOME", &non_utf8_state)
-        .args(["--contract", "2", "--json", "--workspace"])
+        .args(["--json", "--workspace"])
         .arg(&root)
         .args(["backup", "create", "--destination", "non-utf8-backup"])
         .output()
@@ -1680,7 +1608,7 @@ Two lines.
             .env("XDG_STATE_HOME", fixture.0.join("unused-restore-state"))
             .env("XDG_CONFIG_HOME", fixture.0.join("unused-restore-config"))
             .env("XDG_DATA_HOME", fixture.0.join("restore-data"))
-            .args(["--contract", "2", "--json", "backup", "restore", "--source"])
+            .args(["--json", "backup", "restore", "--source"])
             .arg(source)
             .args(["--target", target])
             .output()
@@ -1985,7 +1913,7 @@ fn issue_create_refuses_paired_inactive_restore_and_succeeds_at_registered_root(
             .env("HOME", &home)
             .env("XDG_STATE_HOME", &xdg)
             .env("XDG_CONFIG_HOME", &home)
-            .args(["--contract", "2", "--json"]);
+            .args(["--json"]);
         command
     };
     let initialized = response(

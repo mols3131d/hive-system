@@ -55,9 +55,20 @@ jobs:
           cd "$install_root"
           "$hive" --help
           "$hive" --version
-          config_report=$(XDG_CONFIG_HOME="$install_root/user-config" "$hive" config show --scope user --json)
-          jq -e '.schema_version == 1 and .ok and .data.scope == "user" and .data.present == false' <<< "$config_report"
-          test ! -e "$install_root/user-config"
+          export HOME="$install_root"
+          export XDG_CONFIG_HOME="$install_root/user-config"
+          workspace="$install_root/workspace"
+          mkdir "$workspace"
+          printf '%s\n' \
+            'version: 2' \
+            'workspace_id: 01900000-0000-7000-8000-000000000001' \
+            'schema_version: 1' \
+            'policy_revision: c66b3c50150e18426485d134de92c6b311dac125' \
+            > "$workspace/hive-workspace.yml"
+          "$hive" workspace doctor --help
+          config_report=$("$hive" --json config show --scope workspace --workspace "$workspace")
+          jq -e '.schema_version == 2 and .ok and .data.scope == "workspace"' <<< "$config_report"
+          test ! -e "$XDG_CONFIG_HOME"
 
           expect_error() {
             local expected_status=$1 expected_code=$2 status=0 output
@@ -69,7 +80,9 @@ jobs:
               return 1
             fi
             jq -e --arg code "$expected_code" \
-              '.schema_version == 1 and .ok == false and .error.code == $code' <<< "$output"
+              '.schema_version == 2 and .ok == false and .error.code == $code' <<< "$output"
           }
-          expect_error 2 INVALID_ARGUMENT --json --workspace first context --workspace second
-          expect_error 7 NOT_IMPLEMENTED validate --json
+          expect_error 2 INVALID_ARGUMENT --json --workspace first workspace status --workspace second
+          expect_error 2 INVALID_ARGUMENT validate --json
+          expect_error 2 INVALID_ARGUMENT --json task list
+          expect_error 2 INVALID_ARGUMENT --json --contract 2 workspace status

@@ -4,9 +4,8 @@ use std::path::PathBuf;
 use clap::{Arg, ArgAction, Args, FromArgMatches};
 
 use super::{
-    Command, CommonArgs, CommonOptions, Contract, DoltTargetArgs, Invocation, ParseFailure, View,
-    matched_leaf, requested_contract, requested_format, retry_conversation_failure,
-    safe_parse_message,
+    Command, CommonArgs, CommonOptions, DoltTargetArgs, Invocation, ParseFailure, matched_leaf,
+    requested_format, retry_conversation_failure, safe_parse_message,
 };
 
 #[derive(Args)]
@@ -52,10 +51,7 @@ impl ConversationImportArgs {
                 "Conversation import requires --workspace, --workspace-id, --database, and --port.",
             );
         }
-        if common.project.is_some()
-            || common.project_root.is_some()
-            || !matches!(common.view, View::WorkingTree)
-        {
+        if common.project.is_some() {
             return Err("Conversation import accepts only explicit workspace and Queen selection.");
         }
         if self.file.is_some() == self.stdin {
@@ -66,7 +62,7 @@ impl ConversationImportArgs {
 }
 
 pub(super) fn parse(
-    legacy: &clap::Command,
+    cli: &clap::Command,
     args: &[OsString],
 ) -> Option<Result<Invocation, ParseFailure>> {
     if !args.iter().skip(1).any(|arg| arg == "conversation")
@@ -77,29 +73,7 @@ pub(super) fn parse(
     {
         return None;
     }
-    let leaf = |name, about| {
-        clap::Command::new(name)
-            .about(about)
-            .disable_help_flag(true)
-            .arg(
-                Arg::new("help")
-                    .short('h')
-                    .long("help")
-                    .action(ArgAction::SetTrue)
-                    .help("Print help"),
-            )
-    };
-    let list =
-        ConversationListArgs::augment_args(leaf("list", "List published metadata for one Queen."));
-    let import = ConversationImportArgs::augment_args(leaf(
-        "import",
-        "Import explicitly selected Markdown for an active registered Queen.",
-    ));
-    let cli = legacy.clone().mut_subcommand("conversation", |command| {
-        command
-            .subcommand(CommonArgs::augment_args(list))
-            .subcommand(CommonArgs::augment_args(import))
-    });
+    let cli = cli.clone();
     let (matches, error) = match cli.clone().try_get_matches_from(args) {
         Ok(matches) => (matches, None),
         Err(error) => {
@@ -111,7 +85,7 @@ pub(super) fn parse(
             let matches = retry_conversation_failure(&cli, args, error.kind(), "list")
                 .or_else(|| retry_conversation_failure(&cli, args, error.kind(), "import"))
                 .or_else(|| {
-                    super::project_v2::recover_unknown_long(
+                    super::recover_unknown_long(
                         &cli,
                         args,
                         partial.as_ref()?,
@@ -129,9 +103,7 @@ pub(super) fn parse(
         "conversation import" => "import",
         _ => return None,
     };
-    if requested_contract(Some(&matches), Some(leaf)) != Contract::V2 {
-        return None;
-    }
+
     if error.is_none() && leaf.get_flag("help") {
         let help = cli.mut_subcommand("conversation", |command| {
             command.mut_subcommand(action, |leaf| {
@@ -170,10 +142,7 @@ pub(super) fn parse(
                 "Conversation list requires --workspace, --workspace-id, --database, and --port.",
             );
         }
-        if common.project.is_some()
-            || common.project_root.is_some()
-            || !matches!(common.view, View::WorkingTree)
-        {
+        if common.project.is_some() {
             return Err("Conversation list accepts only explicit workspace and Queen selection.");
         }
         Ok(Invocation {
@@ -183,9 +152,34 @@ pub(super) fn parse(
         })
     };
     Some(parsed().map_err(|message| ParseFailure::Invalid {
-        contract: Contract::V2,
         format,
         command: Some(name),
         message: message.to_owned(),
     }))
+}
+
+pub(super) fn add_commands(cli: clap::Command) -> clap::Command {
+    let leaf = |name, about| {
+        clap::Command::new(name)
+            .about(about)
+            .disable_help_flag(true)
+            .arg(
+                Arg::new("help")
+                    .short('h')
+                    .long("help")
+                    .action(ArgAction::SetTrue)
+                    .help("Print help"),
+            )
+    };
+    let list =
+        ConversationListArgs::augment_args(leaf("list", "List published metadata for one Queen."));
+    let import = ConversationImportArgs::augment_args(leaf(
+        "import",
+        "Import explicitly selected Markdown for an active registered Queen.",
+    ));
+    cli.mut_subcommand("conversation", |command| {
+        command
+            .subcommand(CommonArgs::augment_args(list))
+            .subcommand(CommonArgs::augment_args(import))
+    })
 }

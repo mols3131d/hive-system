@@ -66,8 +66,6 @@ fn lists_exact_committed_labels_and_rejects_broken_scope_paths() {
                     &port,
                     "--workspace-id",
                     workspace,
-                    "--contract",
-                    "2",
                     "--json",
                 ],
             ]

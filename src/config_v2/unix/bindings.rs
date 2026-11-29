@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::config::{current_dir, resolve_path};
 use crate::config_file::{ScopedDirectory, parse_v2, present, untagged};
 use crate::dolt::{is_uuid, is_uuid_v7};
 use crate::error::{ErrorCode, HiveError};
+use crate::local_path::{current_dir, resolve_path};
 
 use super::{invalid, normalized_root, require_version, source_error, validate_path, xdg_root};
 
