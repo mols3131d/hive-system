@@ -127,69 +127,10 @@ fn dispatch_dolt(invocation: Invocation) -> ExitCode {
             WorkspaceAction::Doctor { target, endpoint } => {
                 workspace_doctor::observe(&invocation.common, target.as_deref(), endpoint)
             }
-            WorkspaceAction::MigrationPreflight {
-                source: _source,
-                source_commit: _commit,
-            } => {
-                #[cfg(target_os = "linux")]
-                let result = config_git::migration::preflight(_source, _commit);
-                #[cfg(not(target_os = "linux"))]
-                let result = Err(HiveError::new(
-                    ErrorCode::NotImplemented,
-                    "Migration preflight requires Linux.",
-                ));
-                (format, result)
-            }
-            WorkspaceAction::MigrationPlan {
-                source: _source,
-                source_commit: _commit,
-                workspace_id: _workspace_id,
-                mapping_file: _mapping_file,
-                tasks: _tasks,
-                include_directives_artifacts: _include_directives_artifacts,
-            } => {
-                #[cfg(target_os = "linux")]
-                let result = config_git::migration::plan(
-                    _source,
-                    _commit,
-                    _workspace_id,
-                    _mapping_file,
-                    *_tasks,
-                    *_include_directives_artifacts,
-                );
-                #[cfg(not(target_os = "linux"))]
-                let result = Err(HiveError::new(
-                    ErrorCode::NotImplemented,
-                    "Migration planning requires Linux.",
-                ));
-                (format, result)
-            }
-            WorkspaceAction::MigrationStage(_args) => {
-                #[cfg(target_os = "linux")]
-                let result = workspace_restore::stage_migration(_args);
-                #[cfg(not(target_os = "linux"))]
-                let result = Err(HiveError::new(
-                    ErrorCode::NotImplemented,
-                    "Migration staging requires Linux.",
-                ));
-                (format, result)
-            }
             WorkspaceAction::Runtime(command) => workspace_status::run(&invocation.common, command),
         };
         return match result {
-            Ok(data) => {
-                let status = output::success(Contract::V2, format, name, None, &data);
-                if status != ExitCode::SUCCESS
-                    && matches!(action, WorkspaceAction::MigrationStage(args)
-                        if matches!(args.mode, cli::MigrationStageMode::StagedImport))
-                {
-                    let _ = writeln!(
-                        std::io::stderr().lock(),
-                        "error: The inactive workspace was published, but its success response could not be written."
-                    );
-                }
-                status
-            }
+            Ok(data) => output::success(Contract::V2, format, name, None, &data),
             Err(error) => output::failure(Contract::V2, format, Some(name), None, error),
         };
     }

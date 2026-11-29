@@ -4,9 +4,6 @@ use serde_json::Value;
 
 use crate::error::HiveError;
 
-#[cfg(target_os = "linux")]
-pub(crate) use linux::migration_stage::run as stage_migration;
-
 pub(crate) fn run(
     source: &Path,
     target: &Path,
@@ -150,7 +147,7 @@ mod linux {
             &installed,
             &db,
             &manifest.workspace_id,
-            Some(&manifest.dolt_commit),
+            &manifest.dolt_commit,
         )?;
 
         let links = restore_assets(
@@ -320,13 +317,13 @@ mod linux {
         installed: &Installed<'_>,
         db: &Path,
         workspace_id: &str,
-        expected: Option<&str>,
-    ) -> Result<String, HiveError> {
+        expected: &str,
+    ) -> Result<(), HiveError> {
         // Pinned Dolt fsck walks the commit DAG and verifies each historical
         // root and its referenced objects as well as the store's chunks.
         installed.dolt(db, &["fsck", "--quiet"], None)?;
         let revision = verify_db(installed, db, workspace_id)?;
-        if expected.is_some_and(|expected| revision != expected) {
+        if revision != expected {
             return Err(unverified(
                 "The restored Dolt revision differs from the manifest.",
             ));
@@ -336,14 +333,8 @@ mod linux {
             &["constraints", "verify", "--all", "--output-only"],
             None,
         )?;
-        restrict_db_modes(db)?;
-        Ok(revision)
+        restrict_db_modes(db)
     }
-
-    pub(crate) mod migration_stage;
-
-    #[cfg(test)]
-    mod migration_staging_tests;
 
     fn absolute_path(path: &Path) -> Result<PathBuf, HiveError> {
         if path.as_os_str().is_empty() || path.components().any(|part| part == Component::ParentDir)

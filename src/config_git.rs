@@ -6,9 +6,6 @@ use std::process::{Command, Output, Stdio};
 
 use crate::error::{ErrorCode, HiveError};
 
-#[cfg(target_os = "linux")]
-pub(crate) mod migration;
-
 pub(crate) const MAX_BLOB_BYTES: usize = 128 * 1024;
 
 pub(crate) struct GitWorkspace {
@@ -372,32 +369,15 @@ impl<'a> PinnedAssets<'a> {
     fn check_status(&self, include_ignored: bool) -> Result<(), HiveError> {
         self.repository.verify_selection(self.root)?;
         self.repository
-            .check_clean(self.revision, CleanWorktree::Assets { include_ignored })?;
+            .check_clean(self.revision, include_ignored)?;
         self.repository.verify_selection(self.root)
     }
 }
 
 #[cfg(target_os = "linux")]
-enum CleanWorktree<'a> {
-    Assets { include_ignored: bool },
-    MigrationSource { index: &'a Path },
-}
-
-#[cfg(target_os = "linux")]
 impl AssetRepository {
-    fn check_clean(
-        &self,
-        revision: &str,
-        worktree: CleanWorktree<'_>,
-    ) -> Result<Vec<u8>, HiveError> {
-        let migration = matches!(worktree, CleanWorktree::MigrationSource { .. });
-        let command = || {
-            let mut command = self.status_command()?;
-            if let CleanWorktree::MigrationSource { index } = worktree {
-                command.env("GIT_INDEX_FILE", index);
-            }
-            Ok::<_, HiveError>(command)
-        };
+    fn check_clean(&self, revision: &str, include_ignored: bool) -> Result<(), HiveError> {
+        let command = || self.status_command();
         let check_head = || {
             let head = execute_asset(command()?.args(["rev-parse", "--verify", "HEAD"]), 65, None)?;
             if !head.status.success() || git_line(&head.stdout) != Some(revision.as_bytes()) {
@@ -412,9 +392,6 @@ impl AssetRepository {
         check_head()?;
         let mut index = command()?;
         index.args(["ls-files", "-v", "-z"]);
-        if migration {
-            index.arg("--stage");
-        }
         let index = execute_asset(&mut index, 4 * 1024 * 1024, None)?;
         // Lowercase tags mark assume-unchanged entries, and S marks skip-worktree.
         if !index.status.success()
@@ -422,9 +399,7 @@ impl AssetRepository {
                 .stdout
                 .split(|byte| *byte == 0)
                 .filter(|entry| !entry.is_empty())
-                .any(|entry| {
-                    !entry.starts_with(b"H ") || (migration && entry.starts_with(b"H 160000 "))
-                })
+                .any(|entry| !entry.starts_with(b"H "))
         {
             return Err(HiveError::new(
                 ErrorCode::AuthorityUnverified,
@@ -435,28 +410,15 @@ impl AssetRepository {
         let mut status = command()?;
         disable_status_filters(command()?, &mut status)?;
         status.arg("status");
-        if matches!(
-            worktree,
-            CleanWorktree::Assets {
-                include_ignored: true
-            }
-        ) {
+        if include_ignored {
             status.arg("--ignored=matching");
         }
         let result = execute_asset(
             status.args([
                 "--porcelain=v1",
                 "-z",
-                if migration {
-                    "--untracked-files=no"
-                } else {
-                    "--untracked-files=normal"
-                },
-                if migration {
-                    "--ignore-submodules=all"
-                } else {
-                    "--ignore-submodules=none"
-                },
+                "--untracked-files=normal",
+                "--ignore-submodules=none",
             ]),
             4 * 1024 * 1024,
             None,
@@ -473,8 +435,7 @@ impl AssetRepository {
                 "The selected asset worktree has staged, modified, or untracked entries.",
             ));
         }
-        check_head()?;
-        Ok(index.stdout)
+        check_head()
     }
 }
 
