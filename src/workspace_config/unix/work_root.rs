@@ -8,10 +8,12 @@ use rustix::fs::{Mode, mkdirat};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::cli::{ArtifactListArgs, ConfigSetupArgs, DoltTargetArgs};
+use crate::cli::{ConfigSetupArgs, DoltTargetArgs};
 use crate::config_file::MAX_FILE_BYTES;
-use crate::dolt::{DoltFailure, DoltSuccess, Snapshot, artifact, verify_scope_at};
-use crate::workspace_status::{with_exclusive_owned_snapshot, with_owned_snapshot};
+use crate::dolt::{Snapshot, verify_scope_at};
+use crate::workspace_status::{
+    RuntimeTarget, with_exclusive_owned_snapshot, with_owned_snapshot, with_owned_target,
+};
 
 use super::{
     Candidate, CommonOptions, ConfigShowArgs, DoltTarget, ErrorCode, Format, HiveError, ScopeRef,
@@ -179,12 +181,12 @@ fn check_separation(root: &WorkRoot, workspace: &Candidate) -> Result<(), HiveEr
     Ok(())
 }
 
-struct Effective {
-    workspace: Candidate,
+pub(crate) struct Effective {
+    pub(crate) workspace: Candidate,
     workspace_source: &'static str,
-    area: String,
+    pub(crate) area: Option<String>,
     area_source: &'static str,
-    project: String,
+    pub(crate) project: Option<String>,
     project_source: &'static str,
 }
 
@@ -193,9 +195,9 @@ impl Effective {
         root: &WorkRoot,
         options: &CommonOptions,
         area: Option<&str>,
+        needs: ScopeNeeds,
     ) -> Result<Self, HiveError> {
         let saved = root.saved()?;
-        let explicit_project = options.project.as_ref().map(|project| project.as_str());
         let workspace = read_explicit(
             options
                 .workspace
@@ -213,21 +215,24 @@ impl Effective {
         if options.workspace.is_none() && !same_workspace {
             return Err(invalid("The saved Hive workspace path is not canonical."));
         }
-        let scope = |explicit: Option<&str>, stored: String| {
-            if let Some(value) = explicit {
-                Ok((value.to_owned(), "cli"))
+        let scope = |required: bool, explicit: Option<&str>, stored: String| {
+            if !required {
+                Ok((None, "unused"))
+            } else if let Some(value) = explicit {
+                Ok((Some(value.to_owned()), "cli"))
             } else if same_workspace {
-                Ok((stored, "work-root"))
+                Ok((Some(stored), "work-root"))
             } else {
                 Err(HiveError::new(
                     ErrorCode::InvalidArgument,
-                    "Supply --area and --project for a different workspace. Inspect the saved target with hive config show --scope work-root.",
+                    "Supply the required Area or Project for the different workspace. Inspect settings with hive config show --scope work-root.",
                 ))
             }
         };
-        let (area, area_source) = scope(area, saved.area_id)?;
-        let (project, project_source) = scope(explicit_project, saved.project_id)?;
-        validate_ids(&area, &project, ErrorCode::InvalidArgument)?;
+        let project = options.project.as_ref().map(|id| id.as_str());
+        let (area, area_source) = scope(needs.area, area, saved.area_id)?;
+        let (project, project_source) = scope(needs.project, project, saved.project_id)?;
+        check_explicit_ids(area.as_deref(), project.as_deref())?;
         Ok(Self {
             workspace,
             workspace_source: if options.workspace.is_some() {
@@ -246,12 +251,12 @@ impl Effective {
         verify_scope_at(
             snapshot,
             None,
-            Some(ScopeRef {
-                id: &self.area,
+            self.area.as_deref().map(|id| ScopeRef {
+                id,
                 source: self.area_source,
             }),
-            Some(ScopeRef {
-                id: &self.project,
+            self.project.as_deref().map(|id| ScopeRef {
+                id,
                 source: self.project_source,
             }),
         )
@@ -321,8 +326,31 @@ pub(in crate::workspace_config) fn show(
     let result = (|| {
         let home = absolute_env("HOME");
         let user = output_preferences(options, home.as_deref(), &mut format)?;
-        let root = WorkRoot::discover(args.work_root.as_deref(), home.as_deref())?;
-        let effective = Effective::select(&root, options, args.area.as_deref())?;
+        let root = WorkRoot::discover(options.work_root.as_deref(), home.as_deref())?;
+        let effective = Effective::select(
+            &root,
+            options,
+            args.area.as_deref(),
+            ScopeNeeds {
+                area: true,
+                project: true,
+            },
+        )?;
+        if args.verify_runtime {
+            let assertions = RuntimeTarget::registered(&args.dolt_target)?;
+            return with_owned_target(&effective.workspace, assertions, |snapshot, endpoint| {
+                let commit = effective.verify(snapshot)?;
+                let mut report =
+                    effective.report(&root, options, user.as_ref(), format, Some(&commit))?;
+                report["runtime_target"] = json!({
+                    "workspace_id": endpoint.workspace_id,
+                    "database": endpoint.database,
+                    "port": endpoint.port.get(),
+                });
+                report["sources"]["runtime_target"] = json!("owned-runtime");
+                Ok(report)
+            });
+        }
         let commit = if args.dolt_target.has_any() {
             let target = DoltTarget::parse(&args.dolt_target)?;
             Some(with_owned_snapshot(
@@ -346,7 +374,7 @@ pub(in crate::workspace_config) fn setup(
     let result = (|| {
         let home = absolute_env("HOME");
         let user = output_preferences(options, home.as_deref(), &mut format)?;
-        let root = WorkRoot::discover(args.work_root.as_deref(), home.as_deref())?;
+        let root = WorkRoot::discover(options.work_root.as_deref(), home.as_deref())?;
         if root.settings.is_some() {
             return Err(HiveError::new(
                 ErrorCode::AlreadyExists,
@@ -394,9 +422,9 @@ pub(in crate::workspace_config) fn setup(
         let effective = Effective {
             workspace,
             workspace_source: "cli",
-            area,
+            area: Some(area),
             area_source: "cli",
-            project,
+            project: Some(project),
             project_source: "cli",
         };
         with_exclusive_owned_snapshot(
@@ -457,8 +485,8 @@ fn publish(root: &WorkRoot, effective: &Effective) -> Result<(), HiveError> {
     let data = format!(
         "version: {VERSION}\nwork_root: {work_root}\nworkspace: {workspace}\nworkspace_id: {}\narea_id: {}\nproject_id: {}\n",
         effective.workspace.workspace_id(),
-        effective.area,
-        effective.project,
+        effective.area.as_deref().expect("setup Area"),
+        effective.project.as_deref().expect("setup Project"),
     );
     if data.len() > MAX_FILE_BYTES {
         return Err(invalid(
@@ -526,21 +554,51 @@ fn io_error(_: io::Error) -> HiveError {
     )
 }
 
-pub(in crate::workspace_config) fn list_artifacts(
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ScopeNeeds {
+    pub(crate) area: bool,
+    pub(crate) project: bool,
+}
+
+fn check_explicit_ids(area: Option<&str>, project: Option<&str>) -> Result<(), HiveError> {
+    if area.into_iter().chain(project).any(|id| !is_uuid_v7(id)) {
+        return Err(HiveError::new(
+            ErrorCode::InvalidArgument,
+            "Select exact lowercase UUIDv7 Area and Project IDs.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn resolve_records(
     options: &CommonOptions,
-    args: &ArtifactListArgs,
-) -> (Format, Result<DoltSuccess, Box<DoltFailure>>) {
-    let mut format = options.format.unwrap_or_default();
-    let result = (|| {
-        let limit = artifact::list_limit(args).map_err(DoltFailure::without_context)?;
-        let home = absolute_env("HOME");
-        output_preferences(options, home.as_deref(), &mut format)
-            .map_err(DoltFailure::without_context)?;
-        let root = WorkRoot::discover(args.work_root.as_deref(), home.as_deref())
-            .map_err(DoltFailure::without_context)?;
-        let effective =
-            Effective::select(&root, options, None).map_err(DoltFailure::without_context)?;
-        artifact::list_in_work_root(&effective.workspace, &effective.project, args, limit)
-    })();
-    (format, result)
+    area: Option<&str>,
+    needs: ScopeNeeds,
+    format: &mut Format,
+) -> Result<Effective, HiveError> {
+    let home = absolute_env("HOME");
+    output_preferences(options, home.as_deref(), format)?;
+    let selected_area = area.filter(|_| needs.area);
+    let selected_project = options
+        .project
+        .as_ref()
+        .map(|id| id.as_str())
+        .filter(|_| needs.project);
+    if let Some(workspace) = options.workspace.as_deref()
+        && options.work_root.is_none()
+        && (!needs.area || selected_area.is_some())
+        && (!needs.project || selected_project.is_some())
+    {
+        check_explicit_ids(selected_area, selected_project)?;
+        return Ok(Effective {
+            workspace: read_explicit(workspace)?,
+            workspace_source: "cli",
+            area: selected_area.map(str::to_owned),
+            area_source: "cli",
+            project: selected_project.map(str::to_owned),
+            project_source: "cli",
+        });
+    }
+    let root = WorkRoot::discover(options.work_root.as_deref(), home.as_deref())?;
+    Effective::select(&root, options, area, needs)
 }

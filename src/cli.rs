@@ -60,6 +60,9 @@ struct CommonArgs {
     /// Select the Hive workspace.
     #[arg(long, value_name = "PATH")]
     workspace: Vec<PathBuf>,
+    /// Select the working directory root for configuration, Artifact, or ordinary Issue commands.
+    #[arg(long, value_name = "PATH")]
+    work_root: Vec<PathBuf>,
     /// Select a Project.
     #[arg(long, value_name = "ID")]
     project: Vec<ProjectId>,
@@ -73,6 +76,7 @@ struct CommonArgs {
 
 pub(crate) struct CommonOptions {
     pub(crate) workspace: Option<PathBuf>,
+    pub(crate) work_root: Option<PathBuf>,
     pub(crate) project: Option<ProjectId>,
     pub(crate) format: Option<Format>,
 }
@@ -298,18 +302,15 @@ pub(crate) struct ConfigShowArgs {
     pub(crate) area: Option<String>,
     #[arg(long)]
     pub(crate) resource: Option<PathBuf>,
-    /// Select a work root containing the invocation directory.
-    #[arg(long, value_name = "PATH")]
-    pub(crate) work_root: Option<PathBuf>,
+    /// Verify and show the current owned endpoint for work-root settings.
+    #[arg(long)]
+    pub(crate) verify_runtime: bool,
     #[command(flatten)]
     pub(crate) dolt_target: DoltTargetArgs,
 }
 
 #[derive(Args)]
 pub(crate) struct ConfigSetupArgs {
-    /// Select a work root containing the invocation directory.
-    #[arg(long, value_name = "PATH")]
-    pub(crate) work_root: Option<PathBuf>,
     /// Select an exact Area UUIDv7.
     #[arg(long, value_name = "UUID")]
     pub(crate) area: Option<String>,
@@ -360,7 +361,7 @@ pub(crate) struct ArtifactCreateArgs {
     #[arg(long)]
     pub(crate) evidence_file: PathBuf,
     /// Operator-selected local file holding the current direct-Area delegation.
-    #[arg(long, requires = "area")]
+    #[arg(long)]
     pub(crate) delegation_source: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) target: DoltTargetArgs,
@@ -396,9 +397,6 @@ pub(crate) struct ArtifactListArgs {
     /// Select one direct scope as area:UUID, project:UUID, issue:UUID, or resource:UUID.
     #[arg(long, value_name = "KIND:ID", allow_negative_numbers = true)]
     pub(crate) scope: Option<String>,
-    /// Select the work root when using its saved Project scope.
-    #[arg(long, value_name = "PATH", conflicts_with = "scope")]
-    pub(crate) work_root: Option<PathBuf>,
     /// Page size (default 25, maximum 100).
     #[arg(long, default_value = "25", allow_negative_numbers = true)]
     pub(crate) limit: String,
@@ -791,7 +789,7 @@ pub(crate) struct IssueNoteArgs {
     pub(crate) kind: String,
     /// Exact Area UUIDv7.
     #[arg(long)]
-    pub(crate) area: String,
+    pub(crate) area: Option<String>,
     /// Exact active Claim UUIDv7.
     #[arg(long)]
     pub(crate) claim: String,
@@ -817,7 +815,7 @@ pub(crate) struct IssueNoteArgs {
 pub(crate) struct IssueCreateArgs {
     /// Exact Area UUIDv7.
     #[arg(long)]
-    pub(crate) area: String,
+    pub(crate) area: Option<String>,
     /// Issue type.
     #[arg(long = "type", value_name = "TYPE", value_parser = ["epic", "feature", "task", "bug"])]
     pub(crate) kind: String,
@@ -846,7 +844,7 @@ pub(crate) struct IssueUpdateArgs {
     pub(crate) issue: String,
     /// Exact owning Area UUIDv7.
     #[arg(long)]
-    pub(crate) area: String,
+    pub(crate) area: Option<String>,
     #[arg(long)]
     pub(crate) title: Option<String>,
     /// Replacement UTF-8 Issue body file.
@@ -1667,30 +1665,10 @@ fn parse_dolt_artifact(
             _ => ArtifactUpdateArgs::from_arg_matches(leaf).map(DoltArtifactCommand::Update),
         }
         .map_err(|error| invalid(safe_parse_message(error.kind())))?;
-        let (target, write) = match &command {
-            DoltArtifactCommand::List(args) => (&args.target, None),
-            DoltArtifactCommand::Show(args) => (&args.target, None),
-            DoltArtifactCommand::Create(args) => (&args.target, Some("create")),
-            DoltArtifactCommand::Update(args) => (&args.target, Some("update")),
-        };
-        if let Some(write) = write {
-            if common.workspace.is_none() || !target.has_all() {
-                return Err(invalid(&format!(
-                    "Artifact {write} requires --workspace, --workspace-id, --database, and --port."
-                )));
-            }
-            if common.project.is_some() {
-                return Err(invalid(&format!(
-                    "Artifact {write} requires a current workspace and an explicit link selection."
-                )));
-            }
-        } else {
-            target
-                .validate_common(
-                    &common,
-                    "Dolt Artifact reads use an explicit local target and --scope.",
-                )
-                .map_err(invalid)?;
+        if common.project.is_some() {
+            return Err(invalid(
+                "Use Artifact --scope or --area instead of --project.",
+            ));
         }
         Ok(Invocation {
             common,
@@ -2484,6 +2462,7 @@ impl CommonArgs {
     fn resolve(self, leaf: Self) -> Result<CommonOptions, &'static str> {
         let CommonArgs {
             workspace,
+            work_root,
             project,
             format,
             json,
@@ -2496,6 +2475,7 @@ impl CommonArgs {
         };
         Ok(CommonOptions {
             workspace: one_path(workspace, leaf.workspace, "Conflicting --workspace values.")?,
+            work_root: one_path(work_root, leaf.work_root, "Conflicting --work-root values.")?,
             project: one_value(project, leaf.project, "Conflicting --project values.")?,
             format,
         })
@@ -2534,6 +2514,18 @@ fn one_path(
 
 impl Command {
     fn validate(&self, common: &CommonOptions) -> Result<(), &'static str> {
+        if common.work_root.is_some()
+            && !matches!(
+                self,
+                Self::Config(_)
+                    | Self::Issue(_)
+                    | Self::IssueCreate(_)
+                    | Self::IssueUpdate(_)
+                    | Self::IssueNote(_)
+            )
+        {
+            return Err("This command does not accept --work-root.");
+        }
         match self {
             Self::Config(ConfigCommand::Show(args))
                 if matches!(args.target.scope, ConfigScope::WorkRoot) =>
@@ -2541,15 +2533,18 @@ impl Command {
                 if args.resource.is_some() {
                     return Err("Work-root configuration does not accept --resource.");
                 }
-                if args.dolt_target.has_any() && !args.dolt_target.has_all() {
+                if !args.verify_runtime && args.dolt_target.has_any() && !args.dolt_target.has_all()
+                {
                     return Err(
                         "Dolt verification requires --workspace-id, --database, and --port.",
                     );
                 }
                 Ok(())
             }
-            Self::Config(ConfigCommand::Show(args)) if args.work_root.is_some() => {
-                Err("Use --work-root with config show --scope work-root.")
+            Self::Config(ConfigCommand::Show(args))
+                if common.work_root.is_some() || args.verify_runtime =>
+            {
+                Err("Use --work-root and --verify-runtime with config show --scope work-root.")
             }
             Self::Config(ConfigCommand::Show(args)) if args.dolt_target.has_any() => {
                 if !matches!(args.target.scope, ConfigScope::Resolved) {
@@ -2653,23 +2648,13 @@ impl Command {
                 Ok(())
             }
             Self::Issue(IssueCommand::Show(args)) => args.validate_dolt_selection(common),
-            Self::IssueCreate(args) => {
-                if common.workspace.is_none() || !args.target.has_all() {
-                    return Err(
-                        "Issue create requires --workspace, --workspace-id, --database, and --port.",
-                    );
-                }
+            Self::IssueCreate(_) => {
                 if common.project.is_some() {
                     return Err("Issue create requires exact current Area scope.");
                 }
                 Ok(())
             }
-            Self::IssueUpdate(args) => {
-                if common.workspace.is_none() || !args.target.has_all() {
-                    return Err(
-                        "Issue update requires --workspace, --workspace-id, --database, and --port.",
-                    );
-                }
+            Self::IssueUpdate(_) => {
                 if common.project.is_some() {
                     return Err("Issue update requires exact current Area and Issue scope.");
                 }
@@ -2760,11 +2745,6 @@ impl Command {
                 if !crate::dolt::issue_note::HOLDER_NOTE_KINDS.contains(&args.kind.as_str()) {
                     return Err("Issue note requires --kind progress, evidence, or handoff.");
                 }
-                if common.workspace.is_none() || !args.target.has_all() {
-                    return Err(
-                        "Issue note requires --workspace, --workspace-id, --database, and --port.",
-                    );
-                }
                 if common.project.is_some() {
                     return Err("Issue note requires exact current Area and Issue scope.");
                 }
@@ -2802,10 +2782,6 @@ impl Command {
                 }
                 Ok(())
             }
-            Self::Issue(
-                IssueCommand::List(args) | IssueCommand::Ready(args) | IssueCommand::Blocked(args),
-            ) => args.validate_dolt_selection(common),
-
             Self::Bot(command) => command.validate(common),
             Self::Directive(command) => command.validate(common),
             Self::Workspace(WorkspaceAction::Init { .. })
@@ -2905,7 +2881,7 @@ impl DoltTargetArgs {
         Ok(())
     }
 
-    fn has_all(&self) -> bool {
+    pub(crate) fn has_all(&self) -> bool {
         self.workspace_id.is_some() && self.database.is_some() && self.port.is_some()
     }
 }
@@ -2970,24 +2946,8 @@ impl ResourceCommand {
 
 impl IssueShowArgs {
     fn validate_dolt_selection(&self, common: &CommonOptions) -> Result<(), &'static str> {
-        self.target.validate_common(
-            common,
-            "Dolt issue show accepts only an explicit local database and workspace ID.",
-        )?;
-        if !self.target.has_all() {
-            return Err("Dolt issue show requires --workspace-id, --database, and --port.");
-        }
-        Ok(())
-    }
-}
-
-impl IssueListArgs {
-    fn validate_dolt_selection(&self, common: &CommonOptions) -> Result<(), &'static str> {
-        if !self.target.has_all() {
-            return Err("Dolt issue list requires --workspace-id, --database, and --port.");
-        }
-        if common.workspace.is_some() {
-            return Err("Dolt issue list requires explicit Dolt selection and scope.");
+        if common.project.is_some() {
+            return Err("Dolt issue show accepts only an explicit Issue selector.");
         }
         Ok(())
     }

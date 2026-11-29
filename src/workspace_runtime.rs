@@ -20,9 +20,9 @@ use super::unix::{
     Loopback, Server, check_identity, check_server, find_state, process_evidence, process_start,
     read_json,
 };
-use crate::cli::{CommonOptions, Format, WorkspaceCommand};
+use crate::cli::{CommonOptions, DoltTargetArgs, Format, WorkspaceCommand};
 use crate::config_file::ScopedDirectory;
-use crate::dolt::{DOLT_VERSION, DoltTarget, Snapshot, is_uuid, parse_port};
+use crate::dolt::{DOLT_VERSION, DoltTarget, Snapshot, is_database_name, is_uuid, parse_port};
 use crate::error::{ErrorCode, HiveError};
 use crate::local_path::json_path;
 use crate::workspace_config::{Candidate, read_explicit, select_workspace};
@@ -436,17 +436,80 @@ fn require_no_launch_intent(state: &ScopedDirectory) -> Result<(), HiveError> {
 }
 
 /// Hold the existing lifecycle lock and process handle around one authenticated read.
-pub(crate) fn with_owned_snapshot<T>(
+/// Optional endpoint assertions for an already selected data workspace.
+#[derive(Clone, Copy)]
+pub(crate) struct RuntimeTarget<'a> {
+    id: Option<&'a str>,
+    database: Option<&'a str>,
+    port: Option<NonZeroU16>,
+}
+
+impl<'a> RuntimeTarget<'a> {
+    pub(crate) fn registered(args: &'a DoltTargetArgs) -> Result<Self, HiveError> {
+        let id = args.workspace_id.as_deref();
+        let database = args.database.as_deref();
+        let port = args.port.as_deref().map(parse_port).transpose()?;
+        if id.is_some_and(|id| !is_uuid(id)) {
+            return Err(HiveError::new(
+                ErrorCode::InvalidArgument,
+                "The expected workspace ID must be a lowercase UUID.",
+            ));
+        }
+        if database.is_some_and(|database| !is_database_name(database)) {
+            return Err(HiveError::new(
+                ErrorCode::InvalidArgument,
+                "Supply a Dolt database name using letters, digits, underscores, or hyphens.",
+            ));
+        }
+        Ok(Self { id, database, port })
+    }
+}
+
+impl<'a> From<DoltTarget<'a>> for RuntimeTarget<'a> {
+    fn from(target: DoltTarget<'a>) -> Self {
+        Self {
+            id: Some(target.workspace_id),
+            database: Some(target.database),
+            port: Some(target.port),
+        }
+    }
+}
+
+pub(crate) fn with_owned_snapshot<'a, T>(
     workspace: &Candidate,
-    target: DoltTarget<'_>,
+    target: impl Into<RuntimeTarget<'a>>,
     read: impl FnOnce(&mut Snapshot) -> Result<T, HiveError>,
+) -> Result<T, HiveError> {
+    with_owned_snapshot_inner(
+        workspace,
+        target.into(),
+        libc::LOCK_SH,
+        false,
+        |snapshot, _, _| read(snapshot),
+        Ok,
+    )
+}
+
+pub(crate) fn with_owned_target<T>(
+    workspace: &Candidate,
+    target: RuntimeTarget<'_>,
+    read: impl FnOnce(&mut Snapshot, DoltTarget<'_>) -> Result<T, HiveError>,
 ) -> Result<T, HiveError> {
     with_owned_snapshot_inner(
         workspace,
         target,
         libc::LOCK_SH,
         false,
-        |snapshot, _| read(snapshot),
+        |snapshot, server, _| {
+            read(
+                snapshot,
+                DoltTarget {
+                    workspace_id: &server.workspace_id,
+                    database: &server.endpoint.database,
+                    port: server.endpoint.port,
+                },
+            )
+        },
         Ok,
     )
 }
@@ -457,7 +520,14 @@ pub(crate) fn with_operation_snapshot<T>(
     target: DoltTarget<'_>,
     read: impl FnOnce(&mut Snapshot, bool) -> Result<T, HiveError>,
 ) -> Result<T, HiveError> {
-    with_owned_snapshot_inner(workspace, target, libc::LOCK_SH, true, read, Ok)
+    with_owned_snapshot_inner(
+        workspace,
+        target.into(),
+        libc::LOCK_SH,
+        true,
+        |snapshot, _, pending| read(snapshot, pending),
+        Ok,
+    )
 }
 
 /// Validate at a committed snapshot, then publish while still holding the
@@ -470,20 +540,20 @@ pub(crate) fn with_exclusive_owned_snapshot<T, U>(
 ) -> Result<U, HiveError> {
     with_owned_snapshot_inner(
         workspace,
-        target,
+        target.into(),
         libc::LOCK_EX,
         false,
-        |snapshot, _| read(snapshot),
+        |snapshot, _, _| read(snapshot),
         publish,
     )
 }
 
 fn with_owned_snapshot_inner<T, U>(
     workspace: &Candidate,
-    target: DoltTarget<'_>,
+    target: RuntimeTarget<'_>,
     lock_mode: libc::c_int,
     inspect_pending: bool,
-    read: impl FnOnce(&mut Snapshot, bool) -> Result<T, HiveError>,
+    read: impl FnOnce(&mut Snapshot, &Server, bool) -> Result<T, HiveError>,
     finish: impl FnOnce(T) -> Result<U, HiveError>,
 ) -> Result<U, HiveError> {
     with_selected_runtime(
@@ -492,7 +562,7 @@ fn with_owned_snapshot_inner<T, U>(
         lock_mode,
         inspect_pending,
         |runtime, snapshot, pending| {
-            let result = read(snapshot, pending);
+            let result = read(snapshot, runtime.server, pending);
             runtime.check()?;
             if pending != runtime.has_pending()? {
                 return Err(unverified(
@@ -504,14 +574,14 @@ fn with_owned_snapshot_inner<T, U>(
     )
 }
 
-pub(crate) fn with_writer_runtime<T>(
+pub(crate) fn with_writer_runtime<'a, T>(
     workspace: &Candidate,
-    target: DoltTarget<'_>,
+    target: impl Into<RuntimeTarget<'a>>,
     write: impl FnOnce(&WriterRuntime<'_>, &mut Snapshot) -> Result<T, HiveError>,
 ) -> Result<T, HiveError> {
     with_selected_runtime(
         workspace,
-        target,
+        target.into(),
         libc::LOCK_EX,
         true,
         |runtime, snapshot, _| write(runtime, snapshot),
@@ -520,7 +590,7 @@ pub(crate) fn with_writer_runtime<T>(
 
 fn with_selected_runtime<T>(
     workspace: &Candidate,
-    target: DoltTarget<'_>,
+    target: RuntimeTarget<'_>,
     lock_mode: libc::c_int,
     inspect_pending: bool,
     operation: impl FnOnce(&WriterRuntime<'_>, &mut Snapshot, bool) -> Result<T, HiveError>,
@@ -573,10 +643,14 @@ fn with_selected_runtime<T>(
     let server: Server = read_json(Some(&state), "server.json")?
         .ok_or_else(|| unverified("No owned server is recorded."))?;
     check_server(&server, id, root)?;
-    if target.workspace_id != id
-        || target.database != DATABASE
-        || server.endpoint.database != target.database
-        || server.endpoint.port != target.port
+    if target.id.is_some_and(|expected| expected != id)
+        || server.endpoint.database != DATABASE
+        || target
+            .database
+            .is_some_and(|expected| expected != server.endpoint.database)
+        || target
+            .port
+            .is_some_and(|expected| expected != server.endpoint.port)
     {
         return Err(unverified(
             "The explicit target differs from the owned Dolt endpoint.",

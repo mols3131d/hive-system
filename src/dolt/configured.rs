@@ -1,0 +1,169 @@
+use crate::cli::{Command, CommonOptions, DoltArtifactCommand, Format, IssueCommand};
+use crate::workspace_config::{ScopeNeeds, resolve_records};
+use crate::workspace_status::RuntimeTarget;
+
+use super::{DoltFailure, DoltSuccess, IssueView, ReadSource, artifact, issue, issue_list};
+
+/// Fully specified existing invocations retain their previous connection
+/// model. A work root or an omitted selector opts into registered resolution.
+pub(crate) fn dispatch(
+    command: &Command,
+    common: &CommonOptions,
+    format: &mut Format,
+) -> Option<Result<DoltSuccess, Box<DoltFailure>>> {
+    use DoltArtifactCommand::{Create, List, Show, Update};
+
+    let read = common.workspace.is_none();
+    let write = !read;
+    let (args, area, needs, explicit) = match command {
+        Command::DoltArtifact(List(args)) => (
+            &args.target,
+            None,
+            ScopeNeeds {
+                project: args.scope.is_none(),
+                area: false,
+            },
+            read && args.scope.is_some(),
+        ),
+        Command::DoltArtifact(Show(args)) => (&args.target, None, ScopeNeeds::default(), read),
+        Command::DoltArtifact(Create(args)) => (
+            &args.target,
+            args.area.as_deref(),
+            ScopeNeeds {
+                area: args.area.is_some() || args.if_match.is_some(),
+                project: false,
+            },
+            write,
+        ),
+        Command::DoltArtifact(Update(args)) => (&args.target, None, ScopeNeeds::default(), write),
+        Command::Issue(IssueCommand::Show(args)) => {
+            (&args.target, None, ScopeNeeds::default(), read)
+        }
+        Command::Issue(
+            IssueCommand::List(args) | IssueCommand::Ready(args) | IssueCommand::Blocked(args),
+        ) => (
+            &args.target,
+            args.area.as_deref(),
+            ScopeNeeds {
+                area: !args.all,
+                project: !args.all,
+            },
+            read && (args.all || args.area.is_some() || common.project.is_some()),
+        ),
+        Command::IssueCreate(args) => (
+            &args.target,
+            args.area.as_deref(),
+            ScopeNeeds {
+                area: true,
+                project: false,
+            },
+            write && args.area.is_some(),
+        ),
+        Command::IssueUpdate(args) => (
+            &args.target,
+            args.area.as_deref(),
+            ScopeNeeds {
+                area: true,
+                project: false,
+            },
+            write && args.area.is_some(),
+        ),
+        Command::IssueNote(args) => (
+            &args.target,
+            args.area.as_deref(),
+            ScopeNeeds {
+                area: true,
+                project: false,
+            },
+            write && args.area.is_some(),
+        ),
+        _ => return None,
+    };
+    if explicit && args.has_all() && common.work_root.is_none() {
+        return None;
+    }
+
+    Some((|| {
+        if let Command::DoltArtifact(List(args)) = command {
+            artifact::validate_list(args).map_err(DoltFailure::without_context)?;
+        }
+        if let Command::DoltArtifact(Show(args)) = command {
+            artifact::validate_show(args).map_err(DoltFailure::without_context)?;
+        }
+        if let Command::Issue(IssueCommand::Show(args)) = command {
+            issue::parse_selector(&args.issue).map_err(DoltFailure::without_context)?;
+        }
+        let target = RuntimeTarget::registered(args).map_err(DoltFailure::without_context)?;
+        let selected =
+            resolve_records(common, area, needs, format).map_err(DoltFailure::without_context)?;
+        let workspace = &selected.workspace;
+        let source = ReadSource::Owned(workspace, target);
+        let area = selected.area.as_deref();
+        let project = selected.project.as_deref();
+
+        match command {
+            Command::DoltArtifact(List(args)) => {
+                let scope = args.scope.clone().unwrap_or_else(|| {
+                    format!(
+                        "project:{}",
+                        project.expect("resolved Artifact list Project")
+                    )
+                });
+                artifact::list_selected(args, &scope, source)
+            }
+            Command::DoltArtifact(Show(args)) => artifact::show_selected(args, source),
+            Command::DoltArtifact(Create(args)) => {
+                artifact::create::write_resolved(workspace, target, args, area)
+                    .map_err(DoltFailure::without_context)
+            }
+            Command::DoltArtifact(Update(args)) => {
+                artifact::update::write_resolved(workspace, target, args, args.area.as_deref())
+                    .map_err(DoltFailure::without_context)
+            }
+            Command::Issue(IssueCommand::Show(args)) => issue::show_selected(args, source),
+            Command::Issue(IssueCommand::List(args)) => issue_list::list_selected(
+                args,
+                common.project.as_ref(),
+                IssueView::List,
+                source,
+                area.zip(project),
+            ),
+            Command::Issue(IssueCommand::Ready(args)) => issue_list::list_selected(
+                args,
+                common.project.as_ref(),
+                IssueView::Ready,
+                source,
+                area.zip(project),
+            ),
+            Command::Issue(IssueCommand::Blocked(args)) => issue_list::list_selected(
+                args,
+                common.project.as_ref(),
+                IssueView::Blocked,
+                source,
+                area.zip(project),
+            ),
+            Command::IssueCreate(args) => super::issue_create::write_resolved(
+                workspace,
+                target,
+                args,
+                area.expect("resolved Issue Area"),
+            )
+            .map_err(DoltFailure::without_context),
+            Command::IssueUpdate(args) => super::issue_update::write_resolved(
+                workspace,
+                target,
+                args,
+                area.expect("resolved Issue Area"),
+            )
+            .map_err(DoltFailure::without_context),
+            Command::IssueNote(args) => super::issue_note::write_resolved(
+                workspace,
+                target,
+                args,
+                area.expect("resolved Issue Area"),
+            )
+            .map_err(DoltFailure::without_context),
+            _ => unreachable!("only configured commands are selected"),
+        }
+    })())
+}

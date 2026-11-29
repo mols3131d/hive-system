@@ -8,7 +8,7 @@ use crate::error::{ErrorCode, HiveError};
 
 use super::issue_readiness::Readiness;
 use super::records::{IssueStatus, is_canonical_label_name, is_issue_type};
-use super::{DoltFailure, DoltSuccess, Snapshot, is_uuid_v7};
+use super::{DoltFailure, DoltSuccess, ReadSource, Snapshot, is_uuid_v7};
 
 const MAX_LIMIT: u64 = 100;
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -27,6 +27,7 @@ enum Scope<'a> {
     All,
     Area(&'a str),
     Project(&'a str),
+    AreaProject { area: &'a str, project: &'a str },
 }
 
 #[derive(Serialize)]
@@ -56,64 +57,87 @@ pub(crate) fn list(
     project: Option<&ProjectId>,
     view: IssueView,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
-    let query = Query::parse(args, project).map_err(DoltFailure::without_context)?;
-    let (mut snapshot, workspace_id) =
-        Snapshot::open(&args.target).map_err(DoltFailure::without_context)?;
-    let context = json!({
-        "workspace_id": workspace_id,
-        "db_commit": snapshot.commit,
-        "scope": query.scope,
-    });
-    let binding = if view == IssueView::List {
-        json!(["issue-list-v1", workspace_id, snapshot.commit, SORT, query])
-    } else {
-        json!([
-            "issue-readiness-v1",
-            view,
-            workspace_id,
-            snapshot.commit,
-            SORT,
-            query
-        ])
-    };
-    match list_page(
-        &mut snapshot,
-        &query,
+    list_selected(
+        args,
+        project,
         view,
-        &binding,
-        args.cursor.as_deref(),
-    ) {
-        Ok(data) => Ok(DoltSuccess { context, data }),
-        Err(error) => Err(DoltFailure::with_context(context, error)),
-    }
+        ReadSource::Explicit(&args.target),
+        None,
+    )
+}
+
+pub(super) fn list_selected(
+    args: &IssueListArgs,
+    project: Option<&ProjectId>,
+    view: IssueView,
+    source: ReadSource<'_>,
+    intersection: Option<(&str, &str)>,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
+    let query = Query::parse(args, project, intersection).map_err(DoltFailure::without_context)?;
+    source.read(|snapshot, workspace_id| {
+        let context = json!({
+            "workspace_id": workspace_id,
+            "db_commit": snapshot.commit,
+            "scope": query.scope,
+        });
+        let binding = if view == IssueView::List {
+            json!(["issue-list-v1", workspace_id, snapshot.commit, SORT, query])
+        } else {
+            json!([
+                "issue-readiness-v1",
+                view,
+                workspace_id,
+                snapshot.commit,
+                SORT,
+                query
+            ])
+        };
+        match list_page(snapshot, &query, view, &binding, args.cursor.as_deref()) {
+            Ok(data) => Ok(DoltSuccess { context, data }),
+            Err(error) => Err(DoltFailure::with_context(context, error)),
+        }
+    })
 }
 
 impl<'a> Query<'a> {
-    fn parse(args: &'a IssueListArgs, project: Option<&'a ProjectId>) -> Result<Self, HiveError> {
+    fn parse(
+        args: &'a IssueListArgs,
+        project: Option<&'a ProjectId>,
+        intersection: Option<(&'a str, &'a str)>,
+    ) -> Result<Self, HiveError> {
         let invalid = |message| HiveError::new(ErrorCode::InvalidArgument, message);
-        let scope = match (
-            args.all,
-            args.area.as_deref(),
-            project.map(ProjectId::as_str),
-        ) {
-            (true, None, None) => Scope::All,
-            (false, Some(id), None) if is_uuid_v7(id) => Scope::Area(id),
-            (false, None, Some(id)) if is_uuid_v7(id) => Scope::Project(id),
-            (false, Some(_), None) | (false, None, Some(_)) => {
+        let scope = if let Some((area, project)) = intersection {
+            if !is_uuid_v7(area) || !is_uuid_v7(project) {
                 return Err(invalid(
-                    "Use a canonical lowercase UUIDv7 for the selected scope.",
+                    "Use canonical lowercase UUIDv7 Area and Project IDs.",
                 ));
             }
-            (false, None, None) => {
-                return Err(invalid(
-                    "Select one scope with --all, --area, or --project.",
-                ));
-            }
-            _ => {
-                return Err(HiveError::new(
-                    ErrorCode::AmbiguousScope,
-                    "Select only one of --all, --area, or --project.",
-                ));
+            Scope::AreaProject { area, project }
+        } else {
+            match (
+                args.all,
+                args.area.as_deref(),
+                project.map(ProjectId::as_str),
+            ) {
+                (true, None, None) => Scope::All,
+                (false, Some(id), None) if is_uuid_v7(id) => Scope::Area(id),
+                (false, None, Some(id)) if is_uuid_v7(id) => Scope::Project(id),
+                (false, Some(_), None) | (false, None, Some(_)) => {
+                    return Err(invalid(
+                        "Use a canonical lowercase UUIDv7 for the selected scope.",
+                    ));
+                }
+                (false, None, None) => {
+                    return Err(invalid(
+                        "Select one scope with --all, --area, or --project.",
+                    ));
+                }
+                _ => {
+                    return Err(HiveError::new(
+                        ErrorCode::AmbiguousScope,
+                        "Select only one of --all, --area, or --project.",
+                    ));
+                }
             }
         };
 
@@ -234,15 +258,20 @@ fn summary_rows(
     limit: u64,
     offset: u64,
 ) -> Result<Vec<SummaryRow>, HiveError> {
-    let (scope_predicate, scope_id) = match query.scope {
-        Scope::All => ("", None),
-        Scope::Area(id) => ("CAST(i.area_id AS BINARY) = ?", Some(id)),
-        Scope::Project(id) => ("CAST(p.project_id AS BINARY) = ?", Some(id)),
+    let (area, project) = match query.scope {
+        Scope::All => (None, None),
+        Scope::Area(id) => (Some(id), None),
+        Scope::Project(id) => (None, Some(id)),
+        Scope::AreaProject { area, project } => (Some(area), Some(project)),
     };
     let mut predicates = Vec::new();
     let mut params = Vec::new();
     for (predicate, value) in [
-        (scope_predicate, scope_id.map(SqlValue::from)),
+        ("CAST(i.area_id AS BINARY) = ?", area.map(SqlValue::from)),
+        (
+            "CAST(p.project_id AS BINARY) = ?",
+            project.map(SqlValue::from),
+        ),
         (
             "CAST(l.name AS BINARY) = ?",
             query.label.map(SqlValue::from),
@@ -270,7 +299,7 @@ fn summary_rows(
                 "SELECT i.id, i.number, i.area_id, i.title, i.type, i.status, i.priority, i.revision, \
                  DATE_FORMAT(i.created_at, '%Y-%m-%dT%H:%i:%s.%fZ') FROM issues AS OF '{commit}' AS i"
             );
-            if matches!(query.scope, Scope::Project(_)) {
+            if project.is_some() {
                 sql.push_str(&format!(
                     " JOIN project_issues AS OF '{commit}' AS p ON \
                       CAST(p.issue_id AS BINARY) = CAST(i.id AS BINARY)"
@@ -327,6 +356,10 @@ fn verify_scope(snapshot: &mut Snapshot, scope: Scope<'_>) -> Result<(), HiveErr
         Scope::All => return Ok(()),
         Scope::Area(id) => ("areas", id),
         Scope::Project(id) => ("projects", id),
+        Scope::AreaProject { area, project } => {
+            verify_scope(snapshot, Scope::Area(area))?;
+            return verify_scope(snapshot, Scope::Project(project));
+        }
     };
     let rows: Vec<String> = snapshot.exec_rows(
         |commit| format!("SELECT id FROM {table} AS OF '{commit}' WHERE id = ? LIMIT 1"),

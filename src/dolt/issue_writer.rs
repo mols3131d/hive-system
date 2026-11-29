@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
 use super::{
-    DoltSuccess, DoltTarget, Snapshot,
+    DoltSuccess, Snapshot,
     area::create as area_create,
     artifact::{create as artifact_create, update as artifact_update},
     bot::{register as bot_register, retire as bot_retire},
@@ -25,7 +25,7 @@ use super::{
 };
 use crate::error::{ErrorCode, HiveError};
 use crate::workspace_config::Candidate;
-use crate::workspace_status::{WriterRuntime, token, with_writer_runtime};
+use crate::workspace_status::{RuntimeTarget, WriterRuntime, token, with_writer_runtime};
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 pub(super) enum Kind {
@@ -477,9 +477,9 @@ impl Pending {
     }
 }
 
-pub(super) fn execute(
+pub(super) fn execute<'a>(
     workspace: &Candidate,
-    target: DoltTarget<'_>,
+    target: impl Into<RuntimeTarget<'a>>,
     mutation: &impl Mutation,
 ) -> Result<DoltSuccess, HiveError> {
     let request = mutation.identity();

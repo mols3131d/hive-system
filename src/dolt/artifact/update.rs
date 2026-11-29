@@ -131,7 +131,15 @@ pub(super) fn write(
     let workspace = crate::workspace_config::read_explicit(
         common.workspace.as_deref().expect("validated workspace"),
     )?;
-    let area = args.area.as_deref();
+    write_resolved(&workspace, target.into(), args, args.area.as_deref())
+}
+
+pub(in crate::dolt) fn write_resolved(
+    workspace: &crate::workspace_config::Candidate,
+    target: crate::workspace_status::RuntimeTarget<'_>,
+    args: &ArtifactUpdateArgs,
+    area: Option<&str>,
+) -> Result<DoltSuccess, HiveError> {
     if !is_uuid_v7(&args.id) || area.is_some_and(|id| !is_uuid_v7(id)) {
         return Err(invalid(
             "Supply exact lowercase UUIDv7 Artifact and optional Area IDs.",
@@ -162,7 +170,7 @@ pub(super) fn write(
         body,
         decision: issue_writer::read_decision(&args.evidence_file)?,
     };
-    issue_writer::execute(&workspace, target, &update)
+    issue_writer::execute(workspace, target, &update)
 }
 
 impl Mutation for Update<'_> {

@@ -1509,6 +1509,7 @@ mod tests {
 
             let (_, status) = crate::workspace_status::observe(
                 &CommonOptions {
+                    work_root: None,
                     workspace: Some(root.join("parent/target")),
                     project: None,
 

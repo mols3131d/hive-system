@@ -161,7 +161,20 @@ pub(super) fn write(
     let workspace = crate::workspace_config::read_explicit(
         common.workspace.as_deref().expect("validated workspace"),
     )?;
-    if !is_uuid_v7(&args.area)
+    let area = args
+        .area
+        .as_deref()
+        .ok_or_else(|| invalid("Select an exact Area UUIDv7."))?;
+    write_resolved(&workspace, target.into(), args, area)
+}
+
+pub(in crate::dolt) fn write_resolved(
+    workspace: &crate::workspace_config::Candidate,
+    target: crate::workspace_status::RuntimeTarget<'_>,
+    args: &IssueUpdateArgs,
+    area: &str,
+) -> Result<DoltSuccess, HiveError> {
+    if !is_uuid_v7(area)
         || !is_uuid_v7(&args.issue)
         || !is_uuid(&args.request_id)
         || !workflow::valid_ref(&args.actor)
@@ -179,7 +192,7 @@ pub(super) fn write(
     let scope = Scope {
         workspace: workspace.workspace_id(),
         actor: &args.actor,
-        area: &args.area,
+        area,
         issue: &args.issue,
     };
 
@@ -242,7 +255,7 @@ pub(super) fn write(
         fingerprint,
         decision,
     };
-    issue_writer::execute(&workspace, target, &update)
+    issue_writer::execute(workspace, target, &update)
 }
 
 fn read_file(path: Option<&Path>, limit: usize) -> Result<Option<String>, HiveError> {

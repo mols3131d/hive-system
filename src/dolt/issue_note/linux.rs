@@ -17,6 +17,7 @@ use crate::dolt::{
 
 struct Request<'a> {
     args: &'a IssueNoteArgs,
+    area: &'a str,
     workspace: &'a str,
     expected: &'a str,
     body: String,
@@ -31,13 +32,26 @@ pub(super) fn write(
     let workspace = crate::workspace_config::read_explicit(
         common.workspace.as_deref().expect("validated workspace"),
     )?;
-    let request = Request::read(args, workspace.workspace_id())?;
+    let area = args
+        .area
+        .as_deref()
+        .ok_or_else(|| invalid("Select an exact Area UUIDv7."))?;
+    write_resolved(&workspace, target.into(), args, area)
+}
+
+pub(in crate::dolt) fn write_resolved(
+    workspace: &crate::workspace_config::Candidate,
+    target: crate::workspace_status::RuntimeTarget<'_>,
+    args: &IssueNoteArgs,
+    area: &str,
+) -> Result<DoltSuccess, HiveError> {
+    let request = Request::read(args, workspace.workspace_id(), area)?;
     let decision: Decision<NoteEvidence> = issue_writer::read_decision(&args.evidence_file)?;
-    issue_writer::execute(&workspace, target, &Note { request, decision })
+    issue_writer::execute(workspace, target, &Note { request, decision })
 }
 
 impl<'a> Request<'a> {
-    fn read(args: &'a IssueNoteArgs, workspace: &'a str) -> Result<Self, HiveError> {
+    fn read(args: &'a IssueNoteArgs, workspace: &'a str, area: &'a str) -> Result<Self, HiveError> {
         let expected = args
             .if_match
             .split_once('=')
@@ -46,9 +60,7 @@ impl<'a> Request<'a> {
             })
             .map(|(_, revision)| revision)
             .ok_or_else(|| invalid("Supply one Issue revision as --if-match ISSUE=REV."))?;
-        if ![&args.area, &args.issue, &args.claim]
-            .into_iter()
-            .all(|id| is_uuid_v7(id))
+        if ![area, &args.issue, &args.claim].into_iter().all(is_uuid_v7)
             || !is_uuid(&args.request_id)
             || !workflow::valid_ref(&args.actor)
         {
@@ -71,7 +83,7 @@ impl<'a> Request<'a> {
         }
         let fingerprint = NoteFingerprint {
             workspace_id: workspace,
-            area_id: &args.area,
+            area_id: area,
             issue_id: &args.issue,
             actor_ref: &args.actor,
             claim_id: Some(&args.claim),
@@ -81,6 +93,7 @@ impl<'a> Request<'a> {
         .with_body_digest(&digest(body.as_bytes()));
         Ok(Self {
             args,
+            area,
             workspace,
             expected,
             body,
@@ -101,7 +114,7 @@ impl<'a> Request<'a> {
             || e.request_id != self.args.request_id
             || e.fingerprint != self.fingerprint
             || e.actor_ref != self.args.actor
-            || e.area_id != self.args.area
+            || e.area_id != self.area
             || e.issue_id != self.args.issue
             || e.expected_issue_revision != self.expected
             || e.claim_id.as_deref() != Some(self.args.claim.as_str())
@@ -136,7 +149,7 @@ fn scope_at(snapshot: &mut Snapshot, request: &Request<'_>) -> Result<(), HiveEr
         },
         (&request.args.issue,),
     )?;
-    if matches!(owners.as_slice(), [area] if area == &request.args.area) {
+    if matches!(owners.as_slice(), [area] if area == request.area) {
         Ok(())
     } else {
         Err(workflow::unverified())
@@ -162,7 +175,7 @@ fn guard_issue(db: &mut impl Queryable, request: &Request<'_>) -> Result<(), Hiv
     verify_issue(issue, claim, request)?;
     require_active_area(
         db,
-        &args.area,
+        request.area,
         "An Issue note requires active Area ancestry.",
     )
 }
@@ -172,7 +185,7 @@ fn verify_issue(
     claim: Option<(String, String)>,
     request: &Request<'_>,
 ) -> Result<(), HiveError> {
-    let Some((_, revision, status, kind)) = issue.filter(|row| row.0 == request.args.area) else {
+    let Some((_, revision, status, kind)) = issue.filter(|row| row.0 == request.area) else {
         return Err(workflow::unverified());
     };
     if revision != request.expected {
@@ -210,7 +223,7 @@ impl Mutation for Note<'_> {
         WriteIdentity {
             kind: Kind::Note,
             request_id: &args.request_id,
-            area_id: Some(&args.area),
+            area_id: Some(self.request.area),
             record_id: Some(&args.issue),
             actor: &args.actor,
             fingerprint: &self.request.fingerprint,
@@ -245,7 +258,7 @@ impl Mutation for Note<'_> {
         let args = request.args;
         let result = NoteResult {
             version: 1,
-            area_id: args.area.clone(),
+            area_id: request.area.to_owned(),
             issue_id: args.issue.clone(),
             note_id: new_uuid_v7(now)?,
             issue_revision: new_uuid_v7(now)?,
@@ -258,7 +271,7 @@ impl Mutation for Note<'_> {
                 &result.issue_revision,
                 sql_time,
                 &args.issue,
-                &args.area,
+                request.area,
                 request.expected,
             ),
         )

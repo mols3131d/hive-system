@@ -368,7 +368,11 @@ fn value_options_preserve_every_occurrence_at_each_command_depth() {
             ] {
                 let args = [&["--json"], before, leaf, after].concat();
                 let output = sandbox.run(&args);
-                assert_json_failure(&output, &args, command, "INVALID_ARGUMENT", 2);
+                if command == "issue show" && option == "--workspace" {
+                    assert_json_failure(&output, &args, command, "NOT_FOUND", 3);
+                } else {
+                    assert_json_failure(&output, &args, command, "INVALID_ARGUMENT", 2);
+                }
                 let report: Value = serde_json::from_slice(&output.stdout).unwrap();
                 assert!(
                     !report["error"]["message"]
@@ -433,21 +437,6 @@ fn issue_show_validates_explicit_target_and_selector() {
 
     for args in [
         ["--json", "issue", "show"].as_slice(),
-        &["--json", "issue", "show", "#1"],
-        &[
-            "--json",
-            "--workspace",
-            WORKSPACE,
-            "issue",
-            "show",
-            "#1",
-            "--workspace-id",
-            uuid,
-            "--database",
-            "fixture_db",
-            "--port",
-            "3307",
-        ],
         &[
             "--json",
             "--project",
@@ -508,6 +497,15 @@ fn issue_show_validates_explicit_target_and_selector() {
         assert!(output.stderr.is_empty(), "{args:?}");
     }
 
+    let missing_work_root = ["--json", "issue", "show", "#1"];
+    assert_json_failure(
+        &sandbox.run(&missing_work_root),
+        &missing_work_root,
+        "issue show",
+        "INVALID_CONFIG",
+        2,
+    );
+
     for bad_selector in ["-1", "-1.5"] {
         let args = [
             "issue",
@@ -563,7 +561,7 @@ fn issue_show_validates_explicit_target_and_selector() {
 }
 
 #[test]
-fn issue_queries_require_one_explicit_scope_and_show_help() {
+fn issue_queries_preserve_explicit_scopes_and_guide_missing_setup() {
     let sandbox = Sandbox::new();
     for view in ["list", "ready", "blocked"] {
         let command = format!("issue {view}");
@@ -580,7 +578,7 @@ fn issue_queries_require_one_explicit_scope_and_show_help() {
             &sandbox.run(&missing_target),
             &missing_target,
             &command,
-            "INVALID_ARGUMENT",
+            "INVALID_CONFIG",
             2,
         );
 
@@ -597,7 +595,7 @@ fn issue_queries_require_one_explicit_scope_and_show_help() {
         ];
         let uuid = "01900000-0000-7000-8000-00000000000a";
         for (options, code) in [
-            ([].as_slice(), "INVALID_ARGUMENT"),
+            ([].as_slice(), "INVALID_CONFIG"),
             (&["--area", "root"], "INVALID_ARGUMENT"),
             (
                 &["--area", "01900000-0000-7000-8000-00000000000A"],
@@ -2863,7 +2861,7 @@ fn operation_show_requires_and_exact_current_selection() {
 }
 
 #[test]
-fn issue_note_requires_a_workspace_and_a_progress_kind() {
+fn issue_note_requires_a_selected_workspace_and_a_progress_kind() {
     let sandbox = Sandbox::new();
     let id = "01900000-0000-7000-8000-000000000001";
     let matched = format!("{id}={id}");
@@ -2903,13 +2901,13 @@ fn issue_note_requires_a_workspace_and_a_progress_kind() {
         .iter_mut()
         .find(|arg| **arg == "transition")
         .unwrap() = "progress";
-    for selected in [v2, no_workspace] {
+    for (selected, code) in [(v2, "INVALID_ARGUMENT"), (no_workspace, "INVALID_CONFIG")] {
         let output = sandbox.run(&selected);
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(output.status.code(), Some(2), "{report}");
         assert_eq!(report["schema_version"], 2);
         assert_eq!(report["command"], "issue note");
-        assert_eq!(report["error"]["code"], "INVALID_ARGUMENT");
+        assert_eq!(report["error"]["code"], code);
         assert!(report.get("data").is_none());
     }
     sandbox.assert_empty();

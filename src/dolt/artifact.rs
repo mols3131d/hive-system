@@ -4,11 +4,10 @@ use sha2::{Digest, Sha256};
 
 use crate::cli::{
     ArtifactCreateArgs, ArtifactListArgs, ArtifactShowArgs, ArtifactUpdateArgs, CommonOptions,
-    DoltTargetArgs,
 };
 use crate::error::{ErrorCode, HiveError};
 
-use super::{DoltFailure, DoltSuccess, Snapshot, is_uuid_v7};
+use super::{DoltFailure, DoltSuccess, ReadSource, Snapshot, is_uuid_v7};
 
 pub(super) const SUMMARY_COLUMNS: &str = "a.id, a.kind, a.title, a.revision";
 
@@ -161,9 +160,17 @@ pub(crate) fn list(args: &ArtifactListArgs) -> Result<DoltSuccess, Box<DoltFailu
         .as_deref()
         .ok_or_else(|| argument("Select one direct Artifact scope with --scope."))
         .map_err(DoltFailure::without_context)?;
+    list_selected(args, scope, ReadSource::Explicit(&args.target))
+}
+
+pub(super) fn list_selected(
+    args: &ArtifactListArgs,
+    scope: &str,
+    source: ReadSource<'_>,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
     let parsed = Scope::parse(scope).map_err(DoltFailure::without_context)?;
     let limit = list_limit(args).map_err(DoltFailure::without_context)?;
-    read(&args.target, |snapshot, workspace| {
+    read(source, |snapshot, workspace| {
         list_page(
             snapshot,
             workspace,
@@ -176,26 +183,15 @@ pub(crate) fn list(args: &ArtifactListArgs) -> Result<DoltSuccess, Box<DoltFailu
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn list_in_work_root(
-    workspace: &crate::workspace_config::Candidate,
-    project: &str,
-    args: &ArtifactListArgs,
-    limit: u32,
-) -> Result<DoltSuccess, Box<DoltFailure>> {
-    let scope = format!("project:{project}");
-    let parsed = Scope::parse(&scope).map_err(DoltFailure::without_context)?;
-    let target = super::DoltTarget::parse(&args.target).map_err(DoltFailure::without_context)?;
-    crate::workspace_status::with_owned_snapshot(workspace, target, |snapshot| {
-        Ok(read_result(
-            snapshot,
-            workspace.workspace_id(),
-            |snapshot, id| list_page(snapshot, id, &scope, parsed, limit, args.cursor.as_deref()),
-        ))
-    })
-    .map_err(DoltFailure::without_context)?
+pub(super) fn validate_list(args: &ArtifactListArgs) -> Result<(), HiveError> {
+    if let Some(scope) = args.scope.as_deref() {
+        Scope::parse(scope)?;
+    }
+    list_limit(args)?;
+    Ok(())
 }
 
-pub(crate) fn list_limit(args: &ArtifactListArgs) -> Result<u32, HiveError> {
+fn list_limit(args: &ArtifactListArgs) -> Result<u32, HiveError> {
     args.limit
         .parse::<u32>()
         .ok()
@@ -252,6 +248,25 @@ fn list_page(
 }
 
 pub(crate) fn show(args: &ArtifactShowArgs) -> Result<DoltSuccess, Box<DoltFailure>> {
+    show_selected(args, ReadSource::Explicit(&args.target))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn validate_show(args: &ArtifactShowArgs) -> Result<(), HiveError> {
+    if !is_uuid_v7(&args.id) {
+        return Err(argument(
+            "Use an exact lowercase UUIDv7 for the Artifact ID.",
+        ));
+    }
+    args.scope
+        .iter()
+        .try_for_each(|scope| Scope::parse(scope).map(|_| ()))
+}
+
+pub(super) fn show_selected(
+    args: &ArtifactShowArgs,
+    source: ReadSource<'_>,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
     if !is_uuid_v7(&args.id) {
         return Err(DoltFailure::without_context(argument(
             "Use an exact lowercase UUIDv7 for the Artifact ID.",
@@ -270,7 +285,7 @@ pub(crate) fn show(args: &ArtifactShowArgs) -> Result<DoltSuccess, Box<DoltFailu
         .collect::<Result<_, _>>()
         .map_err(DoltFailure::without_context)?;
 
-    read(&args.target, |snapshot, _| {
+    read(source, |snapshot, _| {
         let rows: Vec<String> = snapshot.exec_rows(
             |commit| {
                 format!(
@@ -388,23 +403,16 @@ fn verify_coverage(
 }
 
 fn read(
-    target: &DoltTargetArgs,
+    source: ReadSource<'_>,
     query: impl FnOnce(&mut Snapshot, &str) -> Result<Value, HiveError>,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
-    let (mut snapshot, workspace) = Snapshot::open(target).map_err(DoltFailure::without_context)?;
-    read_result(&mut snapshot, &workspace, query)
-}
-
-fn read_result(
-    snapshot: &mut Snapshot,
-    workspace: &str,
-    query: impl FnOnce(&mut Snapshot, &str) -> Result<Value, HiveError>,
-) -> Result<DoltSuccess, Box<DoltFailure>> {
-    let context = json!({"workspace_id": workspace, "db_commit": snapshot.commit});
-    match query(snapshot, workspace) {
-        Ok(data) => Ok(DoltSuccess { context, data }),
-        Err(error) => Err(DoltFailure::with_context(context, error)),
-    }
+    source.read(|snapshot, workspace| {
+        let context = json!({"workspace_id": workspace, "db_commit": snapshot.commit});
+        match query(snapshot, workspace) {
+            Ok(data) => Ok(DoltSuccess { context, data }),
+            Err(error) => Err(DoltFailure::with_context(context, error)),
+        }
+    })
 }
 
 fn argument(message: &str) -> HiveError {

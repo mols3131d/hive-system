@@ -125,6 +125,9 @@ pub(super) fn parse(
         let options =
             CommonArgs::from_arg_matches(leaf).map_err(|error| safe_parse_message(error.kind()))?;
         let common = root.resolve(options)?;
+        if common.work_root.is_some() {
+            return Err("This command does not accept --work-root.");
+        }
         if action == "import" {
             let args = ConversationImportArgs::from_arg_matches(leaf)
                 .map_err(|error| safe_parse_message(error.kind()))?;

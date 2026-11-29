@@ -1,6 +1,8 @@
 pub(crate) mod area;
 pub(crate) mod artifact;
 pub(crate) mod bot;
+#[cfg(target_os = "linux")]
+pub(crate) mod configured;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod context_evidence;
 pub(crate) mod context_resolve;
@@ -72,6 +74,38 @@ pub(crate) const STORAGE_SCHEMA_VERSION: u32 = 1;
 pub(crate) const INITIAL_SCHEMA: &[u8] = include_bytes!("../assets/schema/dolt/0001_initial.sql");
 const INITIAL_SCHEMA_MANIFEST: &str = include_str!("../assets/schema/dolt/0001_schema.sha256");
 const MAX_ROWS_PER_TABLE: usize = 100_000;
+
+/// Open the legacy explicit endpoint or validate the selected registered launch.
+enum ReadSource<'a> {
+    Explicit(&'a DoltTargetArgs),
+    #[cfg(target_os = "linux")]
+    Owned(
+        &'a crate::workspace_config::Candidate,
+        crate::workspace_status::RuntimeTarget<'a>,
+    ),
+}
+
+impl ReadSource<'_> {
+    fn read(
+        self,
+        query: impl FnOnce(&mut Snapshot, &str) -> Result<DoltSuccess, Box<DoltFailure>>,
+    ) -> Result<DoltSuccess, Box<DoltFailure>> {
+        match self {
+            Self::Explicit(target) => {
+                let (mut snapshot, workspace) =
+                    Snapshot::open(target).map_err(DoltFailure::without_context)?;
+                query(&mut snapshot, &workspace)
+            }
+            #[cfg(target_os = "linux")]
+            Self::Owned(workspace, target) => {
+                crate::workspace_status::with_owned_snapshot(workspace, target, |snapshot| {
+                    Ok(query(snapshot, workspace.workspace_id()))
+                })
+                .map_err(DoltFailure::without_context)?
+            }
+        }
+    }
+}
 
 pub(crate) struct DoltSuccess {
     pub(crate) context: Value,

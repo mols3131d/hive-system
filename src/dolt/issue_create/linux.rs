@@ -87,6 +87,7 @@ impl CreateEvidence {
 
 struct Create<'a> {
     args: &'a IssueCreateArgs,
+    area: &'a str,
     workspace: &'a str,
     body: Option<String>,
     fingerprint: String,
@@ -101,7 +102,20 @@ pub(super) fn write(
     let workspace = crate::workspace_config::read_explicit(
         common.workspace.as_deref().expect("validated workspace"),
     )?;
-    if !is_uuid_v7(&args.area) || !is_uuid(&args.request_id) || !workflow::valid_ref(&args.actor) {
+    let area = args
+        .area
+        .as_deref()
+        .ok_or_else(|| invalid("Select an exact Area UUIDv7."))?;
+    write_resolved(&workspace, target.into(), args, area)
+}
+
+pub(in crate::dolt) fn write_resolved(
+    workspace: &crate::workspace_config::Candidate,
+    target: crate::workspace_status::RuntimeTarget<'_>,
+    args: &IssueCreateArgs,
+    area: &str,
+) -> Result<DoltSuccess, HiveError> {
+    if !is_uuid_v7(area) || !is_uuid(&args.request_id) || !workflow::valid_ref(&args.actor) {
         return Err(invalid(
             "Select an exact Area UUIDv7, a request UUID and an actor reference.",
         ));
@@ -128,7 +142,7 @@ pub(super) fn write(
         .transpose()?;
     let fingerprint = fingerprint(
         workspace.workspace_id(),
-        &args.area,
+        area,
         &args.actor,
         &args.kind,
         &args.title,
@@ -139,12 +153,13 @@ pub(super) fn write(
     let decision = issue_writer::read_decision(&args.evidence_file)?;
     let create = Create {
         args,
+        area,
         workspace: workspace.workspace_id(),
         body,
         fingerprint,
         decision,
     };
-    issue_writer::execute(&workspace, target, &create)
+    issue_writer::execute(workspace, target, &create)
 }
 
 fn fingerprint(
@@ -169,7 +184,7 @@ impl Mutation for Create<'_> {
         WriteIdentity {
             kind: Kind::Create,
             request_id: &self.args.request_id,
-            area_id: Some(&self.args.area),
+            area_id: Some(self.area),
             record_id: None,
             actor: &self.args.actor,
             fingerprint: &self.fingerprint,
@@ -185,7 +200,7 @@ impl Mutation for Create<'_> {
                 &args.request_id,
                 &self.fingerprint,
                 &args.actor,
-                &args.area,
+                self.area,
                 now,
             )
         {
@@ -206,9 +221,9 @@ impl Mutation for Create<'_> {
                     "SELECT id FROM areas AS OF '{commit}' WHERE CAST(id AS BINARY) = ? LIMIT 2"
                 )
             },
-            (&self.args.area,),
+            (self.area,),
         )?;
-        if matches!(areas.as_slice(), [area] if area == &self.args.area) {
+        if matches!(areas.as_slice(), [area] if area == self.area) {
             Ok(())
         } else {
             Err(workflow::unverified())
@@ -218,7 +233,7 @@ impl Mutation for Create<'_> {
     fn guard(&self, db: &mut Transaction<'_>, snapshot: &mut Snapshot) -> Result<u64, HiveError> {
         require_active_area(
             db,
-            &self.args.area,
+            self.area,
             "Issue creation requires active Area ancestry.",
         )?;
         let next: Option<u64> = db.query_first(
@@ -282,7 +297,7 @@ impl Mutation for Create<'_> {
         let args = self.args;
         let result = CreateResult {
             version: 1,
-            area_id: args.area.clone(),
+            area_id: self.area.to_owned(),
             issue_id: new_uuid_v7(now)?,
             number,
             issue_revision: new_uuid_v7(now)?,
@@ -299,7 +314,7 @@ impl Mutation for Create<'_> {
         db.exec_drop(
             "INSERT INTO issues (id, number, area_id, title, body, type, status, revision, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, 'backlog', ?, ?, ?)",
-            (&result.issue_id, number, &args.area, &args.title, &self.body, &args.kind, &result.issue_revision, sql_time, sql_time),
+            (&result.issue_id, number, self.area, &args.title, &self.body, &args.kind, &result.issue_revision, sql_time, sql_time),
         ).map_err(read_error)?;
         let encoded = issue_writer::encode(&result, Kind::Create)?;
         Ok(StagedMutation {

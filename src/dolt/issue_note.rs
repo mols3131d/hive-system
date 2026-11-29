@@ -27,3 +27,6 @@ pub(crate) fn write(
 
 #[cfg(target_os = "linux")]
 mod linux;
+
+#[cfg(target_os = "linux")]
+pub(super) use linux::write_resolved;
