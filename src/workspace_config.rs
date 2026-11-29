@@ -1,3 +1,9 @@
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ScopeNeeds {
+    pub(crate) area: bool,
+    pub(crate) project: bool,
+}
+
 #[cfg(unix)]
 mod unix {
     use std::ffi::OsStr;
@@ -712,7 +718,7 @@ pub(crate) use unix::{Candidate, read_explicit, select_workspace, xdg_root};
 #[cfg(target_os = "linux")]
 pub(crate) use unix::verify_bootstrap_layout;
 #[cfg(target_os = "linux")]
-pub(crate) use unix::work_root::{ScopeNeeds, resolve_records};
+pub(crate) use unix::work_root::resolve_records;
 
 use crate::cli::{CommonOptions, ConfigScope, ConfigSetupArgs, ConfigShowArgs, Format};
 use crate::error::HiveError;

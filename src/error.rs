@@ -132,6 +132,12 @@ pub(crate) struct RecordDiagnostic {
 
 impl HiveError {
     #[cfg(target_os = "linux")]
+    pub(crate) fn add_hint(&mut self, hint: &str) {
+        self.message.push(' ');
+        self.message.push_str(hint);
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) fn blocked(blockers: Vec<crate::dolt::issue_transition::Blocker>) -> Self {
         let mut error = Self::new(ErrorCode::Blocked, "The Issue is blocked.");
         error.details = Some(ErrorDetails::Blockers { blockers });

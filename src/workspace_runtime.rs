@@ -435,7 +435,6 @@ fn require_no_launch_intent(state: &ScopedDirectory) -> Result<(), HiveError> {
     Ok(())
 }
 
-/// Hold the existing lifecycle lock and process handle around one authenticated read.
 /// Optional endpoint assertions for an already selected data workspace.
 #[derive(Clone, Copy)]
 pub(crate) struct RuntimeTarget<'a> {
@@ -475,6 +474,7 @@ impl<'a> From<DoltTarget<'a>> for RuntimeTarget<'a> {
     }
 }
 
+/// Hold the existing lifecycle lock and process handle around one authenticated read.
 pub(crate) fn with_owned_snapshot<'a, T>(
     workspace: &Candidate,
     target: impl Into<RuntimeTarget<'a>>,

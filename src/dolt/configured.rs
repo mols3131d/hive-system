@@ -1,8 +1,16 @@
 use crate::cli::{Command, CommonOptions, DoltArtifactCommand, Format, IssueCommand};
-use crate::workspace_config::{ScopeNeeds, resolve_records};
+use crate::error::ErrorCode;
+#[cfg(not(target_os = "linux"))]
+use crate::error::HiveError;
+use crate::workspace_config::ScopeNeeds;
+#[cfg(target_os = "linux")]
+use crate::workspace_config::resolve_records;
+#[cfg(target_os = "linux")]
 use crate::workspace_status::RuntimeTarget;
 
-use super::{DoltFailure, DoltSuccess, IssueView, ReadSource, artifact, issue, issue_list};
+use super::{DoltFailure, DoltSuccess};
+#[cfg(target_os = "linux")]
+use super::{IssueView, ReadSource, artifact, issue, issue_list};
 
 /// Fully specified existing invocations retain their previous connection
 /// model. A work root or an omitted selector opts into registered resolution.
@@ -83,6 +91,15 @@ pub(crate) fn dispatch(
         return None;
     }
 
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (area, needs.area, needs.project, format);
+        Some(Err(DoltFailure::without_context(HiveError::new(
+            ErrorCode::NotImplemented,
+            "Work-root configuration requires Linux.",
+        ))))
+    }
+    #[cfg(target_os = "linux")]
     Some((|| {
         if let Command::DoltArtifact(List(args)) = command {
             artifact::validate_list(args).map_err(DoltFailure::without_context)?;
@@ -165,5 +182,15 @@ pub(crate) fn dispatch(
             .map_err(DoltFailure::without_context),
             _ => unreachable!("only configured commands are selected"),
         }
-    })())
+    })().map_err(|mut failure| {
+        if matches!(
+            failure.error.code,
+            ErrorCode::AuthorityUnverified | ErrorCode::RuntimeUnavailable
+        ) {
+            failure.error.add_hint(
+                "Inspect the selected work root and sources with hive config show --scope work-root. Add --verify-runtime to check its registered endpoint.",
+            );
+        }
+        failure
+    }))
 }

@@ -1,7 +1,6 @@
 pub(crate) mod area;
 pub(crate) mod artifact;
 pub(crate) mod bot;
-#[cfg(target_os = "linux")]
 pub(crate) mod configured;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod context_evidence;

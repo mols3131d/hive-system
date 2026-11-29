@@ -92,7 +92,6 @@ fn dispatch(invocation: Invocation) -> ExitCode {
             Err(error) => output::failure(format, Some(name), None, error),
         };
     }
-    #[cfg(target_os = "linux")]
     {
         let mut selected_format = format;
         if let Some(result) = dolt::configured::dispatch(

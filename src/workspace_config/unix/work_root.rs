@@ -21,6 +21,7 @@ use super::{
     output_source, parse_strict_yaml, read_explicit, read_user, require_version, resolve_path,
     untagged, validate_path,
 };
+use crate::workspace_config::ScopeNeeds;
 
 const FILE: &str = ".local/hive/hive.yml";
 const VERSION: u32 = 1;
@@ -552,12 +553,6 @@ fn io_error(_: io::Error) -> HiveError {
         ErrorCode::IoError,
         "Could not read setup input or save work-root settings.",
     )
-}
-
-#[derive(Clone, Copy, Default)]
-pub(crate) struct ScopeNeeds {
-    pub(crate) area: bool,
-    pub(crate) project: bool,
 }
 
 fn check_explicit_ids(area: Option<&str>, project: Option<&str>) -> Result<(), HiveError> {
