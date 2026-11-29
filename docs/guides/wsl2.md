@@ -8,13 +8,40 @@ Use this procedure in an existing Ubuntu WSL2 distro. In Windows, `wsl --list --
 
 ## Prepare the Linux tools
 
+In the Ubuntu shell, verify that Git, a native C compiler and linker, and Python 3 are available.
+
+```bash
+command -v git && command -v cc && command -v ld && command -v python3
+```
+
+If a prerequisite is missing, ask the distro administrator to provision the corresponding Ubuntu packages from a trusted repository. Use `git` for Git, `build-essential` for the compiler toolchain, `binutils` for the linker, and `python3` for the JSON examples. Cargo also needs access to the locked dependencies through an approved registry or local cache.
+
 | Tool | What to prepare |
 | --- | --- |
 | Git | Use a reviewed Ubuntu Git package from a trusted distro repository, or build a verified upstream source release with a user-owned `make prefix=… install` destination and the build dependencies listed in the [Git source instructions](https://git-scm.com/book/en/v2/Getting-Started-Installing-Git). Verify the Linux executable with `git --version`. Git 2.56.1 was pinned for this runbook's verification. Hive's preflight reports the Git version and accepts numeric dotted releases. |
-| Rust and Cargo | Use the checkout's [Rust toolchain pin](../../rust-toolchain.toml), currently 1.100.0. If needed, download and review the [official Rustup installer](https://rust-lang.org/tools/install/) for Linux. Use `--no-modify-path --profile minimal --default-toolchain 1.100.0` with user-owned [`CARGO_HOME` and `RUSTUP_HOME`](https://rust-lang.github.io/rustup/installation/index.html#choosing-where-to-install). Use `rustup which --toolchain 1.100.0 cargo` to locate the toolchain's bin directory. Verify `cargo --version` and `rustc --version`. |
 | Dolt | Download the Linux archive for the distro architecture from [Dolt v2.7.6](https://github.com/dolthub/dolt/releases/tag/v2.7.6). For x86_64 choose `dolt-linux-amd64.tar.gz`. Compare `sha256sum` of the archive with its published release asset digest, then extract it into a user-owned tools directory. Use the archive's `bin/dolt` directly. Hive requires exactly 2.7.6 for the verified schema and owned runtime. |
 
-The build needs a native C compiler and linker, plus access to the locked Cargo dependencies through an approved registry or cache. Check `command -v cc ld`. Run the installed binary on the matching Linux architecture. The Ubuntu build uses glibc and libgcc. Use `ldd` on the executable to check that its libraries resolve. Init, backup, and restore look up Git and Dolt on absolute PATH entries. Start takes an absolute Dolt executable path. Python 3 is used below to read CLI JSON. On a distro missing system dependencies, arrange provisioning with its administrator. The Hive install and runtime steps use user-owned directories and an unprivileged loopback port.
+### Select the Rust toolchain
+
+Set `rust_bin` to the absolute directory containing the reviewed toolchain's actual `cargo` and `rustc` binaries. The checkout pins Rust 1.100.0. With an existing Rustup already on PATH, locate Cargo using `rustup which --toolchain 1.100.0 cargo` and take its parent directory. [Rust toolchain pin](../../rust-toolchain.toml)
+
+For a fresh user-local installation, download the Linux `rustup-init` for your distro architecture and verify it against the official download checksum. Set the path below to that executable. The direct Rustup invocation uses the same Cargo and Rustup homes as the installer. The resulting `rust_bin` is available in the current shell for the next section. [Rust installation](https://rust-lang.org/tools/install/) · [Rustup directories](https://rust-lang.github.io/rustup/installation/index.html#choosing-where-to-install)
+
+```bash
+rustup_init=/absolute/path/to/reviewed/rustup-init
+rust_tools=$(mktemp -d "$HOME/hive-rust.XXXXXXXX")
+rust_bin=$(
+  set -eu
+  export CARGO_HOME="$rust_tools/cargo" RUSTUP_HOME="$rust_tools/rustup"
+  "$rustup_init" -y --no-modify-path --profile minimal --default-toolchain 1.100.0 >&2
+  cargo_path=$("$CARGO_HOME/bin/rustup" which --toolchain 1.100.0 cargo)
+  dirname "$cargo_path"
+)
+"$rust_bin/cargo" --version
+"$rust_bin/rustc" --version
+```
+
+Run the installed Hive binary on the matching Linux architecture. The Ubuntu build uses glibc and libgcc. Use `ldd` on the executable to check that its libraries resolve. Init, backup, and restore look up Git and Dolt on absolute PATH entries. Start takes an absolute Dolt executable path. The Hive install and runtime steps use user-owned directories and an unprivileged loopback port.
 
 ## Install from a reviewed revision
 
@@ -24,7 +51,7 @@ Select an absolute path to a clean checkout at the approved full source SHA. Set
 source_tree=/absolute/path/to/reviewed/hive-system
 source_sha=FULL_REVIEWED_COMMIT_SHA
 git_bin=/absolute/path/to/git/bin
-rust_bin=/absolute/path/to/pinned/rust/bin
+: "${rust_bin:?Select the pinned Rust toolchain first}"
 dolt=/absolute/path/to/dolt-linux-amd64/bin/dolt
 root=$(mktemp -d "$HOME/hive-wsl2.XXXXXXXX")
 
@@ -110,6 +137,37 @@ unset launch reader_user reader_file
 ```
 
 For a restart, repeat the start block with the same root and registration. Check that the workspace UUID and committed revision match when no work has changed. Reader credentials belong to a single launch. If a port is occupied, select another free port. If an existing launch record or pending request blocks start, inspect the workspace status and follow the [owned runtime and recovery contract](../architecture/dolt-workspace-contract.md#workspace-start-stop-and-recovery).
+
+### Stop after an interrupted shell
+
+If reader parsing or authentication fails after start, the shell can exit while the owned Dolt process keeps running. Reopen a clean shell with the original private root and the same HOME and XDG paths. Use the canonical workspace path selected by the original run.
+
+```bash
+root=/absolute/path/to/original/private/root
+env -i HOME="$root/home" XDG_CONFIG_HOME="$root/config" \
+  XDG_DATA_HOME="$root/data" XDG_STATE_HOME="$root/state" \
+  XDG_RUNTIME_DIR="$root/runtime" PATH=/usr/bin:/bin root="$root" \
+  /bin/bash --noprofile --norc
+```
+
+Inspect status locally without reader credentials.
+
+```bash
+hive="$root/install/bin/hive"
+ws="$root/workspace"
+"$hive" --json workspace status --workspace "$ws"
+```
+
+Confirm that status shows the intended canonical root and `runtime.process` is `pid_start_verified`. Then run the owned stop command and check its exit proof.
+
+```bash
+set -euo pipefail
+stopped=$("$hive" --json workspace stop --workspace "$ws")
+printf '%s\n' "$stopped"
+python3 -c 'import json, sys; r = json.load(sys.stdin); sys.exit(0 if r["ok"] and r["data"]["process_exit"] == "pidfd_verified" else 1)' <<< "$stopped"
+```
+
+If status or stop cannot establish process identity or confirm exit, preserve the runtime records and follow the existing recovery contract. Hive verifies process, store and listener ownership before it sends a stop signal. [Owned runtime and recovery](../architecture/dolt-workspace-contract.md#workspace-start-stop-and-recovery)
 
 ## Back up and restore separately
 
