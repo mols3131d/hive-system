@@ -35,7 +35,7 @@ hive --json artifact list --work-root "$work_root" \
   --workspace-id "$workspace_id" --database "$database" --port "$port"
 ```
 
-Setup prompts for missing workspace, Area and Project selections on an interactive text terminal. Use `area list` and `project list` with the current authenticated endpoint to find their exact IDs. Supply all selections explicitly for unattended runs. Each worktree keeps its own selection. From a subdirectory in the same worktree, Hive can discover the saved root. Pass `--work-root` for a root chosen by your runner, including non-Git work roots. The selection contains no role or credential. [Work-root settings and precedence](../architecture/dolt-workspace-contract.md#work-root-selection)
+Setup prompts for missing workspace, Area and Project selections on an interactive text terminal. Use `area list` and `project list` with the current authenticated endpoint to find their exact IDs. Supply all selections explicitly for unattended runs. A subdirectory can reuse the nearest saved root, including outside Git. Each Git worktree keeps its own selection. Pass `--work-root` to select an exact root, including a separate root nested under a configured directory. The selection contains no role or credential. [Work-root settings and precedence](../architecture/dolt-workspace-contract.md#work-root-selection)
 
 ## Inspect or resume work
 

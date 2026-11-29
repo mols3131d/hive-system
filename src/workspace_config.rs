@@ -294,7 +294,7 @@ mod unix {
             Ok(user)
         };
         // Implicit lookup errors use the configured format. Exact Resource
-        // lookup only reads user config early when it supplies the workspace.
+        // lookup validates its binding before reading output preferences.
         let format_from_user_early = options.format.is_none() && resource_root.is_none();
         let mut user = if format_from_user_early {
             read_user_for_report()?
@@ -305,9 +305,7 @@ mod unix {
         if resolved && resource_root.is_none() {
             binding = bindings::select(None, home)?;
         }
-        let needs_user_workspace = binding.as_ref().map_or(explicit.is_none(), |selected| {
-            selected.binding.workspace.is_none()
-        });
+        let needs_user_workspace = binding.is_none() && explicit.is_none();
         if needs_user_workspace && !format_from_user_early {
             user = read_user_for_report()?;
         }
@@ -315,20 +313,17 @@ mod unix {
         // A new global workspace must not retarget an existing Resource binding.
         let legacy_default = binding
             .as_ref()
-            .is_some_and(|item| item.binding.workspace.is_none())
-            && user
-                .as_ref()
-                .is_some_and(|source| source.source == "global");
-        let mut binding_user = if legacy_default {
-            read_user_file(&xdg_root("XDG_CONFIG_HOME", home, ".config")?, 2, "user")?
-        } else {
-            None
-        };
-        let workspace_user = if legacy_default {
-            binding_user.as_ref()
-        } else {
+            .is_some_and(|item| item.binding.workspace.is_none());
+        let mut binding_user =
+            if legacy_default && user.as_ref().is_none_or(|source| source.source != "user") {
+                read_user_file(&xdg_root("XDG_CONFIG_HOME", home, ".config")?, 2, "user")?
+            } else {
+                None
+            };
+        let workspace_user = binding_user.as_ref().or_else(|| {
             user.as_ref()
-        };
+                .filter(|source| !legacy_default || source.source == "user")
+        });
         let user_workspace = workspace_user.and_then(|source| {
             source
                 .workspace
@@ -490,11 +485,7 @@ mod unix {
     ) -> Result<Option<UserSource>, HiveError> {
         let path = directory.join(USER_CONFIG);
         let contents = if source == "global" {
-            match ScopedDirectory::open_absolute(directory) {
-                Ok(directory) => directory.read(OsStr::new(USER_CONFIG)),
-                Err(error) if matches!(error.code, ErrorCode::NotFound) => Ok(None),
-                Err(error) => Err(error),
-            }
+            read_global_file(directory, &path)
         } else {
             config_file::read_regular(&path)
         };
@@ -519,6 +510,20 @@ mod unix {
             format: config_file::output_format(fields.output)?,
             source,
         }))
+    }
+
+    fn read_global_file(directory: &Path, path: &Path) -> Result<Option<Vec<u8>>, HiveError> {
+        // Establish absence at the full pathname before applying the new file's
+        // stricter traversal rules. Legacy files can still use XDG aliases
+        // when there is no new file, and a present new file uses scoped reads.
+        match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(HiveError::new(
+                ErrorCode::IoError,
+                "Could not inspect the global configuration path.",
+            )),
+            Ok(_) => ScopedDirectory::open_absolute(directory)?.read(OsStr::new(USER_CONFIG)),
+        }
     }
 
     fn refuse_init_stage(path: &Path) -> Result<(), HiveError> {

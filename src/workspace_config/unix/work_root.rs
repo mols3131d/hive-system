@@ -85,19 +85,31 @@ impl WorkRoot {
                 break;
             }
         }
-        let Some(boundary) = git_root else {
-            return Self::open(&cwd, "current-directory");
-        };
-        for ancestor in cwd
-            .ancestors()
-            .take_while(|path| path.starts_with(boundary))
-        {
-            let root = Self::open(ancestor, "git-worktree")?;
-            if root.settings.is_some() || ancestor == boundary {
+        let current = Self::open(
+            &cwd,
+            if git_root.is_some() {
+                "git-worktree"
+            } else {
+                "current-directory"
+            },
+        )?;
+        if current.settings.is_some() || git_root == Some(cwd.as_path()) {
+            return Ok(current);
+        }
+        for ancestor in cwd.ancestors().skip(1) {
+            let root = Self::open(
+                ancestor,
+                if git_root.is_some() {
+                    "git-worktree"
+                } else {
+                    "ancestor"
+                },
+            )?;
+            if root.settings.is_some() || Some(ancestor) == git_root {
                 return Ok(root);
             }
         }
-        unreachable!("the worktree boundary is an ancestor of the invocation directory")
+        Ok(current)
     }
 
     fn saved(&self) -> Result<Saved, HiveError> {
@@ -250,6 +262,7 @@ impl Effective {
             "work_root_config": json_path(&root.directory.path.join(FILE))?,
             "workspace_root": json_path(&self.workspace.root.path)?,
             "workspace_id": self.workspace.workspace_id(),
+            "policy_revision": self.workspace.policy_revision(),
             "descriptor": json_path(&self.workspace.root.path.join(crate::workspace_config::MARKER))?,
             "area_id": self.area,
             "project_id": self.project,
