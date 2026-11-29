@@ -1279,6 +1279,7 @@ pub(crate) fn parse() -> Result<Invocation, ParseFailure> {
                         .ok()?;
                     recover_unknown_long(&cli, &args, &partial, &error, "workspace")
                         .or_else(|| recover_unknown_long(&cli, &args, &partial, &error, "area"))
+                        .or_else(|| recover_unknown_long(&cli, &args, &partial, &error, "backup"))
                         .or_else(|| recover_context_resolve(&cli, &args, &partial, &error))
                         .or(Some(partial))
                 });
@@ -1851,8 +1852,10 @@ fn recover_unknown_long(
             (domain, action),
             (
                 "workspace",
-                "init" | "status" | "start" | "stop" | "recover"
+                "init" | "doctor" | "status" | "start" | "stop" | "recover"
             ) | ("artifact", "create")
+                | ("backup", "create" | "restore")
+                | ("conversation", "import")
                 | (_, "list" | "show")
         ))
     {
@@ -1869,7 +1872,13 @@ fn recover_unknown_long(
     let allow_incomplete = named_write || positional_write;
     let accept_value = workspace_init
         || named_write
-        || matches!((domain, action), ("label", "list") | ("artifact", "create"));
+        || matches!(
+            (domain, action),
+            ("label", "list")
+                | ("artifact", "create")
+                | ("backup", "create" | "restore")
+                | ("conversation", "import")
+        );
     // When the command has positional IDs, first let those slots consume
     // ordinary tokens. Try a separated unknown-option value if that fails.
     let modes: &[bool] = if positional_write {
@@ -2115,9 +2124,8 @@ fn retry_config_show(
                 .mut_subcommand("config", |config| {
                     config.mut_subcommand("show", |show| {
                         show.mut_args(|arg| match arg.get_id().as_str() {
-                            "area" | "resource" | "workspace_id" | "database" | "port" => {
-                                relaxed(arg)
-                            }
+                            "scope" | "area" | "resource" | "workspace_id" | "database"
+                            | "port" => relaxed(arg),
                             _ => arg,
                         })
                     })
@@ -2583,7 +2591,9 @@ impl Command {
             }
             Self::Backup(BackupCommand::Create { .. }) => {
                 if common.workspace.is_none() || common.project.is_some() {
-                    return Err("Backup create requires an explicit --workspace and working view.");
+                    return Err(
+                        "Backup create requires an explicit --workspace and does not accept --project.",
+                    );
                 }
                 Ok(())
             }
@@ -2594,7 +2604,7 @@ impl Command {
             )) => {
                 if common.workspace.is_none() || common.project.is_some() {
                     return Err(
-                        "Workspace lifecycle requires an explicit --workspace and working view.",
+                        "Workspace start, stop, and recover require an explicit --workspace and do not accept --project.",
                     );
                 }
                 Ok(())

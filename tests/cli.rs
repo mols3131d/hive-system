@@ -3438,3 +3438,98 @@ fn obsolete_routes_and_options_fail_with_the_dolt_json_envelope() {
     }
     sandbox.assert_empty();
 }
+
+#[test]
+fn malformed_commands_recover_only_actual_output_flags() {
+    let sandbox = Sandbox::new();
+    for (command, args) in [
+        (
+            "config show",
+            &["config", "show", "--scope", "synthetic-invalid"][..],
+        ),
+        (
+            "workspace doctor",
+            &[
+                "workspace",
+                "doctor",
+                "--target",
+                "synthetic-target",
+                "--review-probe=synthetic-value",
+            ][..],
+        ),
+        (
+            "backup restore",
+            &[
+                "backup",
+                "restore",
+                "--source",
+                "synthetic-source",
+                "--target",
+                "synthetic-target",
+                "--review-probe=synthetic-value",
+            ][..],
+        ),
+        (
+            "conversation import",
+            &[
+                "conversation",
+                "import",
+                "--file",
+                "synthetic-file",
+                "--review-probe=synthetic-value",
+            ][..],
+        ),
+    ] {
+        let text = sandbox.run(args);
+        assert_eq!(text.status.code(), Some(2), "{text:?}");
+        assert!(text.stdout.is_empty());
+        let diagnostic = String::from_utf8(text.stderr).unwrap();
+        let first_line = diagnostic.lines().next().unwrap();
+        for output_flag in ["--json", "--format=json"] {
+            let json_args = [args, &[output_flag]].concat();
+            let output = sandbox.run(&json_args);
+            assert_json_failure(&output, &json_args, command, "INVALID_ARGUMENT", 2);
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(
+                report["error"]["message"],
+                first_line.strip_prefix("error: ").unwrap()
+            );
+            assert!(!String::from_utf8_lossy(&output.stdout).contains("synthetic-"));
+        }
+
+        let literal = [args, &["--", "--json"]].concat();
+        let output = sandbox.run(&literal);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+    }
+
+    for args in [
+        &["config", "show", "--scope=--json"][..],
+        &[
+            "workspace",
+            "doctor",
+            "--target=--json",
+            "--review-probe=--json",
+        ][..],
+        &[
+            "backup",
+            "restore",
+            "--source=--json",
+            "--target",
+            "synthetic-target",
+            "--review-probe=literal",
+        ][..],
+        &[
+            "conversation",
+            "import",
+            "--file=--json",
+            "--review-probe=literal",
+        ][..],
+    ] {
+        let output = sandbox.run(args);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(!output.stderr.is_empty());
+    }
+    sandbox.assert_empty();
+}
