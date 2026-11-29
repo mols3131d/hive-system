@@ -152,7 +152,7 @@ fn explicit_dolt_validation_refuses_ambiguous_selection_without_touching_config(
     let sandbox = Sandbox::new();
     for args in [
         &["--json", "validate"][..],
-        &["--json", "validate", "--all", "--workspace", WORKSPACE],
+        &["--json", "validate", "--all", "--project", PROJECT],
         &[
             "--json",
             "validate",
@@ -854,7 +854,7 @@ fn malformed_dolt_config_scope_preserves_late_and_json_options() {
 }
 
 #[test]
-fn bot_metadata_requires_an_explicit_target() {
+fn bot_metadata_requires_a_target_and_exact_show_id() {
     let sandbox = Sandbox::new();
     for (command, args) in [
         ("bot list", &["bot", "list", "--status", "retired"][..]),
@@ -865,7 +865,12 @@ fn bot_metadata_requires_an_explicit_target() {
     ] {
         let mut flags = vec!["--json"];
         flags.extend(args);
-        assert_json_failure(&sandbox.run(&flags), &flags, command, "INVALID_ARGUMENT", 2);
+        let (code, status) = if command == "bot show" && cfg!(target_os = "linux") {
+            ("INVALID_ARGUMENT", 2)
+        } else {
+            CONFIGURED_SETUP_ERROR
+        };
+        assert_json_failure(&sandbox.run(&flags), &flags, command, code, status);
     }
 
     let target = [
@@ -896,12 +901,19 @@ fn bot_metadata_requires_an_explicit_target() {
             flags.extend(target);
         }
         let output = sandbox.run(&flags);
-        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(output.status.code(), Some(2), "{flags:?} {result}");
+        let (code, status) = if !explicit_target {
+            CONFIGURED_SETUP_ERROR
+        } else if args.contains(&"--workspace") {
+            if cfg!(target_os = "linux") {
+                ("NOT_FOUND", 3)
+            } else {
+                ("NOT_IMPLEMENTED", 7)
+            }
+        } else {
+            ("INVALID_ARGUMENT", 2)
+        };
         assert!(output.stderr.is_empty());
-        assert_eq!(result["schema_version"], 2);
-        assert_eq!(result["command"], format!("bot {}", args[0]));
-        assert_eq!(result["error"]["code"], "INVALID_ARGUMENT");
+        assert_json_failure(&output, &flags, &format!("bot {}", args[0]), code, status);
     }
     sandbox.assert_empty();
 }
@@ -1041,7 +1053,7 @@ fn malformed_dolt_bot_arguments_preserve_trailing_contract_and_format() {
 }
 
 #[test]
-fn area_reads_require_an_explicit_target() {
+fn area_reads_preserve_scope_and_help() {
     let sandbox = Sandbox::new();
     let list_help = sandbox.run(&["area", "list", "--help"]);
     assert_eq!(list_help.status.code(), Some(0));
@@ -1056,32 +1068,6 @@ fn area_reads_require_an_explicit_target() {
             .unwrap()
             .contains("--root")
     );
-    let args = ["--json", "area", "tree"];
-    assert_json_failure(
-        &sandbox.run(&args),
-        &args,
-        "area tree",
-        "INVALID_ARGUMENT",
-        2,
-    );
-
-    let args = ["--json", "area", "list"];
-    assert_json_failure(
-        &sandbox.run(&args),
-        &args,
-        "area list",
-        "INVALID_ARGUMENT",
-        2,
-    );
-    let args = ["--json", "area", "list"];
-    let output = sandbox.run(&args);
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stderr.is_empty());
-    assert_eq!(report["schema_version"], 2);
-    assert_eq!(report["command"], "area list");
-    assert_eq!(report["error"]["code"], "INVALID_ARGUMENT");
-
     let target = [
         "--json",
         "area",
@@ -1108,6 +1094,48 @@ fn area_reads_require_an_explicit_target() {
         assert_eq!(report["command"], "area list");
         assert_eq!(report["error"]["code"], "INVALID_ARGUMENT");
         assert!(!report.to_string().contains("unsafe'path/fixture"));
+    }
+    sandbox.assert_empty();
+}
+
+#[test]
+fn configured_catalog_reads_require_setup_and_preserve_explicit_selectors() {
+    let sandbox = Sandbox::new();
+    for command in [
+        ["project", "show"],
+        ["area", "show"],
+        ["area", "list"],
+        ["area", "tree"],
+        ["resource", "list"],
+        ["label", "list"],
+    ] {
+        let (code, status) = CONFIGURED_SETUP_ERROR;
+        let args = [command.as_slice(), &["--json"]].concat();
+        let name = command.join(" ");
+        assert_json_failure(&sandbox.run(&args), &args, &name, code, status);
+
+        if matches!(command[1], "list" | "tree") && command[0] == "area" {
+            continue;
+        }
+        let explicit = [
+            args.as_slice(),
+            &[
+                "--workspace-id",
+                "01900000-0000-7000-8000-000000000001",
+                "--database",
+                "db",
+                "--port",
+                "3307",
+            ],
+        ]
+        .concat();
+        assert_json_failure(
+            &sandbox.run(&explicit),
+            &explicit,
+            &name,
+            "INVALID_ARGUMENT",
+            2,
+        );
     }
     sandbox.assert_empty();
 }
@@ -1532,12 +1560,22 @@ fn directive_help_and_late_json_errors_cover_current_options() {
         let mut command = args.clone();
         command.extend(["--json"]);
         let output = sandbox.run(&command);
-        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let (code, status) = match args.as_slice() {
+            ["directive", "list", "--workspace-scope"] => CONFIGURED_SETUP_ERROR,
+            [_, "list", "--workspace-scope", "--area", _] if cfg!(target_os = "linux") => {
+                ("AMBIGUOUS_SCOPE", 2)
+            }
+            [_, "list", "--workspace-scope", "--area", _] if !cfg!(target_os = "linux") => {
+                ("NOT_IMPLEMENTED", 7)
+            }
+            _ => ("INVALID_ARGUMENT", 2),
+        };
+        assert_eq!(output.status.code(), Some(status), "{command:?} {output:?}");
         assert!(output.stderr.is_empty(), "{output:?}");
         let value: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(value["schema_version"], 2);
         assert_eq!(value["command"], format!("directive {}", args[1]));
-        assert_eq!(value["error"]["code"], "INVALID_ARGUMENT");
+        assert_eq!(value["error"]["code"], code, "{command:?}");
     }
 
     for args in [
@@ -2578,8 +2616,9 @@ fn label_list_preserves_scope_and_output_boundaries() {
     }
     let missing_target = sandbox.run(&[&command[..], &["--all"], &selectors].concat());
     let report: Value = serde_json::from_slice(&missing_target.stdout).unwrap();
-    assert_eq!(report["error"]["code"], "INVALID_ARGUMENT");
-    assert_eq!(missing_target.status.code(), Some(2));
+    let (code, status) = CONFIGURED_SETUP_ERROR;
+    assert_eq!(report["error"]["code"], code);
+    assert_eq!(missing_target.status.code(), Some(status));
 
     for options in [
         &["--issue=--json"][..],

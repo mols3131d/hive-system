@@ -148,11 +148,11 @@ pub(super) fn parse(
         let options =
             CommonArgs::from_arg_matches(leaf).map_err(|error| safe_parse_message(error.kind()))?;
         let common = root.resolve(options)?;
-        if common.work_root.is_some() {
-            return Err("This command does not accept --work-root.");
-        }
         let (_, project) = matches.subcommand().expect("matched project command");
         if writes {
+            if common.work_root.is_some() {
+                return Err("This command does not accept --work-root.");
+            }
             let command = ProjectWrite::from_arg_matches(project)
                 .map_err(|error| safe_parse_message(error.kind()))?;
             if common.workspace.is_none() || !command.request().target.has_all() {
@@ -173,13 +173,10 @@ pub(super) fn parse(
         }
         let command = ProjectRead::from_arg_matches(project)
             .map_err(|error| safe_parse_message(error.kind()))?;
-        let target = command.target();
-        target.validate_common(
-            &common,
-            "Dolt Project reads accept only an explicit local database and workspace ID.",
-        )?;
-        if !target.has_all() {
-            return Err("Dolt Project reads require --workspace-id, --database, and --port.");
+        if common.project.is_some() {
+            return Err(
+                "Dolt Project reads accept only an explicit local database and workspace ID.",
+            );
         }
         Ok(Invocation {
             common,
@@ -211,9 +208,7 @@ pub(super) fn parse(
 }
 
 fn add_options(command: clap::Command) -> clap::Command {
-    let read = matches!(command.get_name(), "list" | "show");
     CommonArgs::augment_args(command.disable_help_flag(true))
-        .mut_arg("workspace", |arg| arg.hide(read))
         .mut_arg("project", |arg| arg.hide(true))
         .arg(
             Arg::new("help")

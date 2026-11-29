@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use crate::cli::{ResourceListArgs, ResourceShowArgs};
 use crate::error::{ErrorCode, HiveError};
 
-use super::{DoltFailure, DoltSuccess, Snapshot, is_uuid_v7};
+use super::{DoltFailure, DoltSuccess, ReadSource, Snapshot, is_uuid_v7};
 
 const MAX_LIMIT: u64 = 100;
 const SORT: &str = "CAST(r.id AS BINARY) ASC";
@@ -23,7 +23,16 @@ enum Scope<'a> {
 type ResourceRow = (String, String, String, String, Option<String>);
 
 pub(crate) fn list(args: &ResourceListArgs) -> Result<DoltSuccess, Box<DoltFailure>> {
-    let scope = match (args.all, args.area.as_deref(), args.issue.as_deref()) {
+    list_selected(args, None, ReadSource::Explicit(&args.target))
+}
+
+pub(super) fn list_selected(
+    args: &ResourceListArgs,
+    default_area: Option<&str>,
+    source: ReadSource<'_>,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
+    let area = args.area.as_deref().or(default_area);
+    let scope = match (args.all, area, args.issue.as_deref()) {
         (true, None, None) => Scope::All,
         (false, Some(id), None) => Scope::Area(id),
         (false, None, Some(id)) => Scope::Issue(id),
@@ -54,49 +63,50 @@ pub(crate) fn list(args: &ResourceListArgs) -> Result<DoltSuccess, Box<DoltFailu
                 "Use a page size between 1 and 100.",
             ))
         })?;
-    let (mut snapshot, workspace_id) =
-        Snapshot::open(&args.target).map_err(DoltFailure::without_context)?;
-    let context = json!({
-        "workspace_id": workspace_id,
-        "db_commit": snapshot.commit,
-        "scope": scope,
-    });
-    let binding = json!([
-        "resource-list-v1",
-        workspace_id,
-        snapshot.commit,
-        scope,
-        SORT,
-        limit
-    ]);
-    match list_page(
-        &mut snapshot,
-        scope,
-        limit,
-        &binding,
-        args.cursor.as_deref(),
-    ) {
-        Ok(data) => Ok(DoltSuccess { context, data }),
-        Err(error) => Err(DoltFailure::with_context(context, error)),
-    }
+    source.read(|snapshot, workspace_id| {
+        let context = json!({
+            "workspace_id": workspace_id,
+            "db_commit": snapshot.commit,
+            "scope": scope,
+        });
+        let binding = json!([
+            "resource-list-v1",
+            workspace_id,
+            snapshot.commit,
+            scope,
+            SORT,
+            limit
+        ]);
+        match list_page(snapshot, scope, limit, &binding, args.cursor.as_deref()) {
+            Ok(data) => Ok(DoltSuccess { context, data }),
+            Err(error) => Err(DoltFailure::with_context(context, error)),
+        }
+    })
 }
 
 pub(crate) fn show(args: &ResourceShowArgs) -> Result<DoltSuccess, Box<DoltFailure>> {
+    show_selected(args, ReadSource::Explicit(&args.target))
+}
+
+pub(super) fn show_selected(
+    args: &ResourceShowArgs,
+    source: ReadSource<'_>,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
     check_id(&args.resource).map_err(DoltFailure::without_context)?;
-    let (mut snapshot, workspace_id) =
-        Snapshot::open(&args.target).map_err(DoltFailure::without_context)?;
-    let context = json!({
-        "workspace_id": workspace_id,
-        "db_commit": snapshot.commit,
-        "scope": {"kind": "resource", "id": args.resource},
-    });
-    match show_resource(&mut snapshot, &args.resource) {
-        Ok(resource) => Ok(DoltSuccess {
-            context,
-            data: json!({"resource": resource}),
-        }),
-        Err(error) => Err(DoltFailure::with_context(context, error)),
-    }
+    source.read(|snapshot, workspace_id| {
+        let context = json!({
+            "workspace_id": workspace_id,
+            "db_commit": snapshot.commit,
+            "scope": {"kind": "resource", "id": args.resource},
+        });
+        match show_resource(snapshot, &args.resource) {
+            Ok(resource) => Ok(DoltSuccess {
+                context,
+                data: json!({"resource": resource}),
+            }),
+            Err(error) => Err(DoltFailure::with_context(context, error)),
+        }
+    })
 }
 
 fn check_id(id: &str) -> Result<(), HiveError> {

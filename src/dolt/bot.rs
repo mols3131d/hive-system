@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 use crate::cli::{BotRegisterArgs, BotRetireArgs, CommonOptions, DoltTargetArgs, is_slug};
 use crate::error::{ErrorCode, HiveError};
 
-use super::{DoltFailure, DoltSuccess, Snapshot, encode_id_cursor, id_cursor_key, is_uuid_v7};
+use super::{
+    DoltFailure, DoltSuccess, ReadSource, Snapshot, encode_id_cursor, id_cursor_key, is_uuid_v7,
+};
 
 const COLUMNS: &str =
     "id, slug, display_name, revision, DATE_FORMAT(retired_at, '%Y-%m-%dT%H:%i:%s.%fZ')";
@@ -99,6 +101,15 @@ pub(crate) fn list(
     limit: u32,
     cursor: Option<&str>,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
+    list_selected(status, limit, cursor, ReadSource::Explicit(target))
+}
+
+pub(super) fn list_selected(
+    status: Option<&str>,
+    limit: u32,
+    cursor: Option<&str>,
+    source: ReadSource<'_>,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
     let status = status.unwrap_or("active");
     let predicate = match status {
         "active" => "retired_at IS NULL AND",
@@ -122,7 +133,7 @@ pub(crate) fn list(
         .transpose()
         .map_err(DoltFailure::without_context)?;
 
-    read(target, |snapshot, workspace_id| {
+    read(source, |snapshot, workspace_id| {
         let binding = json!([
             "bot-list-v1",
             workspace_id,
@@ -169,14 +180,10 @@ pub(crate) fn show(
     id: &str,
     soul_selection: Option<(&Path, &str)>,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
-    if !is_uuid_v7(id) {
-        return Err(invalid("Use an exact lowercase UUIDv7 for the Bot ID."));
-    }
     let Some((root, commit)) = soul_selection else {
-        return read(target, |snapshot, _| {
-            Ok(json!({"bot": select_bot(snapshot, id)?, "observed_revision": snapshot.commit}))
-        });
+        return show_selected(id, ReadSource::Explicit(target));
     };
+    check_id(id)?;
     #[cfg(target_os = "linux")]
     {
         show_soul(target, id, root, commit)
@@ -188,6 +195,24 @@ pub(crate) fn show(
             ErrorCode::NotImplemented,
             "Soul inspection requires Linux with file-descriptor access through /proc.",
         )))
+    }
+}
+
+pub(super) fn show_selected(
+    id: &str,
+    source: ReadSource<'_>,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
+    check_id(id)?;
+    read(source, |snapshot, _| {
+        Ok(json!({"bot": select_bot(snapshot, id)?, "observed_revision": snapshot.commit}))
+    })
+}
+
+pub(super) fn check_id(id: &str) -> Result<(), Box<DoltFailure>> {
+    if is_uuid_v7(id) {
+        Ok(())
+    } else {
+        Err(invalid("Use an exact lowercase UUIDv7 for the Bot ID."))
     }
 }
 
@@ -282,7 +307,7 @@ fn show_soul(
         )));
     }
 
-    let mut result = read(target, |snapshot, _| {
+    let mut result = read(ReadSource::Explicit(target), |snapshot, _| {
         let soul = read_soul(snapshot, &candidate.root, id, commit)?;
         Ok(json!({
             "bot": soul.bot, "observed_revision": snapshot.commit,
@@ -362,16 +387,16 @@ fn soul_body<'a>(
 }
 
 fn read(
-    target: &DoltTargetArgs,
+    source: ReadSource<'_>,
     query: impl FnOnce(&mut Snapshot, &str) -> Result<Value, HiveError>,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
-    let (mut snapshot, workspace_id) =
-        Snapshot::open(target).map_err(DoltFailure::without_context)?;
-    let context = json!({"workspace_id": workspace_id, "db_commit": snapshot.commit});
-    match query(&mut snapshot, &workspace_id) {
-        Ok(data) => Ok(DoltSuccess { context, data }),
-        Err(error) => Err(DoltFailure::with_context(context, error)),
-    }
+    source.read(|snapshot, workspace_id| {
+        let context = json!({"workspace_id": workspace_id, "db_commit": snapshot.commit});
+        match query(snapshot, workspace_id) {
+            Ok(data) => Ok(DoltSuccess { context, data }),
+            Err(error) => Err(DoltFailure::with_context(context, error)),
+        }
+    })
 }
 
 fn invalid(message: &str) -> Box<DoltFailure> {

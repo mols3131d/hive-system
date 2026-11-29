@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use crate::cli::{CommonOptions, ProjectRead, ProjectWrite};
 use crate::error::{ErrorCode, HiveError};
 
-use super::{DoltFailure, DoltSuccess, Snapshot, is_uuid_v7};
+use super::{DoltFailure, DoltSuccess, ReadSource, Snapshot, is_uuid_v7};
 
 #[cfg(target_os = "linux")]
 pub(super) mod planning;
@@ -40,7 +40,10 @@ enum Query<'a> {
 }
 
 impl<'a> Query<'a> {
-    fn parse(command: &'a ProjectRead) -> Result<Self, HiveError> {
+    fn parse(
+        command: &'a ProjectRead,
+        selected_project: Option<&'a str>,
+    ) -> Result<Self, HiveError> {
         let invalid = |message| HiveError::new(ErrorCode::InvalidArgument, message);
         match command {
             ProjectRead::List(args) => {
@@ -66,6 +69,7 @@ impl<'a> Query<'a> {
                 let id = args
                     .project_id
                     .as_deref()
+                    .or(selected_project)
                     .filter(|id| is_uuid_v7(id))
                     .ok_or_else(|| {
                         invalid("Supply a canonical lowercase UUIDv7 Project selector.")
@@ -77,40 +81,48 @@ impl<'a> Query<'a> {
 }
 
 pub(crate) fn read(command: &ProjectRead) -> Result<DoltSuccess, Box<DoltFailure>> {
-    let query = Query::parse(command).map_err(DoltFailure::without_context)?;
-    let (mut snapshot, workspace_id) =
-        Snapshot::open(command.target()).map_err(DoltFailure::without_context)?;
-    let scope = match query {
-        Query::List { .. } => json!({"kind": "all"}),
-        Query::Show(id) => json!({"kind": "project", "id": id}),
-    };
-    let context = json!({
-        "workspace_id": workspace_id,
-        "db_commit": snapshot.commit,
-        "scope": scope,
-    });
-    let result = match query {
-        Query::List {
-            status,
-            limit,
-            cursor,
-        } => {
-            let binding = json!([
-                "project-list-v1",
-                workspace_id,
-                snapshot.commit,
-                SORT,
+    read_selected(command, None, ReadSource::Explicit(command.target()))
+}
+
+pub(super) fn read_selected(
+    command: &ProjectRead,
+    selected_project: Option<&str>,
+    source: ReadSource<'_>,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
+    let query = Query::parse(command, selected_project).map_err(DoltFailure::without_context)?;
+    source.read(|snapshot, workspace_id| {
+        let scope = match query {
+            Query::List { .. } => json!({"kind": "all"}),
+            Query::Show(id) => json!({"kind": "project", "id": id}),
+        };
+        let context = json!({
+            "workspace_id": workspace_id,
+            "db_commit": snapshot.commit,
+            "scope": scope,
+        });
+        let result = match query {
+            Query::List {
                 status,
-                limit
-            ]);
-            list(&mut snapshot, status, limit, cursor, &binding)
+                limit,
+                cursor,
+            } => {
+                let binding = json!([
+                    "project-list-v1",
+                    workspace_id,
+                    snapshot.commit,
+                    SORT,
+                    status,
+                    limit
+                ]);
+                list(snapshot, status, limit, cursor, &binding)
+            }
+            Query::Show(id) => show(snapshot, id),
+        };
+        match result {
+            Ok(data) => Ok(DoltSuccess { context, data }),
+            Err(error) => Err(DoltFailure::with_context(context, error)),
         }
-        Query::Show(id) => show(&mut snapshot, id),
-    };
-    match result {
-        Ok(data) => Ok(DoltSuccess { context, data }),
-        Err(error) => Err(DoltFailure::with_context(context, error)),
-    }
+    })
 }
 
 fn list(

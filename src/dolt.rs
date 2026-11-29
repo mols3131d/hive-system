@@ -89,19 +89,30 @@ impl ReadSource<'_> {
         self,
         query: impl FnOnce(&mut Snapshot, &str) -> Result<DoltSuccess, Box<DoltFailure>>,
     ) -> Result<DoltSuccess, Box<DoltFailure>> {
+        self.read_with_endpoint(|snapshot, workspace, _| query(snapshot, workspace))
+    }
+
+    fn read_with_endpoint(
+        self,
+        query: impl FnOnce(
+            &mut Snapshot,
+            &str,
+            Option<DoltTarget<'_>>,
+        ) -> Result<DoltSuccess, Box<DoltFailure>>,
+    ) -> Result<DoltSuccess, Box<DoltFailure>> {
         match self {
             Self::Explicit(target) => {
                 let (mut snapshot, workspace) =
                     Snapshot::open(target).map_err(DoltFailure::without_context)?;
-                query(&mut snapshot, &workspace)
+                query(&mut snapshot, &workspace, None)
             }
             #[cfg(target_os = "linux")]
-            Self::Owned(workspace, target) => {
-                crate::workspace_status::with_owned_snapshot(workspace, target, |snapshot| {
-                    Ok(query(snapshot, workspace.workspace_id()))
-                })
-                .map_err(DoltFailure::without_context)?
-            }
+            Self::Owned(workspace, target) => crate::workspace_status::with_owned_target(
+                workspace,
+                target,
+                |snapshot, endpoint| Ok(query(snapshot, workspace.workspace_id(), Some(endpoint))),
+            )
+            .map_err(DoltFailure::without_context)?,
         }
     }
 }
@@ -223,27 +234,31 @@ fn conversation_selector<'a>(
 }
 
 pub(crate) fn validate(args: &ValidateArgs) -> Result<DoltSuccess, Box<DoltFailure>> {
-    let (mut snapshot, workspace_id) =
-        Snapshot::open(&args.target).map_err(DoltFailure::without_context)?;
-    let diagnostics = records::validate(&mut records::RecordReader::Online(&mut snapshot))
-        .map_err(DoltFailure::without_context)?;
-    let context = json!({
-        "workspace_id": workspace_id,
-        "db_commit": snapshot.commit,
-        "scope": "workspace",
-    });
-    if !diagnostics.items.is_empty() {
-        return Err(DoltFailure::with_context(
+    validate_selected(ReadSource::Explicit(&args.target))
+}
+
+fn validate_selected(source: ReadSource<'_>) -> Result<DoltSuccess, Box<DoltFailure>> {
+    source.read(|snapshot, workspace_id| {
+        let diagnostics = records::validate(&mut records::RecordReader::Online(snapshot))
+            .map_err(DoltFailure::without_context)?;
+        let context = json!({
+            "workspace_id": workspace_id,
+            "db_commit": snapshot.commit,
+            "scope": "workspace",
+        });
+        if !diagnostics.items.is_empty() {
+            return Err(DoltFailure::with_context(
+                context,
+                HiveError::record_violations(diagnostics.items, diagnostics.truncated),
+            ));
+        }
+        Ok(DoltSuccess {
             context,
-            HiveError::record_violations(diagnostics.items, diagnostics.truncated),
-        ));
-    }
-    Ok(DoltSuccess {
-        context,
-        data: json!({
-            "storage_schema_version": STORAGE_SCHEMA_VERSION,
-            "diagnostics": diagnostics.items,
-        }),
+            data: json!({
+                "storage_schema_version": STORAGE_SCHEMA_VERSION,
+                "diagnostics": diagnostics.items,
+            }),
+        })
     })
 }
 

@@ -9,7 +9,7 @@ use crate::cli::{
 };
 use crate::error::{ErrorCode, HiveError};
 
-use super::{DoltFailure, DoltSuccess, Snapshot, is_uuid_v7};
+use super::{DoltFailure, DoltSuccess, ReadSource, Snapshot, is_uuid_v7};
 
 #[cfg(target_os = "linux")]
 pub(super) mod create;
@@ -50,6 +50,13 @@ type AreaRow = (
 );
 
 pub(crate) fn list(args: &AreaListArgs) -> Result<DoltSuccess, Box<DoltFailure>> {
+    list_selected(args, ReadSource::Explicit(&args.target))
+}
+
+pub(super) fn list_selected(
+    args: &AreaListArgs,
+    source: ReadSource<'_>,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
     let parent = args.parent.as_deref();
     if let Some(id) = parent {
         check_selector(id).map_err(DoltFailure::without_context)?;
@@ -65,70 +72,71 @@ pub(crate) fn list(args: &AreaListArgs) -> Result<DoltSuccess, Box<DoltFailure>>
                 "Use a page size between 1 and 100.",
             ))
         })?;
-    let (mut snapshot, workspace_id) =
-        Snapshot::open(&args.target).map_err(DoltFailure::without_context)?;
-    let scope = match parent {
-        Some(id) => json!({"kind": "children", "id": id}),
-        None => json!({"kind": "roots"}),
-    };
-    let binding = json!([
-        "area-list-v1",
-        workspace_id,
-        snapshot.commit,
-        &scope,
-        SORT,
-        limit
-    ]);
-    let context = json!({
-        "workspace_id": workspace_id,
-        "db_commit": snapshot.commit,
-        "scope": scope,
-    });
-    match list_page(
-        &mut snapshot,
-        parent,
-        limit,
-        &binding,
-        args.cursor.as_deref(),
-    ) {
-        Ok(data) => Ok(DoltSuccess { context, data }),
-        Err(error) => Err(DoltFailure::with_context(context, error)),
-    }
+    source.read(|snapshot, workspace_id| {
+        let scope = match parent {
+            Some(id) => json!({"kind": "children", "id": id}),
+            None => json!({"kind": "roots"}),
+        };
+        let binding = json!([
+            "area-list-v1",
+            workspace_id,
+            snapshot.commit,
+            &scope,
+            SORT,
+            limit
+        ]);
+        let context = json!({
+            "workspace_id": workspace_id,
+            "db_commit": snapshot.commit,
+            "scope": scope,
+        });
+        match list_page(snapshot, parent, limit, &binding, args.cursor.as_deref()) {
+            Ok(data) => Ok(DoltSuccess { context, data }),
+            Err(error) => Err(DoltFailure::with_context(context, error)),
+        }
+    })
 }
 
 pub(crate) fn tree(args: &AreaTreeArgs) -> Result<DoltSuccess, Box<DoltFailure>> {
+    tree_selected(args, ReadSource::Explicit(&args.target))
+}
+
+pub(super) fn tree_selected(
+    args: &AreaTreeArgs,
+    source: ReadSource<'_>,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
     let root = args.root.as_deref();
     if let Some(id) = root {
         check_selector(id).map_err(DoltFailure::without_context)?;
     }
-    let (mut snapshot, workspace_id) =
-        Snapshot::open(&args.target).map_err(DoltFailure::without_context)?;
-    let scope = match root {
-        Some(id) => json!({"kind": "area", "id": id}),
-        None => json!({"kind": "roots"}),
-    };
-    let context = json!({
-        "workspace_id": workspace_id,
-        "db_commit": snapshot.commit,
-        "scope": scope,
-    });
-    let result = (|| {
-        let roots = match root {
-            Some(id) => vec![select_area(
-                &mut snapshot,
-                &format!("{SUMMARY_COLUMNS}, NULL"),
-                id,
-            )?],
-            None => select_children(&mut snapshot, None, MAX_TREE_NODES + 1, 0)?,
+    source.read(|snapshot, workspace_id| {
+        let scope = match root {
+            Some(id) => json!({"kind": "area", "id": id}),
+            None => json!({"kind": "roots"}),
         };
-        let mut remaining = MAX_TREE_NODES;
-        let roots = tree_nodes(&mut snapshot, roots, 1, &mut remaining, &mut HashSet::new())?;
-        Ok(json!({"roots": roots}))
-    })();
-    match result {
-        Ok(data) => Ok(DoltSuccess { context, data }),
-        Err(error) => Err(DoltFailure::with_context(context, error)),
-    }
+        let context = json!({
+            "workspace_id": workspace_id,
+            "db_commit": snapshot.commit,
+            "scope": scope,
+        });
+        let result = (|| {
+            let roots = match root {
+                Some(id) => vec![select_area(
+                    snapshot,
+                    &format!("{SUMMARY_COLUMNS}, NULL"),
+                    id,
+                )?],
+                None => select_children(snapshot, None, MAX_TREE_NODES + 1, 0)?,
+            };
+            let mut remaining = MAX_TREE_NODES;
+            let roots = tree_nodes(snapshot, roots, 1, &mut remaining, &mut HashSet::new())?;
+            Ok(json!({"roots": roots}))
+        })();
+        match result {
+            Ok(data) => Ok(DoltSuccess { context, data }),
+            Err(error) => Err(DoltFailure::with_context(context, error)),
+        }
+    })
 }
 
 fn tree_nodes(
@@ -175,27 +183,31 @@ fn tree_nodes(
 }
 
 pub(crate) fn show(args: &AreaShowArgs) -> Result<DoltSuccess, Box<DoltFailure>> {
-    check_selector(&args.area).map_err(DoltFailure::without_context)?;
-    let (mut snapshot, workspace_id) =
-        Snapshot::open(&args.target).map_err(DoltFailure::without_context)?;
-    let context = json!({
-        "workspace_id": workspace_id,
-        "db_commit": snapshot.commit,
-        "scope": {"kind": "area", "id": args.area},
-    });
-    let result = select_area(
-        &mut snapshot,
-        &format!("{SUMMARY_COLUMNS}, description"),
-        &args.area,
-    )
-    .and_then(area_value);
-    match result {
-        Ok(area) => Ok(DoltSuccess {
-            context,
-            data: json!({"area": area}),
-        }),
-        Err(error) => Err(DoltFailure::with_context(context, error)),
-    }
+    show_selected(args.area.as_deref(), ReadSource::Explicit(&args.target))
+}
+
+pub(super) fn show_selected(
+    id: Option<&str>,
+    source: ReadSource<'_>,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
+    let id = id.unwrap_or_default();
+    check_selector(id).map_err(DoltFailure::without_context)?;
+    source.read(|snapshot, workspace_id| {
+        let context = json!({
+            "workspace_id": workspace_id,
+            "db_commit": snapshot.commit,
+            "scope": {"kind": "area", "id": id},
+        });
+        let result = select_area(snapshot, &format!("{SUMMARY_COLUMNS}, description"), id)
+            .and_then(area_value);
+        match result {
+            Ok(area) => Ok(DoltSuccess {
+                context,
+                data: json!({"area": area}),
+            }),
+            Err(error) => Err(DoltFailure::with_context(context, error)),
+        }
+    })
 }
 
 fn check_selector(id: &str) -> Result<(), HiveError> {

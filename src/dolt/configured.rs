@@ -12,6 +12,8 @@ use super::{DoltFailure, DoltSuccess};
 #[cfg(target_os = "linux")]
 use super::{IssueView, ReadSource, artifact, issue, issue_list};
 
+mod records;
+
 /// Fully specified existing invocations retain their previous connection
 /// model. A work root or an omitted selector opts into registered resolution.
 pub(crate) fn dispatch(
@@ -23,6 +25,7 @@ pub(crate) fn dispatch(
 
     let read = common.workspace.is_none();
     let write = !read;
+    let record_inputs = records::inputs(command, common);
     let (args, area, needs, explicit) = match command {
         Command::DoltArtifact(List(args)) => (
             &args.target,
@@ -90,7 +93,10 @@ pub(crate) fn dispatch(
             },
             write && args.area.is_some(),
         ),
-        _ => return None,
+        _ => {
+            let (target, area, needs) = record_inputs?;
+            (target, area, needs, read)
+        }
     };
     if explicit && args.has_all() && common.work_root.is_none() {
         return None;
@@ -116,6 +122,7 @@ pub(crate) fn dispatch(
         if let Command::Issue(IssueCommand::Show(args)) = command {
             issue::parse_selector(&args.issue).map_err(DoltFailure::without_context)?;
         }
+        records::preflight(command, common)?;
         let target = RuntimeTarget::registered(args).map_err(|error| {
             DoltFailure::without_context(error.with_input("dolt_target", "cli"))
         })?;
@@ -198,9 +205,24 @@ pub(crate) fn dispatch(
                 selected_area.expect("resolved Issue Area"),
             )
             .map_err(DoltFailure::without_context),
-            _ => unreachable!("only configured commands are selected"),
+            _ => records::read(command, common, selected_area, project, source),
         };
         result.map_err(|mut failure| {
+            if matches!(failure.error.code, ErrorCode::NotFound)
+                && failure.error.input.is_none()
+                && let Some((_, _, needs)) = record_inputs
+            {
+                let scope = if needs.area {
+                    selected.area_ref().map(|scope| ("area", scope.source))
+                } else {
+                    selected
+                        .project_ref()
+                        .map(|scope| ("project", scope.source))
+                };
+                if let Some((kind, source)) = scope {
+                    failure.error.input = Some(Box::new(crate::error::ErrorInput { kind, source }));
+                }
+            }
             if matches!(
                 failure.error.code,
                 ErrorCode::AuthorityUnverified
@@ -210,7 +232,7 @@ pub(crate) fn dispatch(
                 selected.add_inspection(
                     &mut failure.error,
                     area,
-                    common.project.as_ref().map(|id| id.as_str()),
+                    records::explicit_project(command, common),
                 );
             }
             failure

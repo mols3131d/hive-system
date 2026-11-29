@@ -4,7 +4,9 @@ use serde_json::{Value, json};
 use crate::cli::{DirectiveSelection, DirectiveStatus, ProjectId};
 use crate::error::{ErrorCode, HiveError};
 
-use super::{DoltFailure, DoltSuccess, Snapshot, encode_id_cursor, id_cursor_key, is_uuid_v7};
+use super::{
+    DoltFailure, DoltSuccess, ReadSource, Snapshot, encode_id_cursor, id_cursor_key, is_uuid_v7,
+};
 
 pub(super) const METADATA: &str =
     "id, scope_kind, area_id, project_id, include_descendants, title, status,
@@ -37,7 +39,7 @@ pub(super) enum Scope<'a> {
 }
 
 impl<'a> Scope<'a> {
-    fn parse(
+    pub(super) fn parse(
         selection: &'a DirectiveSelection,
         project: Option<&'a ProjectId>,
     ) -> Result<Self, HiveError> {
@@ -159,12 +161,25 @@ pub(crate) fn list(
     limit: u32,
     cursor: Option<&str>,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
-    if !(1..=100).contains(&limit) {
-        return Err(DoltFailure::without_context(HiveError::new(
-            ErrorCode::InvalidArgument,
-            "Use a page size between 1 and 100.",
-        )));
-    }
+    list_selected(
+        selection,
+        project,
+        status,
+        limit,
+        cursor,
+        ReadSource::Explicit(&selection.target),
+    )
+}
+
+pub(super) fn list_selected(
+    selection: &DirectiveSelection,
+    project: Option<&ProjectId>,
+    status: DirectiveStatus,
+    limit: u32,
+    cursor: Option<&str>,
+    source: ReadSource<'_>,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
+    check_limit(limit)?;
     let status = match status {
         DirectiveStatus::Proposed => "proposed",
         DirectiveStatus::Active => "active",
@@ -172,53 +187,58 @@ pub(crate) fn list(
         DirectiveStatus::Withdrawn => "withdrawn",
         DirectiveStatus::All => "all",
     };
-    read(selection, project, |snapshot, workspace_id, scope| {
-        let binding = json!([
-            "directive-list-v1",
-            workspace_id,
-            snapshot.commit,
-            scope,
-            status,
-            SORT,
-            limit
-        ]);
-        let (comparison, after) = match cursor {
-            Some(cursor) => match id_cursor_key(cursor) {
-                Some(id) if cursor == encode_id_cursor(id, &binding) => (">", id),
-                _ => {
-                    return Err(HiveError::new(
-                        ErrorCode::StaleCursor,
-                        "The Directive cursor is invalid for the selected workspace, commit, or query.",
-                    ));
-                }
-            },
-            None => (">=", ""),
-        };
-        let (filter, value) = scope.filter();
-        let rows: Vec<MetadataRow> = snapshot.exec_rows(
-            |commit| {
-                format!(
-                    "SELECT {METADATA} FROM directives AS OF '{commit}'
+    read(
+        selection,
+        project,
+        source,
+        |snapshot, workspace_id, scope| {
+            let binding = json!([
+                "directive-list-v1",
+                workspace_id,
+                snapshot.commit,
+                scope,
+                status,
+                SORT,
+                limit
+            ]);
+            let (comparison, after) = match cursor {
+                Some(cursor) => match id_cursor_key(cursor) {
+                    Some(id) if cursor == encode_id_cursor(id, &binding) => (">", id),
+                    _ => {
+                        return Err(HiveError::new(
+                            ErrorCode::StaleCursor,
+                            "The Directive cursor is invalid for the selected workspace, commit, or query.",
+                        ));
+                    }
+                },
+                None => (">=", ""),
+            };
+            let (filter, value) = scope.filter();
+            let rows: Vec<MetadataRow> = snapshot.exec_rows(
+                |commit| {
+                    format!(
+                        "SELECT {METADATA} FROM directives AS OF '{commit}'
                  WHERE {filter} AND (? = 'all' OR status = ?)
                  AND CAST(id AS BINARY) {comparison} ? ORDER BY {SORT} LIMIT ?"
-                )
-            },
-            (value, status, status, after, limit + 1),
-        )?;
-        let mut items = rows
-            .into_iter()
-            .map(|row| scope.metadata(row))
-            .collect::<Result<Vec<_>, _>>()?;
-        let truncated = items.len() > limit as usize;
-        items.truncate(limit as usize);
-        let next_cursor = items
-            .last()
-            .filter(|_| truncated)
-            .map(|item| encode_id_cursor(&item.id, &binding));
-        Ok(
-            json!({"items": items, "truncated": truncated, "next_cursor": next_cursor, "observed_revision": snapshot.commit}),
-        )
-    })
+                    )
+                },
+                (value, status, status, after, limit + 1),
+            )?;
+            let mut items = rows
+                .into_iter()
+                .map(|row| scope.metadata(row))
+                .collect::<Result<Vec<_>, _>>()?;
+            let truncated = items.len() > limit as usize;
+            items.truncate(limit as usize);
+            let next_cursor = items
+                .last()
+                .filter(|_| truncated)
+                .map(|item| encode_id_cursor(&item.id, &binding));
+            Ok(
+                json!({"items": items, "truncated": truncated, "next_cursor": next_cursor, "observed_revision": snapshot.commit}),
+            )
+        },
+    )
 }
 
 pub(crate) fn show(
@@ -226,13 +246,22 @@ pub(crate) fn show(
     project: Option<&ProjectId>,
     id: &str,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
-    if !is_uuid_v7(id) {
-        return Err(DoltFailure::without_context(HiveError::new(
-            ErrorCode::InvalidArgument,
-            "Use an exact lowercase UUIDv7 for the Directive ID.",
-        )));
-    }
-    read(selection, project, |snapshot, _, scope| {
+    show_selected(
+        selection,
+        project,
+        id,
+        ReadSource::Explicit(&selection.target),
+    )
+}
+
+pub(super) fn show_selected(
+    selection: &DirectiveSelection,
+    project: Option<&ProjectId>,
+    id: &str,
+    source: ReadSource<'_>,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
+    check_id(id)?;
+    read(selection, project, source, |snapshot, _, scope| {
         let (filter, value) = scope.filter();
         let rows: Vec<MetadataRow> = snapshot.exec_rows(
             |commit| format!("SELECT {METADATA} FROM directives AS OF '{commit}' WHERE {filter} AND id = ? LIMIT 1"),
@@ -272,6 +301,28 @@ pub(crate) fn show(
     })
 }
 
+pub(super) fn check_limit(limit: u32) -> Result<(), Box<DoltFailure>> {
+    if (1..=100).contains(&limit) {
+        Ok(())
+    } else {
+        Err(DoltFailure::without_context(HiveError::new(
+            ErrorCode::InvalidArgument,
+            "Use a page size between 1 and 100.",
+        )))
+    }
+}
+
+pub(super) fn check_id(id: &str) -> Result<(), Box<DoltFailure>> {
+    if is_uuid_v7(id) {
+        Ok(())
+    } else {
+        Err(DoltFailure::without_context(HiveError::new(
+            ErrorCode::InvalidArgument,
+            "Use an exact lowercase UUIDv7 for the Directive ID.",
+        )))
+    }
+}
+
 #[derive(Serialize)]
 struct Detail {
     #[serde(flatten)]
@@ -285,20 +336,21 @@ struct Detail {
 fn read(
     selection: &DirectiveSelection,
     project: Option<&ProjectId>,
+    source: ReadSource<'_>,
     query: impl FnOnce(&mut Snapshot, &str, Scope<'_>) -> Result<Value, HiveError>,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
     let scope = Scope::parse(selection, project).map_err(DoltFailure::without_context)?;
-    let (mut snapshot, workspace_id) =
-        Snapshot::open(&selection.target).map_err(DoltFailure::without_context)?;
-    let context =
-        json!({"workspace_id": workspace_id, "db_commit": snapshot.commit, "scope": scope});
-    match scope
-        .verify(&mut snapshot)
-        .and_then(|()| query(&mut snapshot, &workspace_id, scope))
-    {
-        Ok(data) => Ok(DoltSuccess { context, data }),
-        Err(error) => Err(DoltFailure::with_context(context, error)),
-    }
+    source.read(|snapshot, workspace_id| {
+        let context =
+            json!({"workspace_id": workspace_id, "db_commit": snapshot.commit, "scope": scope});
+        match scope
+            .verify(snapshot)
+            .and_then(|()| query(snapshot, workspace_id, scope))
+        {
+            Ok(data) => Ok(DoltSuccess { context, data }),
+            Err(error) => Err(DoltFailure::with_context(context, error)),
+        }
+    })
 }
 
 fn invalid_record() -> HiveError {

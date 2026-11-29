@@ -146,6 +146,15 @@ Configured calls select the output format from the CLI, the user settings, or th
 | `issue list`, `ready`, `blocked` | Workspace and the intersection of Area and Project. A supplied Area or Project replaces its matching field for the call. | Optional filters, page and cursor. Explicit `--all` selects the workspace without Area or Project flags. |
 | `issue show` | Workspace. | Exact Issue ID or number. |
 | `issue create`, `update`, `note` | Workspace and selected Area. | Existing contents, actor, request ID, evidence, and each command's record, revision and Claim requirements. |
+| `project list`, `show` | Workspace. `show` uses the saved Project when the positional ID is omitted. | Optional list filters and cursor. A positional ID overrides the saved Project. The list covers all Projects in the workspace. |
+| `area list`, `tree`, `show` | Workspace. `show` uses the saved Area when the positional ID is omitted. | Optional `--parent` for children or `--root` for a subtree. Omitting those options preserves the root list or full tree. A positional ID overrides the saved Area. |
+| `resource list`, `show` | Workspace. An unscoped list uses the saved direct Area. | The list accepts one explicit `--all`, `--area`, or `--issue` instead. The show requires the Resource UUIDv7. |
+| `label list` | Workspace. An unscoped list uses the saved Project. | An explicit `--all`, `--area`, `--project`, or `--issue` selects one scope for the call. |
+| `directive list`, `show` | Workspace. | One explicit policy scope. The show requires an exact Directive UUIDv7. |
+| `bot list`, `show` (metadata) | Workspace. | The show requires an exact Bot UUIDv7. Soul inspection with `--asset-commit` continues to require an explicit workspace and endpoint. |
+| `validate --all` | Workspace. | `--all` confirms whole-workspace validation. |
+
+For Project, Area, Resource, Label, Directive, Bot metadata and validation, a complete endpoint without a workspace or work-root override uses the existing explicit path and its required selectors. Configured Label cursors use the verified launch endpoint, so a cursor issued before a port change must be restarted.
 
 For a different explicit workspace, supply the scope that the command needs. The saved Area and Project apply only to their matching workspace. Settings do not create links, alter revisions, or authorize operations. Configured readers and writers use the existing private per-launch credentials in the Hive process. Legacy explicit reads continue to use the operator's scoped reader environment. Other commands retain their existing explicit selectors. [Further command coverage](https://github.com/mols3131d/hive-system/issues/131)
 
