@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::error::{ErrorCode, HiveError};
 
 use super::records::{Diagnostics, IssueStatus, is_issue_type};
-use super::{DoltFailure, DoltSuccess, IssueShowArgs, Snapshot, is_uuid_v7};
+use super::{DoltFailure, DoltSuccess, IssueShowArgs, ReadSource, Snapshot, is_uuid_v7};
 
 const RELATION_REF_LIMIT: usize = 25;
 const MAX_INLINE_BYTES: usize = 65_536;
@@ -112,19 +112,26 @@ struct IssueShowData {
 }
 
 pub(crate) fn show(args: &IssueShowArgs) -> Result<DoltSuccess, Box<DoltFailure>> {
-    let selector = parse_selector(&args.issue).map_err(DoltFailure::without_context)?;
-    let (mut snapshot, workspace_id) =
-        Snapshot::open(&args.target).map_err(DoltFailure::without_context)?;
-    let context = json!({
-        "workspace_id": workspace_id,
-        "db_commit": snapshot.commit,
-        "scope": "issue",
-    });
+    show_selected(args, ReadSource::Explicit(&args.target))
+}
 
-    match show_in_snapshot(&mut snapshot, &selector) {
-        Ok(data) => Ok(DoltSuccess { context, data }),
-        Err(error) => Err(DoltFailure::with_context(context, error)),
-    }
+pub(super) fn show_selected(
+    args: &IssueShowArgs,
+    source: ReadSource<'_>,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
+    let selector = parse_selector(&args.issue).map_err(DoltFailure::without_context)?;
+    source.read(|snapshot, workspace_id| {
+        let context = json!({
+            "workspace_id": workspace_id,
+            "db_commit": snapshot.commit,
+            "scope": "issue",
+        });
+
+        match show_in_snapshot(snapshot, &selector) {
+            Ok(data) => Ok(DoltSuccess { context, data }),
+            Err(error) => Err(DoltFailure::with_context(context, error)),
+        }
+    })
 }
 
 fn show_in_snapshot(snapshot: &mut Snapshot, selector: &IssueSelector) -> Result<Value, HiveError> {

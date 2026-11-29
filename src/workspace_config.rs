@@ -1,3 +1,9 @@
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ScopeNeeds {
+    pub(crate) area: bool,
+    pub(crate) project: bool,
+}
+
 #[cfg(unix)]
 mod unix {
     use std::ffi::OsStr;
@@ -21,7 +27,7 @@ mod unix {
 
     mod bindings;
     #[cfg(target_os = "linux")]
-    pub(super) mod work_root;
+    pub(crate) mod work_root;
 
     const USER_CONFIG: &str = "config.yml";
     const DEFAULT_WORKSPACE: &str = "userdata";
@@ -235,7 +241,7 @@ mod unix {
             },
             area: None,
             resource: None,
-            work_root: None,
+            verify_runtime: false,
             dolt_target: Default::default(),
         };
         select(options, &args, format)
@@ -711,10 +717,10 @@ pub(crate) use unix::{Candidate, read_explicit, select_workspace, xdg_root};
 
 #[cfg(target_os = "linux")]
 pub(crate) use unix::verify_bootstrap_layout;
+#[cfg(target_os = "linux")]
+pub(crate) use unix::work_root::{record_output_preferences, resolve_records};
 
-use crate::cli::{
-    ArtifactListArgs, CommonOptions, ConfigScope, ConfigSetupArgs, ConfigShowArgs, Format,
-};
+use crate::cli::{CommonOptions, ConfigScope, ConfigSetupArgs, ConfigShowArgs, Format};
 use crate::error::HiveError;
 use serde_json::Value;
 
@@ -768,27 +774,6 @@ pub(crate) fn setup(
         (
             options.format.unwrap_or_default(),
             Err(work_root_unavailable()),
-        )
-    }
-}
-
-pub(crate) fn list_artifacts(
-    options: &CommonOptions,
-    args: &ArtifactListArgs,
-) -> (
-    Format,
-    Result<crate::dolt::DoltSuccess, Box<crate::dolt::DoltFailure>>,
-) {
-    #[cfg(target_os = "linux")]
-    return unix::work_root::list_artifacts(options, args);
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = args;
-        (
-            options.format.unwrap_or_default(),
-            Err(crate::dolt::DoltFailure::without_context(
-                work_root_unavailable(),
-            )),
         )
     }
 }

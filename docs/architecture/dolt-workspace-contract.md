@@ -127,9 +127,27 @@ With `--work-root`, Hive uses the specified directory if it contains the invocat
 
 Workspace precedence is explicit workspace, saved selection for that root, then the global default as a setup candidate. Setup requires the workspace to be supplied or confirmed. Area and Project come from explicit selectors or the saved selection for the same workspace. An explicit different workspace requires both scope selectors. CLI output selection takes precedence over the chosen global file and then the built-in default. A missing selection guides the operator to setup. Malformed settings, symlinks, cross-root copies, and descriptor mismatches fail without picking another root.
 
-`config show --scope work-root` reports active selectors, their sources, and the descriptor's policy revision. An offline report verifies the descriptor and leaves committed scope membership unverified. Supply the complete explicit endpoint for an owned snapshot check. `artifact list` uses the saved Project when `--scope` is omitted and requires the full explicit endpoint. The list verifies that endpoint against the selected registered root. The existing complete `--scope` invocation continues to use the explicit reader path.
+`config show --scope work-root` reports active selectors, their sources, and the descriptor's policy revision. An offline report verifies the descriptor and leaves committed scope membership unverified. Use `--verify-runtime` for an owned snapshot check that reports the current workspace UUID, database and loopback port. Supplied endpoint fields act as assertions. The previous complete explicit endpoint also remains available for verification.
 
 The files carry selection and presentation preferences. Roles, actors, credentials, endpoints and grants are excluded. The current Codex reader helper supplies process-scoped connection input. Verified host assignment enforcement belongs to [#132](https://github.com/mols3131d/hive-system/issues/132). A future verified host binding must constrain both saved and effective selections. Shared runtime argument resolution is tracked in [#131](https://github.com/mols3131d/hive-system/issues/131).
+
+#### Configured record commands
+
+On Linux, the commands below use registered resolution when explicitly given `--work-root`, when a required selector is omitted, or when a read selects a workspace explicitly. Without those conditions the complete legacy invocation retains its endpoint and scoped reader behavior. A configured call uses the current launch under the workspace lifecycle lock. A supplied UUID, database or port must match that launch. For diagnostics, inspect the selection with `config show --scope work-root` and add `--verify-runtime` to verify the endpoint. A stopped, unverified or mismatched run returns an error. Start a runtime only through the explicit lifecycle workflow.
+
+Configured calls select the output format from the CLI, the user settings, or the default before validating endpoint values. When an Issue Area or Project fails committed scope verification, the error identifies that input and its source. The diagnostic records the selected workspace and its source. The suggested work-root inspection uses the exact root and preserves explicit overrides. When the workspace was selected from saved settings, the command reads that selection from the same work root. Registered resolution returns `NOT_IMPLEMENTED` on other platforms.
+
+| Command | Configured selection | Explicit operation inputs |
+| --- | --- | --- |
+| `artifact list` | Workspace and the saved Project unless `--scope` supplies a direct scope. | Optional page and cursor. |
+| `artifact show` | Workspace. | Artifact ID and existing explicit scope coverage for each direct link. |
+| `artifact create` | Workspace and the Area selected by `--area` or the saved Area when `--if-match AREA=REV` indicates a link. | Kind, title, file, actor, request ID and evidence. For a linked create, supply the Area revision. Omitting the link selectors creates a standalone Artifact. |
+| `artifact update` | Workspace. | Artifact ID, selected Area for a linked record, revision, file, actor, request ID and evidence. |
+| `issue list`, `ready`, `blocked` | Workspace and the intersection of Area and Project. A supplied Area or Project replaces its matching field for the call. | Optional filters, page and cursor. Explicit `--all` selects the workspace without Area or Project flags. |
+| `issue show` | Workspace. | Exact Issue ID or number. |
+| `issue create`, `update`, `note` | Workspace and selected Area. | Existing contents, actor, request ID, evidence, and each command's record, revision and Claim requirements. |
+
+For a different explicit workspace, supply the scope that the command needs. The saved Area and Project apply only to their matching workspace. Settings do not create links, alter revisions, or authorize operations. Configured readers and writers use the existing private per-launch credentials in the Hive process. Legacy explicit reads continue to use the operator's scoped reader environment. Other commands retain their existing explicit selectors. [Further command coverage](https://github.com/mols3131d/hive-system/issues/131)
 
 ### Local Area and resource bindings
 

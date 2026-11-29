@@ -27,3 +27,6 @@ pub(crate) fn write(
 mod linux;
 #[cfg(target_os = "linux")]
 pub(super) use linux::{CreateResult, KIND, check_scope, verify_effect};
+
+#[cfg(target_os = "linux")]
+pub(super) use linux::write_resolved;

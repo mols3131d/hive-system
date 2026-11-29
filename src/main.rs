@@ -45,7 +45,7 @@ fn main() -> ExitCode {
 
 fn dispatch(invocation: Invocation) -> ExitCode {
     let name = &invocation.command_name;
-    let mut format = invocation.common.format.unwrap_or_default();
+    let format = invocation.common.format.unwrap_or_default();
     if let Command::Backup(command) = &invocation.command {
         let (format, result) = workspace_status::backup(&invocation.common, command);
         return match result {
@@ -92,17 +92,18 @@ fn dispatch(invocation: Invocation) -> ExitCode {
             Err(error) => output::failure(format, Some(name), None, error),
         };
     }
-    let result = match invocation.command {
-        Command::DoltArtifact(DoltArtifactCommand::List(args)) => {
-            if args.scope.is_none() {
-                let (selected_format, result) =
-                    workspace_config::list_artifacts(&invocation.common, &args);
-                format = selected_format;
-                result
-            } else {
-                dolt::artifact::list(&args)
-            }
+    {
+        let mut selected_format = format;
+        if let Some(result) = dolt::configured::dispatch(
+            &invocation.command,
+            &invocation.common,
+            &mut selected_format,
+        ) {
+            return finish_dolt(selected_format, name, result);
         }
+    }
+    let result = match invocation.command {
+        Command::DoltArtifact(DoltArtifactCommand::List(args)) => dolt::artifact::list(&args),
         Command::DoltArtifact(DoltArtifactCommand::Show(args)) => dolt::artifact::show(&args),
         Command::DoltArtifact(DoltArtifactCommand::Create(args)) => {
             dolt::artifact::create(&invocation.common, &args)
@@ -237,12 +238,20 @@ fn dispatch(invocation: Invocation) -> ExitCode {
             "This operation is unavailable.",
         ))),
     };
+    finish_dolt(format, name, result)
+}
+
+fn finish_dolt(
+    format: cli::Format,
+    name: &str,
+    result: Result<dolt::DoltSuccess, Box<dolt::DoltFailure>>,
+) -> ExitCode {
     match result {
         Ok(report) => {
             let status = output::success(format, name, Some(&report.context), &report.data);
             if status != ExitCode::SUCCESS {
                 let mut stderr = std::io::stderr().lock();
-                match name.as_str() {
+                match name {
                     "conversation export" => {
                         let _ = writeln!(
                             stderr,

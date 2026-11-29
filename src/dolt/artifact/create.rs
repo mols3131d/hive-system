@@ -223,7 +223,18 @@ pub(super) fn write(
     let workspace = crate::workspace_config::read_explicit(
         common.workspace.as_deref().expect("validated workspace"),
     )?;
-    let area = args.area.as_deref();
+    write_resolved(&workspace, target.into(), args, args.area.as_deref())
+}
+
+pub(in crate::dolt) fn write_resolved(
+    workspace: &crate::workspace_config::Candidate,
+    target: crate::workspace_status::RuntimeTarget<'_>,
+    args: &ArtifactCreateArgs,
+    area: Option<&str>,
+) -> Result<DoltSuccess, HiveError> {
+    if args.delegation_source.is_some() && area.is_none() {
+        return Err(invalid("Artifact delegation requires a linked Area."));
+    }
     let expected = match (
         area,
         args.if_match
@@ -270,7 +281,7 @@ pub(super) fn write(
             }
         },
     };
-    issue_writer::execute(&workspace, target, &create)
+    issue_writer::execute(workspace, target, &create)
 }
 
 impl Mutation for Create<'_> {

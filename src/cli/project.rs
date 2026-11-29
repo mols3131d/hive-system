@@ -148,6 +148,9 @@ pub(super) fn parse(
         let options =
             CommonArgs::from_arg_matches(leaf).map_err(|error| safe_parse_message(error.kind()))?;
         let common = root.resolve(options)?;
+        if common.work_root.is_some() {
+            return Err("This command does not accept --work-root.");
+        }
         let (_, project) = matches.subcommand().expect("matched project command");
         if writes {
             let command = ProjectWrite::from_arg_matches(project)
