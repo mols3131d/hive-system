@@ -135,6 +135,8 @@ The files carry selection and presentation preferences. Roles, actors, credentia
 
 On Linux, the commands below use registered resolution when explicitly given `--work-root`, when a required selector is omitted, or when a read selects a workspace explicitly. Without those conditions the complete legacy invocation retains its endpoint and scoped reader behavior. A configured call uses the current launch under the workspace lifecycle lock. A supplied UUID, database or port must match that launch. For diagnostics, inspect the selection with `config show --scope work-root` and add `--verify-runtime` to verify the endpoint. A stopped, unverified or mismatched run returns an error. Start a runtime only through the explicit lifecycle workflow.
 
+Configured calls select the output format from the CLI, the user settings, or the default before validating endpoint values. When an Issue Area or Project fails committed scope verification, the error identifies that input and its source. Use the work root, workspace, and overrides named in the diagnostic to inspect the affected selection. Registered resolution returns `NOT_IMPLEMENTED` on other platforms.
+
 | Command | Configured selection | Explicit operation inputs |
 | --- | --- | --- |
 | `artifact list` | Workspace and the saved Project unless `--scope` supplies a direct scope. | Optional page and cursor. |

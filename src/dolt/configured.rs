@@ -4,7 +4,7 @@ use crate::error::ErrorCode;
 use crate::error::HiveError;
 use crate::workspace_config::ScopeNeeds;
 #[cfg(target_os = "linux")]
-use crate::workspace_config::resolve_records;
+use crate::workspace_config::{record_output_preferences, resolve_records};
 #[cfg(target_os = "linux")]
 use crate::workspace_status::RuntimeTarget;
 
@@ -43,7 +43,12 @@ pub(crate) fn dispatch(
             },
             write,
         ),
-        Command::DoltArtifact(Update(args)) => (&args.target, None, ScopeNeeds::default(), write),
+        Command::DoltArtifact(Update(args)) => (
+            &args.target,
+            args.area.as_deref(),
+            ScopeNeeds::default(),
+            write,
+        ),
         Command::Issue(IssueCommand::Show(args)) => {
             (&args.target, None, ScopeNeeds::default(), read)
         }
@@ -101,6 +106,7 @@ pub(crate) fn dispatch(
     }
     #[cfg(target_os = "linux")]
     Some((|| {
+        record_output_preferences(common, format).map_err(DoltFailure::without_context)?;
         if let Command::DoltArtifact(List(args)) = command {
             artifact::validate_list(args).map_err(DoltFailure::without_context)?;
         }
@@ -110,15 +116,27 @@ pub(crate) fn dispatch(
         if let Command::Issue(IssueCommand::Show(args)) = command {
             issue::parse_selector(&args.issue).map_err(DoltFailure::without_context)?;
         }
-        let target = RuntimeTarget::registered(args).map_err(DoltFailure::without_context)?;
+        let target = RuntimeTarget::registered(args).map_err(|error| {
+            DoltFailure::without_context(error.with_input("dolt_target", "cli"))
+        })?;
         let selected =
-            resolve_records(common, area, needs, format).map_err(DoltFailure::without_context)?;
+            resolve_records(common, area, needs).map_err(DoltFailure::without_context)?;
         let workspace = &selected.workspace;
         let source = ReadSource::Owned(workspace, target);
-        let area = selected.area.as_deref();
+        let selected_area = selected.area.as_deref();
         let project = selected.project.as_deref();
+        let intersection =
+            selected
+                .area_ref()
+                .zip(selected.project_ref())
+                .map(|(area, project)| issue_list::Scope::AreaProject {
+                    area: area.id,
+                    project: project.id,
+                    area_source: area.source,
+                    project_source: project.source,
+                });
 
-        match command {
+        let result = match command {
             Command::DoltArtifact(List(args)) => {
                 let scope = args.scope.clone().unwrap_or_else(|| {
                     format!(
@@ -130,7 +148,7 @@ pub(crate) fn dispatch(
             }
             Command::DoltArtifact(Show(args)) => artifact::show_selected(args, source),
             Command::DoltArtifact(Create(args)) => {
-                artifact::create::write_resolved(workspace, target, args, area)
+                artifact::create::write_resolved(workspace, target, args, selected_area)
                     .map_err(DoltFailure::without_context)
             }
             Command::DoltArtifact(Update(args)) => {
@@ -143,54 +161,59 @@ pub(crate) fn dispatch(
                 common.project.as_ref(),
                 IssueView::List,
                 source,
-                area.zip(project),
+                intersection,
             ),
             Command::Issue(IssueCommand::Ready(args)) => issue_list::list_selected(
                 args,
                 common.project.as_ref(),
                 IssueView::Ready,
                 source,
-                area.zip(project),
+                intersection,
             ),
             Command::Issue(IssueCommand::Blocked(args)) => issue_list::list_selected(
                 args,
                 common.project.as_ref(),
                 IssueView::Blocked,
                 source,
-                area.zip(project),
+                intersection,
             ),
             Command::IssueCreate(args) => super::issue_create::write_resolved(
                 workspace,
                 target,
                 args,
-                area.expect("resolved Issue Area"),
+                selected_area.expect("resolved Issue Area"),
             )
             .map_err(DoltFailure::without_context),
             Command::IssueUpdate(args) => super::issue_update::write_resolved(
                 workspace,
                 target,
                 args,
-                area.expect("resolved Issue Area"),
+                selected_area.expect("resolved Issue Area"),
             )
             .map_err(DoltFailure::without_context),
             Command::IssueNote(args) => super::issue_note::write_resolved(
                 workspace,
                 target,
                 args,
-                area.expect("resolved Issue Area"),
+                selected_area.expect("resolved Issue Area"),
             )
             .map_err(DoltFailure::without_context),
             _ => unreachable!("only configured commands are selected"),
-        }
-    })().map_err(|mut failure| {
-        if matches!(
-            failure.error.code,
-            ErrorCode::AuthorityUnverified | ErrorCode::RuntimeUnavailable
-        ) {
-            failure.error.add_hint(
-                "Inspect the selected work root and sources with hive config show --scope work-root. Add --verify-runtime to check its registered endpoint.",
-            );
-        }
-        failure
-    }))
+        };
+        result.map_err(|mut failure| {
+            if matches!(
+                failure.error.code,
+                ErrorCode::AuthorityUnverified
+                    | ErrorCode::RuntimeUnavailable
+                    | ErrorCode::NotFound
+            ) {
+                selected.add_inspection(
+                    &mut failure.error,
+                    area,
+                    common.project.as_ref().map(|id| id.as_str()),
+                );
+            }
+            failure
+        })
+    })())
 }

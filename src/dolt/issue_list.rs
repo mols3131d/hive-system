@@ -23,11 +23,19 @@ const SORT: &str = "i.priority IS NULL ASC, i.priority ASC, i.created_at ASC, i.
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(tag = "kind", content = "id", rename_all = "snake_case")]
-enum Scope<'a> {
+pub(super) enum Scope<'a> {
     All,
     Area(&'a str),
     Project(&'a str),
-    AreaProject { area: &'a str, project: &'a str },
+    #[cfg(target_os = "linux")]
+    AreaProject {
+        area: &'a str,
+        project: &'a str,
+        #[serde(skip)]
+        area_source: &'static str,
+        #[serde(skip)]
+        project_source: &'static str,
+    },
 }
 
 #[derive(Serialize)]
@@ -71,7 +79,7 @@ pub(super) fn list_selected(
     project: Option<&ProjectId>,
     view: IssueView,
     source: ReadSource<'_>,
-    intersection: Option<(&str, &str)>,
+    intersection: Option<Scope<'_>>,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
     let query = Query::parse(args, project, intersection).map_err(DoltFailure::without_context)?;
     source.read(|snapshot, workspace_id| {
@@ -103,16 +111,11 @@ impl<'a> Query<'a> {
     fn parse(
         args: &'a IssueListArgs,
         project: Option<&'a ProjectId>,
-        intersection: Option<(&'a str, &'a str)>,
+        intersection: Option<Scope<'a>>,
     ) -> Result<Self, HiveError> {
         let invalid = |message| HiveError::new(ErrorCode::InvalidArgument, message);
-        let scope = if let Some((area, project)) = intersection {
-            if !is_uuid_v7(area) || !is_uuid_v7(project) {
-                return Err(invalid(
-                    "Use canonical lowercase UUIDv7 Area and Project IDs.",
-                ));
-            }
-            Scope::AreaProject { area, project }
+        let scope = if let Some(scope) = intersection {
+            scope
         } else {
             match (
                 args.all,
@@ -262,7 +265,8 @@ fn summary_rows(
         Scope::All => (None, None),
         Scope::Area(id) => (Some(id), None),
         Scope::Project(id) => (None, Some(id)),
-        Scope::AreaProject { area, project } => (Some(area), Some(project)),
+        #[cfg(target_os = "linux")]
+        Scope::AreaProject { area, project, .. } => (Some(area), Some(project)),
     };
     let mut predicates = Vec::new();
     let mut params = Vec::new();
@@ -356,9 +360,26 @@ fn verify_scope(snapshot: &mut Snapshot, scope: Scope<'_>) -> Result<(), HiveErr
         Scope::All => return Ok(()),
         Scope::Area(id) => ("areas", id),
         Scope::Project(id) => ("projects", id),
-        Scope::AreaProject { area, project } => {
-            verify_scope(snapshot, Scope::Area(area))?;
-            return verify_scope(snapshot, Scope::Project(project));
+        #[cfg(target_os = "linux")]
+        Scope::AreaProject {
+            area,
+            project,
+            area_source,
+            project_source,
+        } => {
+            return super::verify_scope_at(
+                snapshot,
+                None,
+                Some(super::ScopeRef {
+                    id: area,
+                    source: area_source,
+                }),
+                Some(super::ScopeRef {
+                    id: project,
+                    source: project_source,
+                }),
+            )
+            .map(|_| ());
         }
     };
     let rows: Vec<String> = snapshot.exec_rows(

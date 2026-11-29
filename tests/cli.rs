@@ -11,6 +11,12 @@ const PROJECT: &str = "project-fixture";
 const BOT: &str = "bot-fixture";
 const FILE: &str = "input-fixture.md";
 
+const CONFIGURED_SETUP_ERROR: (&str, i32) = if cfg!(target_os = "linux") {
+    ("INVALID_CONFIG", 2)
+} else {
+    ("NOT_IMPLEMENTED", 7)
+};
+
 const READ_COMMANDS: &[(&str, &[&str])] = &[
     ("validate", &["validate"]),
     ("issue show", &["issue", "show", "#1"]),
@@ -35,13 +41,21 @@ impl Sandbox {
     }
 
     fn run(&self, args: &[impl AsRef<std::ffi::OsStr> + std::fmt::Debug]) -> Output {
+        self.run_from(&self.0, args)
+    }
+
+    fn run_from(
+        &self,
+        directory: &std::path::Path,
+        args: &[impl AsRef<std::ffi::OsStr> + std::fmt::Debug],
+    ) -> Output {
         Command::new(env!("CARGO_BIN_EXE_hive"))
             .args(args)
             .env_clear()
             .env("HOME", &self.0)
             .env("XDG_CONFIG_HOME", &self.0)
             .env("APPDATA", &self.0)
-            .current_dir(&self.0)
+            .current_dir(directory)
             .output()
             .unwrap_or_else(|error| panic!("could not run hive {args:?}: {error}"))
     }
@@ -369,7 +383,12 @@ fn value_options_preserve_every_occurrence_at_each_command_depth() {
                 let args = [&["--json"], before, leaf, after].concat();
                 let output = sandbox.run(&args);
                 if command == "issue show" && option == "--workspace" {
-                    assert_json_failure(&output, &args, command, "NOT_FOUND", 3);
+                    let (code, status) = if cfg!(target_os = "linux") {
+                        ("NOT_FOUND", 3)
+                    } else {
+                        ("NOT_IMPLEMENTED", 7)
+                    };
+                    assert_json_failure(&output, &args, command, code, status);
                 } else {
                     assert_json_failure(&output, &args, command, "INVALID_ARGUMENT", 2);
                 }
@@ -498,12 +517,13 @@ fn issue_show_validates_explicit_target_and_selector() {
     }
 
     let missing_work_root = ["--json", "issue", "show", "#1"];
+    let (code, status) = CONFIGURED_SETUP_ERROR;
     assert_json_failure(
         &sandbox.run(&missing_work_root),
         &missing_work_root,
         "issue show",
-        "INVALID_CONFIG",
-        2,
+        code,
+        status,
     );
 
     for bad_selector in ["-1", "-1.5"] {
@@ -563,6 +583,7 @@ fn issue_show_validates_explicit_target_and_selector() {
 #[test]
 fn issue_queries_preserve_explicit_scopes_and_guide_missing_setup() {
     let sandbox = Sandbox::new();
+    let (setup_code, setup_status) = CONFIGURED_SETUP_ERROR;
     for view in ["list", "ready", "blocked"] {
         let command = format!("issue {view}");
         let leaf = sandbox.run(&["issue", view, "--help"]);
@@ -578,8 +599,8 @@ fn issue_queries_preserve_explicit_scopes_and_guide_missing_setup() {
             &sandbox.run(&missing_target),
             &missing_target,
             &command,
-            "INVALID_CONFIG",
-            2,
+            setup_code,
+            setup_status,
         );
 
         let target = [
@@ -595,31 +616,26 @@ fn issue_queries_preserve_explicit_scopes_and_guide_missing_setup() {
         ];
         let uuid = "01900000-0000-7000-8000-00000000000a";
         for (options, code) in [
-            ([].as_slice(), "INVALID_CONFIG"),
-            (&["--area", "root"], "INVALID_ARGUMENT"),
+            ([].as_slice(), (setup_code, setup_status)),
+            (&["--area", "root"], ("INVALID_ARGUMENT", 2)),
             (
                 &["--area", "01900000-0000-7000-8000-00000000000A"],
-                "INVALID_ARGUMENT",
+                ("INVALID_ARGUMENT", 2),
             ),
-            (&["--project", "project-slug"], "INVALID_ARGUMENT"),
-            (&["--all", "--area", uuid], "AMBIGUOUS_SCOPE"),
-            (&["--area", uuid, "--project", uuid], "AMBIGUOUS_SCOPE"),
-            (&["--all", "--project", uuid], "AMBIGUOUS_SCOPE"),
-            (&["--all", "--limit", "0"], "INVALID_ARGUMENT"),
-            (&["--all", "--limit", "101"], "INVALID_ARGUMENT"),
-            (&["--all", "--status", "TODO"], "INVALID_ARGUMENT"),
-            (&["--all", "--type", "Task"], "INVALID_ARGUMENT"),
-            (&["--all", "--priority", "-1"], "INVALID_ARGUMENT"),
-            (&["--all", "--project-root", "."], "INVALID_ARGUMENT"),
+            (&["--project", "project-slug"], ("INVALID_ARGUMENT", 2)),
+            (&["--all", "--area", uuid], ("AMBIGUOUS_SCOPE", 2)),
+            (&["--area", uuid, "--project", uuid], ("AMBIGUOUS_SCOPE", 2)),
+            (&["--all", "--project", uuid], ("AMBIGUOUS_SCOPE", 2)),
+            (&["--all", "--limit", "0"], ("INVALID_ARGUMENT", 2)),
+            (&["--all", "--limit", "101"], ("INVALID_ARGUMENT", 2)),
+            (&["--all", "--status", "TODO"], ("INVALID_ARGUMENT", 2)),
+            (&["--all", "--type", "Task"], ("INVALID_ARGUMENT", 2)),
+            (&["--all", "--priority", "-1"], ("INVALID_ARGUMENT", 2)),
+            (&["--all", "--project-root", "."], ("INVALID_ARGUMENT", 2)),
         ] {
             let args: Vec<_> = target.iter().chain(options).copied().collect();
             let output = sandbox.run(&args);
-            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(output.status.code(), Some(2), "{args:?} {report}");
-            assert_eq!(report["schema_version"], 2, "{args:?}");
-            assert_eq!(report["command"], command, "{args:?}");
-            assert_eq!(report["error"]["code"], code, "{args:?}");
-            assert!(output.stderr.is_empty(), "{args:?}");
+            assert_json_failure(&output, &args, &command, code.0, code.1);
         }
     }
 }
@@ -664,6 +680,78 @@ fn malformed_dolt_list_project_preserves_late_and_json_options() {
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8(output.stderr).unwrap().contains("UUIDv7"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn configured_early_errors_use_cli_global_and_legacy_output_preferences() {
+    let sandbox = Sandbox::new();
+    let global = sandbox.0.join("hive/config.yml");
+    let legacy = sandbox.0.join("hive/v2/config.yml");
+    fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    fs::write(&legacy, "version: 2\noutput:\n  format: json\n").unwrap();
+    let endpoint = ["issue", "list", "--port", "synthetic-invalid-port"];
+    let artifact = ["artifact", "list", "--limit", "0"];
+    for (args, command) in [(&endpoint, "issue list"), (&artifact, "artifact list")] {
+        let output = sandbox.run(args);
+        assert!(output.stderr.is_empty());
+        assert_json_failure(&output, args, command, "INVALID_ARGUMENT", 2);
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("synthetic-invalid-port"));
+    }
+
+    fs::write(&global, "version: 1\noutput:\n  format: text\n").unwrap();
+    let text = sandbox.run(&endpoint);
+    assert_eq!(text.status.code(), Some(2));
+    assert!(text.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&text.stderr).contains("port"));
+
+    fs::write(&global, "version: 1\noutput:\n  format: json\n").unwrap();
+    let selector = ["issue", "show", "synthetic-invalid-selector"];
+    assert_json_failure(
+        &sandbox.run(&selector),
+        &selector,
+        "issue show",
+        "INVALID_ARGUMENT",
+        2,
+    );
+
+    fs::write(&global, "version: 1\nunknown: true\n").unwrap();
+    let explicit = [&endpoint[..], &["--json"]].concat();
+    assert_json_failure(
+        &sandbox.run(&explicit),
+        &explicit,
+        "issue list",
+        "INVALID_ARGUMENT",
+        2,
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn configured_diagnostics_identify_invalid_ancestor_settings() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.0.join("work root's");
+    let child = root.join("child");
+    let settings = root.join(".local/hive");
+    fs::create_dir_all(&child).unwrap();
+    fs::create_dir_all(&settings).unwrap();
+    fs::write(
+        settings.join("hive.yml"),
+        "version: synthetic-private-value\n",
+    )
+    .unwrap();
+
+    let args = ["--json", "issue", "list"];
+    let output = sandbox.run_from(&child, &args);
+    assert_json_failure(&output, &args, "issue list", "INVALID_CONFIG", 2);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["error"]["input"]["source"], "ancestor");
+    let message = report["error"]["message"].as_str().unwrap();
+    let quoted_root = root.to_str().unwrap().replace('\'', "'\\''");
+    assert!(message.contains(&format!("--work-root '{quoted_root}'")));
+    assert!(!message.contains("/child"));
+    assert!(!message.contains("synthetic-private-value"));
+    assert!(output.stderr.is_empty());
 }
 
 #[test]
@@ -2901,14 +2989,17 @@ fn issue_note_requires_a_selected_workspace_and_a_progress_kind() {
         .iter_mut()
         .find(|arg| **arg == "transition")
         .unwrap() = "progress";
-    for (selected, code) in [(v2, "INVALID_ARGUMENT"), (no_workspace, "INVALID_CONFIG")] {
-        let output = sandbox.run(&selected);
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(output.status.code(), Some(2), "{report}");
-        assert_eq!(report["schema_version"], 2);
-        assert_eq!(report["command"], "issue note");
-        assert_eq!(report["error"]["code"], code);
-        assert!(report.get("data").is_none());
+    for (selected, (code, status)) in [
+        (v2, ("INVALID_ARGUMENT", 2)),
+        (no_workspace, CONFIGURED_SETUP_ERROR),
+    ] {
+        assert_json_failure(
+            &sandbox.run(&selected),
+            &selected,
+            "issue note",
+            code,
+            status,
+        );
     }
     sandbox.assert_empty();
 }
