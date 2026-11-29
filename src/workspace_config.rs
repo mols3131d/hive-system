@@ -246,6 +246,31 @@ mod unix {
         args: &ConfigShowArgs,
         format: &mut Format,
     ) -> Result<Selection, HiveError> {
+        let selected = select_inputs(options, args, format);
+        if args.resource.is_none() || options.format.is_some() {
+            return selected;
+        }
+        // Exact Resource lookups retain their selection diagnostics. Apply a
+        // readable output preference even when the selected workspace failed.
+        let user = read_user(absolute_env("HOME").as_deref());
+        if let Ok(Some(user)) = &user
+            && let Some(preferred) = user.format
+        {
+            *format = preferred;
+        }
+        selected.and_then(|mut selection| {
+            let user = user?;
+            selection.output_source = output_source(options, user.as_ref());
+            selection.user = user;
+            Ok(selection)
+        })
+    }
+
+    fn select_inputs(
+        options: &CommonOptions,
+        args: &ConfigShowArgs,
+        format: &mut Format,
+    ) -> Result<Selection, HiveError> {
         let resolved = matches!(args.target.scope, ConfigScope::Resolved);
         let workspace_error = |source, error| {
             if resolved {
@@ -293,8 +318,7 @@ mod unix {
             }
             Ok(user)
         };
-        // Implicit lookup errors use the configured format. Exact Resource
-        // lookup validates its binding before reading output preferences.
+        // Implicit lookup errors use the configured format.
         let format_from_user_early = options.format.is_none() && resource_root.is_none();
         let mut user = if format_from_user_early {
             read_user_for_report()?
@@ -365,9 +389,6 @@ mod unix {
             (candidate, "xdg-default")
         };
 
-        if options.format.is_none() && resource_root.is_some() && !needs_user_workspace {
-            user = read_user_for_report()?;
-        }
         if binding.is_none() {
             binding_user = None;
         }

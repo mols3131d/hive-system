@@ -85,31 +85,42 @@ impl WorkRoot {
                 break;
             }
         }
-        let current = Self::open(
-            &cwd,
-            if git_root.is_some() {
-                "git-worktree"
-            } else {
-                "current-directory"
-            },
-        )?;
-        if current.settings.is_some() || git_root == Some(cwd.as_path()) {
-            return Ok(current);
-        }
-        for ancestor in cwd.ancestors().skip(1) {
-            let root = Self::open(
-                ancestor,
-                if git_root.is_some() {
-                    "git-worktree"
-                } else {
-                    "ancestor"
-                },
-            )?;
-            if root.settings.is_some() || Some(ancestor) == git_root {
-                return Ok(root);
+        for ancestor in cwd.ancestors() {
+            let source = match git_root {
+                Some(_) => "git-worktree",
+                None if ancestor == cwd => "current-directory",
+                None => "ancestor",
+            };
+            // Probe the full name for existence only. A candidate is always
+            // opened with the descriptor-relative, no-follow checks.
+            match std::fs::symlink_metadata(ancestor.join(FILE)) {
+                Ok(_) => return Self::open(ancestor, source),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) => {}
+                Err(_) => {
+                    return Err(HiveError::new(
+                        ErrorCode::IoError,
+                        "Could not inspect the work-root settings path.",
+                    )
+                    .with_input("work_root", source));
+                }
+            }
+            if Some(ancestor) == git_root {
+                break;
             }
         }
-        Ok(current)
+        let (fallback, source) = git_root.map_or((cwd.as_path(), "current-directory"), |root| {
+            (root, "git-worktree")
+        });
+        validate_path(fallback)?;
+        Ok(Self {
+            directory: ScopedDirectory::open_absolute(fallback)?,
+            source,
+            settings: None,
+        })
     }
 
     fn saved(&self) -> Result<Saved, HiveError> {

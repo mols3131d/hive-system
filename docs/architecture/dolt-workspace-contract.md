@@ -123,7 +123,7 @@ On Linux, `hive config setup` saves an explicitly confirmed workspace, Area and 
 
 Keep this file out of version control. Setup creates private directories as needed, writes a private file atomically, and refuses to overwrite a selection. This operation leaves the data workspace and Git configuration alone.
 
-With `--work-root`, Hive uses the specified directory if it contains the invocation directory. Without it, Hive looks for the nearest saved selection above or at the invocation directory. Git searches stay within the nearest worktree, including linked worktrees. If no selection exists, Git uses that worktree root for setup guidance. Outside Git, the default for initial setup is the current directory. Use `--work-root` to establish a separate nested work root when an ancestor already has a selection.
+With `--work-root`, Hive uses the specified directory if it contains the invocation directory. Without it, Hive looks for the nearest saved selection above or at the invocation directory. Discovery skips directories without a settings file and checks the selected settings path without following symlinks. Git searches stay within the nearest worktree, including linked worktrees. If no selection exists, Git uses that worktree root for setup guidance. Outside Git, the default for initial setup is the current directory. Use `--work-root` to establish a separate nested work root when an ancestor already has a selection.
 
 Workspace precedence is explicit workspace, saved selection for that root, then the global default as a setup candidate. Setup requires the workspace to be supplied or confirmed. Area and Project come from explicit selectors or the saved selection for the same workspace. An explicit different workspace requires both scope selectors. CLI output selection takes precedence over the chosen global file and then the built-in default. A missing selection guides the operator to setup. Malformed settings, symlinks, cross-root copies, and descriptor mismatches fail without picking another root.
 
@@ -159,6 +159,7 @@ bindings:
 | `project_id` | string | Optional lowercase UUIDv7 matching an existing row in `projects`. |
 
 - Resolve a supplied resource root by exact canonical path. Otherwise choose the longest registered directory path containing the canonical invocation directory. Compare path components and refuse an ambiguous match. Obtain bindings only from the machine-local file.
+- Exact Resource lookups use a valid configured output format for both successful reports and selection errors. An explicit output format takes precedence.
 - A Resource may be linked to multiple Areas in `area_resources`. If neither CLI `--area` nor the binding specifies `area_id` and `resource_id` maps to more than one Area, return `AMBIGUOUS_SCOPE` with the bounded candidate Area IDs and slugs — **never silently choose**.
 - Local bindings are convenience data, never an authority grant or harness installation.
 

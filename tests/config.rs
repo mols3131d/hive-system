@@ -2191,3 +2191,67 @@ fn non_git_children_reuse_the_nearest_selection_without_crossing_worktree_bounda
     );
     assert!(!linked.join(".local").exists());
 }
+
+#[test]
+fn exact_legacy_resource_uses_configured_json_for_missing_workspace_and_success() {
+    let fixture = Sandbox::new();
+    let legacy = fixture.0.join("xdg/hive/v2/config.yml");
+    let workspace = fixture.0.join("missing");
+    write(
+        &legacy,
+        "version: 2\nworkspace: ../../../missing\noutput:\n  format: json\n",
+    );
+    let exact = ["config", "show", "--resource", "."];
+    for target in ["", "    workspace: ../../../missing\n"] {
+        let descriptor = workspace.join("hive-workspace.yml");
+        if descriptor.exists() {
+            fs::remove_file(&descriptor).unwrap();
+        }
+        write(
+            &legacy.with_file_name("bindings.yml"),
+            format!(
+                "version: 2\nbindings:\n  - path: ../../../invocation\n    resource_id: {RESOURCE}\n{target}"
+            ),
+        );
+        error(fixture.run(&exact), 3, "NOT_FOUND");
+        write(&descriptor, DESCRIPTOR);
+        let report = json(fixture.run(&exact), 0);
+        assert_eq!(report["data"]["sources"]["output_format"], "user");
+        assert_eq!(
+            report["data"]["workspace_root"],
+            workspace.to_str().unwrap()
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn non_git_discovery_skips_unrelated_links_and_rejects_a_linked_candidate() {
+    let fixture = Sandbox::new();
+    let parent = fixture.0.join("parent");
+    let child = parent.join("child");
+    let elsewhere = fixture.0.join("elsewhere");
+    fs::create_dir_all(&child).unwrap();
+    fs::create_dir(&elsewhere).unwrap();
+    symlink(&elsewhere, parent.join(".local")).unwrap();
+    let show = ["--json", "config", "show", "--scope", "work-root"];
+    let report = json(fixture.run_in(&child, &show), 2);
+    assert!(
+        report["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("hive config setup")
+    );
+    assert!(!child.join(".local").exists());
+
+    write(&elsewhere.join("hive/hive.yml"), "version: 1\n");
+    let report = json(fixture.run_in(&child, &show), 2);
+    assert_eq!(report["error"]["code"], "INVALID_CONFIG");
+    assert!(
+        report["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("within its directory")
+    );
+    assert!(!child.join(".local").exists());
+}
