@@ -263,14 +263,14 @@ fn show_soul(
     root: &Path,
     commit: &str,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
-    use crate::{config_git, config_v2};
+    use crate::{config_git, workspace_config};
 
     if !config_git::is_full_oid(commit) {
         return Err(invalid(
             "Supply a full Git commit object ID with --asset-commit.",
         ));
     }
-    let candidate = config_v2::read_explicit(root).map_err(DoltFailure::without_context)?;
+    let candidate = workspace_config::read_explicit(root).map_err(DoltFailure::without_context)?;
     let expected_id = target
         .workspace_id
         .as_deref()
@@ -301,7 +301,7 @@ fn soul_body<'a>(
     workspace_id: &str,
     bot: &BotMetadata,
 ) -> Result<&'a str, HiveError> {
-    use crate::config_file::parse_v2;
+    use crate::config_file::parse_strict_yaml;
     use serde_json::Map;
 
     let input = str::from_utf8(bytes)
@@ -327,8 +327,8 @@ fn soul_body<'a>(
         if matches!(line, "---\n" | "---\r\n" | "---") {
             let header = &contents[..offset];
             if !header.trim().is_empty() {
-                let fields: Map<String, Value> = parse_v2(header.as_bytes(), "Soul frontmatter")
-                    .map_err(|_| {
+                let fields: Map<String, Value> =
+                    parse_strict_yaml(header.as_bytes(), "Soul frontmatter").map_err(|_| {
                         HiveError::new(ErrorCode::InvalidRecord, "The Soul frontmatter is invalid.")
                     })?;
                 for (field, expected) in [

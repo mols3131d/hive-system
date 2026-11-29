@@ -36,11 +36,11 @@ Use an isolated synthetic workspace to exercise `config show`, `context resolve`
 
 ## Dolt workspace descriptor inspection
 
-On an isolated synthetic v2 workspace, use the read-only configuration command to check the descriptor and how the CLI selected it.
+On an isolated synthetic Dolt workspace, use the read-only configuration command to check the descriptor and how the CLI selected it.
 
 ```sh
 hive --json config show --scope workspace \
-  --workspace /example/hive-v2-userdata
+  --workspace /example/hive-userdata
 ```
 
 An explicit workspace takes precedence. Without one, the CLI uses the v2 user configuration or checks the v2 XDG data candidate. The report identifies the selected source and marks the committed Dolt identity and runtime as unverified. Continue to supply the explicit database, port, and expected workspace UUID for Dolt record commands. See the [v2 local file contract](../architecture/dolt-workspace-contract.md) for configuration and descriptor fields.
@@ -260,7 +260,7 @@ List pages contain Resource IDs, kinds, names, and revisions in ascending bytewi
 For the first Linux backup path, select a registered, stopped workspace with clean Dolt and Git revisions, quiesced asset editors, and no active claims or pending requests. Dolt 2.7.6 uses a clean `main` with an unconfigured local repository. Choose a new destination directory outside the workspace and runtime state.
 
 ```sh
-hive --json backup create --workspace /example/hive-v2-userdata \
+hive --json backup create --workspace /example/hive-userdata \
   --destination /example/backups/snapshot
 ```
 
@@ -284,7 +284,7 @@ The result is inactive. By default, the private `conversations/` directory is em
 On Linux, explicitly import UTF-8 Markdown for an active registered Queen in a running, owned workspace. Use exactly one of `--file PATH` and `--stdin`. Each successful import returns a fresh conversation ID and preserves the original body bytes in private local storage.
 
 ```sh
-hive --json conversation import --workspace /example/hive-v2-userdata \
+hive --json conversation import --workspace /example/hive-userdata \
   --database db --port 3307 --workspace-id 01900000-0000-7000-8000-000000000001 \
   --bot 01900000-0000-7000-8000-00000000000a --file /example/input/conversation.md
 ```
@@ -296,7 +296,7 @@ The selected Queen is verified in the committed registry under the exclusive wor
 Use an explicit workspace root, the same authenticated Dolt reader and target options, and exact lowercase UUIDv7 selectors for the Queen and conversation.
 
 ```sh
-hive --json conversation show --workspace /example/hive-v2-userdata \
+hive --json conversation show --workspace /example/hive-userdata \
   --database fixture_db --port 3307 --workspace-id 01900000-0000-7000-8000-000000000001 \
   --bot 01900000-0000-7000-8000-00000000000a --id 01900000-0000-7000-8000-00000000000b
 ```
@@ -306,7 +306,7 @@ The read returns validated metadata and the verbatim Markdown body for an active
 On Linux and macOS, list a Queen's published conversation metadata with the same explicit workspace and Dolt selection.
 
 ```sh
-hive --json conversation list --workspace /example/hive-v2-userdata \
+hive --json conversation list --workspace /example/hive-userdata \
   --database fixture_db --port 3307 --workspace-id 01900000-0000-7000-8000-000000000001 \
   --bot 01900000-0000-7000-8000-00000000000a --limit 25
 ```
@@ -316,7 +316,7 @@ List returns metadata in descending conversation UUID order for one active or re
 On Linux, export the validated Markdown body for an active or retired Queen to a new file. Supply `--destination PATH` as an absolute path or a path relative to the current directory. Its parent directory must already exist outside the selected workspace's `conversations/` tree. Hive refuses symlink traversal. Publication requires procfs and a local filesystem with `O_TMPFILE` support.
 
 ```sh
-hive --json conversation export --workspace /example/hive-v2-userdata \
+hive --json conversation export --workspace /example/hive-userdata \
   --database fixture_db --port 3307 --workspace-id 01900000-0000-7000-8000-000000000001 \
   --bot 01900000-0000-7000-8000-00000000000a --id 01900000-0000-7000-8000-00000000000b \
   --destination /example/exports/conversation.md

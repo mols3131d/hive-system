@@ -220,8 +220,9 @@ pub(super) fn write(
     args: &ArtifactCreateArgs,
 ) -> Result<DoltSuccess, HiveError> {
     let target = DoltTarget::parse(&args.target)?;
-    let workspace =
-        crate::config_v2::read_explicit(common.workspace.as_deref().expect("validated workspace"))?;
+    let workspace = crate::workspace_config::read_explicit(
+        common.workspace.as_deref().expect("validated workspace"),
+    )?;
     let area = args.area.as_deref();
     let expected = match (
         area,

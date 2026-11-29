@@ -24,9 +24,9 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::{DoltSuccess, Snapshot, is_uuid, unverified_authority};
 use crate::cli::{CommonOptions, ConversationSelectionArgs, DoltTargetArgs, is_slug};
-use crate::config_file::{MAX_FILE_BYTES, parse_v2, present, untagged};
-use crate::config_v2;
+use crate::config_file::{MAX_FILE_BYTES, parse_strict_yaml, present, untagged};
 use crate::error::{ErrorCode, HiveError};
+use crate::workspace_config;
 
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 // Two delimiter lines, each at most five bytes including CRLF.
@@ -80,7 +80,7 @@ enum Source {
 }
 
 struct Selection {
-    candidate: config_v2::Candidate,
+    candidate: workspace_config::Candidate,
     bot_slug: String,
     db_commit: String,
 }
@@ -117,7 +117,7 @@ fn select(
             "Supply an explicit --workspace.",
         )
     })?;
-    let candidate = config_v2::read_explicit(workspace)?;
+    let candidate = workspace_config::read_explicit(workspace)?;
     let workspace_id = candidate.workspace_id();
     if expected_id != workspace_id {
         return Err(unverified_authority(
@@ -358,9 +358,10 @@ fn validate_metadata(
     conversation_id: &str,
 ) -> Result<Metadata, HiveError> {
     let Tagged(metadata, None) =
-        parse_v2::<Tagged<Metadata>>(header.as_bytes(), "Conversation frontmatter").map_err(
-            |_| invalid("The conversation frontmatter contains invalid YAML or fields."),
-        )?
+        parse_strict_yaml::<Tagged<Metadata>>(header.as_bytes(), "Conversation frontmatter")
+            .map_err(|_| {
+                invalid("The conversation frontmatter contains invalid YAML or fields.")
+            })?
     else {
         return Err(invalid("The conversation frontmatter must be untagged."));
     };
@@ -649,7 +650,7 @@ mod tests {
         )
         .unwrap();
         let selection = Selection {
-            candidate: config_v2::read_explicit(&root.0.canonicalize().unwrap()).unwrap(),
+            candidate: workspace_config::read_explicit(&root.0.canonicalize().unwrap()).unwrap(),
             bot_slug: SLUG.to_owned(),
             db_commit: "synthetic-test-commit".to_owned(),
         };

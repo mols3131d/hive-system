@@ -139,8 +139,9 @@ pub(super) fn write(
     if !is_uuid(&args.request_id) || !workflow::valid_ref(&args.actor) {
         return Err(invalid("Supply a request UUID and an actor reference."));
     }
-    let workspace =
-        crate::config_v2::read_explicit(common.workspace.as_deref().expect("validated workspace"))?;
+    let workspace = crate::workspace_config::read_explicit(
+        common.workspace.as_deref().expect("validated workspace"),
+    )?;
     let decision: Decision<RetireEvidence> = issue_writer::read_decision(&args.evidence_file)?;
     let retire = Retire {
         args,

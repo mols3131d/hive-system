@@ -2,7 +2,7 @@
 description: "Use when implementing Dolt v2 tables, constraints, readiness queries and guarded mutations."
 ---
 
-# Dolt v2 Relational Schema
+# Dolt Relational Schema
 
 This relational design supports the adopted Dolt v2 development baseline. The MVP contract governs domain invariants. A workspace authority switch requires separate explicit operator approval. [Dolt v2 architecture](dolt-redesign.md), [MVP contract](dolt-mvp-contract.md).
 

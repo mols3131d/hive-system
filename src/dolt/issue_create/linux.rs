@@ -98,8 +98,9 @@ pub(super) fn write(
     args: &IssueCreateArgs,
 ) -> Result<DoltSuccess, HiveError> {
     let target = DoltTarget::parse(&args.target)?;
-    let workspace =
-        crate::config_v2::read_explicit(common.workspace.as_deref().expect("validated workspace"))?;
+    let workspace = crate::workspace_config::read_explicit(
+        common.workspace.as_deref().expect("validated workspace"),
+    )?;
     if !is_uuid_v7(&args.area) || !is_uuid(&args.request_id) || !workflow::valid_ref(&args.actor) {
         return Err(invalid(
             "Select an exact Area UUIDv7, a request UUID and an actor reference.",

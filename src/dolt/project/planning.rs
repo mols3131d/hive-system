@@ -168,8 +168,9 @@ pub(super) fn write(
 ) -> Result<DoltSuccess, HiveError> {
     let args = command.request();
     let target = DoltTarget::parse(&args.target)?;
-    let workspace =
-        crate::config_v2::read_explicit(common.workspace.as_deref().expect("validated workspace"))?;
+    let workspace = crate::workspace_config::read_explicit(
+        common.workspace.as_deref().expect("validated workspace"),
+    )?;
     if !is_uuid(&args.request_id) || !workflow::valid_ref(&args.actor) {
         return Err(invalid("Supply a request UUID and an actor reference."));
     }

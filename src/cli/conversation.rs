@@ -112,7 +112,7 @@ pub(super) fn parse(
         });
         return Some(Err(ParseFailure::Display(
             help.try_get_matches_from(args)
-                .expect_err("matched v2 conversation help"),
+                .expect_err("matched conversation help"),
         )));
     }
     let format = requested_format(Some(&matches), Some(leaf));

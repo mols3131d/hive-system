@@ -220,7 +220,7 @@ mod tests {
     use super::ErrorCode;
 
     #[test]
-    fn v1_error_codes_match_their_wire_names_and_exit_statuses() {
+    fn error_codes_match_their_wire_names_and_exit_statuses() {
         use ErrorCode::*;
 
         for (code, name, status) in [

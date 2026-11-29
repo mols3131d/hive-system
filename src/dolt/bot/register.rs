@@ -7,7 +7,6 @@ use time::OffsetDateTime;
 
 use crate::cli::{BotRegisterArgs, CommonOptions, is_slug};
 use crate::config_git::{PinnedAssets, is_full_lowercase_oid};
-use crate::config_v2::Candidate;
 use crate::dolt::{
     DoltSuccess, DoltTarget, Snapshot, context_workflow as workflow, is_uuid, is_uuid_v7,
     issue_writer::{
@@ -18,6 +17,7 @@ use crate::dolt::{
     receipt_history::{HistoricalReceipt, verify_delta},
 };
 use crate::error::{ErrorCode, HiveError};
+use crate::workspace_config::Candidate;
 
 use super::{BotMetadata, BotRow, COLUMNS, soul_body};
 
@@ -108,8 +108,9 @@ pub(super) fn write(
     if !is_uuid(&args.request_id) || !workflow::valid_ref(&args.actor) {
         return Err(invalid("Supply a request UUID and an actor reference."));
     }
-    let workspace =
-        crate::config_v2::read_explicit(common.workspace.as_deref().expect("validated workspace"))?;
+    let workspace = crate::workspace_config::read_explicit(
+        common.workspace.as_deref().expect("validated workspace"),
+    )?;
     let register = Register {
         args,
         workspace: &workspace,

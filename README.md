@@ -7,7 +7,7 @@ A personal collaboration system for an individual developer managing multiple AI
 > [!WARNING]
 > Hive is still under active development and is not ready for real-world use. Do not use it for actual workflows. Dogfooding by Hive developers is the only exception.
 
-Hive supports long-running development work, preserves useful context across sessions, and helps developers and agents exchange reports, briefings and discussion records. The v2 design covers Areas, Issues, Directives, Artifacts, registered Queens and private conversation history. Curated Bot Memory operations are deferred for MVP.
+Hive supports long-running development work, preserves useful context across sessions, and helps developers and agents exchange reports, briefings and discussion records. The Dolt design covers Areas, Issues, Directives, Artifacts, registered Queens and private conversation history. Curated Bot Memory operations are deferred for MVP.
 
 Hive is independent of IDEs, coding-agent runtimes and vendors, model providers, and Git hosting providers. It does not require changes to external projects. It is not a real-time inter-session messaging system or a multi-user collaboration platform.
 

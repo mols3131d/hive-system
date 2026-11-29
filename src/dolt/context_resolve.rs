@@ -128,11 +128,11 @@ fn preflight(
     role: ContextRole,
     budget: usize,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
-    use crate::{config_v2, local_path};
+    use crate::{local_path, workspace_config};
     use serde_json::json;
 
     let workspace =
-        config_v2::read_explicit(common.workspace.as_deref().expect("validated workspace"))
+        workspace_config::read_explicit(common.workspace.as_deref().expect("validated workspace"))
             .map_err(DoltFailure::without_context)?;
     if target.workspace_id != workspace.workspace_id() {
         return Err(DoltFailure::without_context(HiveError::new(

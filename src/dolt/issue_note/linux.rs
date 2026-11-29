@@ -28,8 +28,9 @@ pub(super) fn write(
     args: &IssueNoteArgs,
 ) -> Result<DoltSuccess, HiveError> {
     let target = DoltTarget::parse(&args.target)?;
-    let workspace =
-        crate::config_v2::read_explicit(common.workspace.as_deref().expect("validated workspace"))?;
+    let workspace = crate::workspace_config::read_explicit(
+        common.workspace.as_deref().expect("validated workspace"),
+    )?;
     let request = Request::read(args, workspace.workspace_id())?;
     let decision: Decision<NoteEvidence> = issue_writer::read_decision(&args.evidence_file)?;
     issue_writer::execute(&workspace, target, &Note { request, decision })

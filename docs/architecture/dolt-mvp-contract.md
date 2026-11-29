@@ -346,7 +346,7 @@ Before real dogfooding, verify the following minimal user-facing cases in dispos
 
 ### Execution defaults and decision gates
 
-Apply these v2 implementation defaults. No new service, agent runtime, event bus, RBAC subsystem or external project modifications.
+Apply these implementation defaults. No new service, agent runtime, event bus, RBAC subsystem or external project modifications.
 
 #### 1. Context and authorization
 
@@ -490,7 +490,7 @@ Use explicit verified binary/Skill installation and existing XDG precedence. Ini
 
 Implement in the delivery order in [#15](https://github.com/mols3131d/hive-system/issues/15), beginning with read-only schema and domain validation in #10. Use the [synthetic evidence (#24)](https://github.com/mols3131d/hive-system/pull/24) for the selected Rust/Dolt integration. Verify the implemented SQL constraints including NULL behavior, two-process lock/claim/graph races, version commit/rollback/crash reconciliation, Rust connectivity and native backup/restore. If a gate fails, isolate the failure and revise only that design or stop the affected work.
 
-Run A01–A14, A16 and A18–A21 for the adopted v2 baseline; A17 is proposed deferred beyond MVP alongside Bot curated Memory operations. Verify D01–D05 with synthetic files before real dogfooding, and leave native host verification to `#14`/`#20`. Same-UID hostile agent resistance is explicitly not an acceptance claim.
+Run A01–A14, A16 and A18–A21 for the adopted Dolt baseline; A17 is proposed deferred beyond MVP alongside Bot curated Memory operations. Verify D01–D05 with synthetic files before real dogfooding, and leave native host verification to `#14`/`#20`. Same-UID hostile agent resistance is explicitly not an acceptance claim.
 
 Verify the implemented workflow evidence, supported agent hosts, end-to-end operation under #14/#15 (and memory bounds only if curated memory is later enabled). Authority promotion and remote publication require separate explicit operator approval. Provider/harness authentication stays outside Hive.
 
@@ -501,14 +501,14 @@ Verify the implemented workflow evidence, supported agent hosts, end-to-end oper
 
 #### Issue `#34` impact and targeted ownership
 
-Preserve the adopted v2 baseline, pinned initial migration (`0001_initial.sql`), stable IDs, domain guards, and already-verified `#10` validation work. Track `#34` follow-ups in their owning issues without restarting the MVP:
+Preserve the adopted Dolt baseline, pinned initial migration (`0001_initial.sql`), stable IDs, domain guards, and already-verified `#10` validation work. Track `#34` follow-ups in their owning issues without restarting the MVP:
 
 | Issue | Impact / block status | Targeted ownership |
 | --- | --- | --- |
 | `#10` | Ready to complete verified Queen registry (`bots`) and applicable structural checks on pinned `0001_initial.sql` after design review (no new `bot_memories` MVP operational blocker). | Keep existing 24-table `0001_initial.sql` and fingerprint checks unchanged; validate `bots` as registered Queens (no role column) and preserve `bot_memories` table compatibility. |
 | `#20` | **Directly affected (committed Soul & context-exclusion gate; curated Memory ops proposed deferred).** | Own committed `SOUL.md` verification, host context exclusion (`README.md`/`AGENTS.md`), while curated Memory operations (`memories/LATEST.md`, `memories/core/`, `memories/references/`) are proposed deferred for MVP dogfooding. |
-| `#22` | **Reconciliation note only (do not reopen spike or rewrite `0001_initial.sql`).** | Record `#34` alignment against the adopted v2 baseline; keep the 24-table initial migration (including `bot_memories`), stable IDs, transaction/lock/receipt guards, and paired Dolt/Soul backup contract intact (do not add a premature conversation table to `0001_initial.sql`). |
+| `#22` | **Reconciliation note only (do not reopen spike or rewrite `0001_initial.sql`).** | Record `#34` alignment against the adopted Dolt baseline; keep the 24-table initial migration (including `bot_memories`), stable IDs, transaction/lock/receipt guards, and paired Dolt/Soul backup contract intact (do not add a premature conversation table to `0001_initial.sql`). |
 | `#14` | **Targeted Skill and native host-verification gate (after `#13`).** | Update distributable Rulesync Hive Skill for Queen–Overlord–Drone roles, Queen-only external writes guided by Directives, internal drafts by Overlord/Drone, native host orchestration, explicit user-selected Queen conversation import/read/export usage, and native host verification / host-enforced vs. procedural enforcement documentation. |
 | `#15` | **Acceptance tracking update (no roadmap restart).** | Keep `#10 -> #11 -> #12 -> #13 -> #14` dependency order; track `D01–D05` owners and synthetic-file verification before dogfooding (with native host verification in `#14`/`#20`), and mark `A17` as proposed deferred beyond MVP. |
 
-Coordinate v2 workspace contracts, templates and distributable Rulesync sources with their implementation in #10–#14. Use the reviewed v2 acceptance matrix and record exact-head delivery evidence in #15.
+Coordinate Dolt workspace contracts and distributable Rulesync sources with their implementation in #10–#14. Use the reviewed Dolt acceptance matrix and record exact-head delivery evidence in #15.

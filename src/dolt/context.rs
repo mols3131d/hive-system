@@ -419,7 +419,7 @@ fn limit(message: &str) -> HiveError {
 #[cfg(target_os = "linux")]
 pub(in crate::dolt) fn resolve_snapshot(
     snapshot: &mut Snapshot,
-    workspace: &crate::config_v2::Candidate,
+    workspace: &crate::workspace_config::Candidate,
     common: &crate::cli::CommonOptions,
     args: &crate::cli::ContextResolveArgs,
     asset_commit: &str,

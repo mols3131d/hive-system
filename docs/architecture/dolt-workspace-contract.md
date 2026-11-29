@@ -1,10 +1,10 @@
 ---
-description: "Use when implementing or verifying Dolt v2 workspace layout, descriptor, XDG configuration, local bindings, runtime state, or private Queen conversation storage."
+description: "Use when implementing or verifying Dolt workspace layout, descriptor, XDG configuration, local bindings, runtime state, or private Queen conversation storage."
 ---
 
-# Dolt v2 Workspace Layout and Local File Contract
+# Dolt Workspace Layout and Local File Contract
 
-This document specifies the Dolt v2 local filesystem layout, workspace descriptor, XDG configuration, local Area/resource bindings, canonical asset root, runtime state, and private Queen conversation storage for `#22`, `#18`, and `#20` against approved baseline `c66b3c50150e18426485d134de92c6b311dac125`. A workspace authority switch requires separate explicit operator approval.
+This document specifies the Dolt local filesystem layout, workspace descriptor, XDG configuration, local Area/resource bindings, canonical asset root, runtime state, and private Queen conversation storage for `#22`, `#18`, and `#20` against approved baseline `c66b3c50150e18426485d134de92c6b311dac125`. A workspace authority switch requires separate explicit operator approval.
 
 The Rust CLI supports [descriptor inspection](../development/README.md#dolt-workspace-descriptor-inspection), [inactive workspace initialization](../development/README.md#dolt-workspace-initialization), and [offline workspace status](#workspace-status).
 
@@ -32,11 +32,11 @@ Hive uses these Unix XDG and environment rules:
 
 ### Canonical workspace directory layout
 
-A v2 workspace root (`<workspace-root>/`) separates the nonsecret descriptor, authoritative Dolt store, Git-tracked Soul asset repository, and private local Queen conversations:
+A Dolt workspace root (`<workspace-root>/`) separates the nonsecret descriptor, authoritative Dolt store, Git-tracked Soul asset repository, and private local Queen conversations:
 
 ```text
 <workspace-root>/
-├── hive-workspace.yml          # Versioned nonsecret v2 workspace descriptor
+├── hive-workspace.yml          # Versioned nonsecret workspace descriptor
 ├── db/                         # Authoritative local Dolt database (never tracked in ordinary Git)
 ├── assets/                     # Canonical Git repository for Queen Soul files
 │   └── bots/
@@ -65,7 +65,7 @@ Configuration, binding, and descriptor files use strict parsing and safe-open gu
 
 ## Workspace descriptor (`hive-workspace.yml`)
 
-`<workspace-root>/hive-workspace.yml` is the required nonsecret marker for a v2 workspace.
+`<workspace-root>/hive-workspace.yml` is the required nonsecret marker for a Dolt workspace.
 
 ```yaml
 version: 2
@@ -79,11 +79,11 @@ policy_revision: c66b3c50150e18426485d134de92c6b311dac125
 | `version` | integer | Required; must equal `2`. Any other integer fails with `SCHEMA_INCOMPATIBLE`; non-integer fails with `INVALID_CONFIG`. |
 | `workspace_id` | string | Required immutable canonical lowercase UUID. Match the exact committed `workspace_meta.workspace_id` in `db/`. |
 | `schema_version` | integer | Required; must equal `1` for the pinned initial migration and match committed `schema_migrations.version` in `db/`. |
-| `policy_revision` | string | Required; 40-character lowercase hexadecimal `hive-system` commit SHA pinning the reviewed v2 policy revision. |
+| `policy_revision` | string | Required; 40-character lowercase hexadecimal `hive-system` commit SHA pinning the reviewed policy revision. |
 | `bootstrap_layout` | string | Optional. New installations write `dolt-native-v1`. A missing field preserves descriptor-only inspection behavior. Other values return `SCHEMA_INCOMPATIBLE`. |
 
 - Reject `hive-workspace.yml` if it contains credentials, machine-local paths, endpoints, bindings, or unknown fields.
-- Workspace initialization creates a private, nonsecret `.hive-init-publication-incomplete` sentinel before publishing workspace entries. V2 readers refuse any entry with this name in the root, including a symlink. Init clears the sentinel before final verification and installs the descriptor only after the checks and payload syncs pass. The descriptor move is the readiness event. For a descriptor with `bootstrap_layout`, readers take a nonblocking shared lock on the same directory, re-read the descriptor, and verify the layout. An active initializer at this point returns `CONCURRENT_CHANGE`.
+- Workspace initialization creates a private, nonsecret `.hive-init-publication-incomplete` sentinel before publishing workspace entries. Workspace readers refuse any entry with this name in the root, including a symlink. Init clears the sentinel before final verification and installs the descriptor only after the checks and payload syncs pass. The descriptor move is the readiness event. For a descriptor with `bootstrap_layout`, readers take a nonblocking shared lock on the same directory, re-read the descriptor, and verify the layout. An active initializer at this point returns `CONCURRENT_CHANGE`.
 - The native layout check requires real directories and nonempty regular files at `db/.dolt/repo_state.json`, `db/.dolt/noms/manifest`, and `assets/.git/HEAD`, plus real Git `objects/` and `refs/` directories. A missing or unsafe layout returns `INVALID_CONFIG`. The check confirms the storage layout. Committed database identity and committed asset contents require separate verification.
 - `workspace init --target EMPTY_DIR --register-runtime` opts the fresh workspace UUID into machine-local runtime registration. Init verifies the moved database UUID and exact initial commit, then installs the bounded `active-root.json` under the stable workspace-ID lock before publishing the descriptor. Init without the flag leaves local runtime state untouched. An existing UUID state directory is refused, including an incomplete one. If init is interrupted after reserving the UUID but before publishing the descriptor, the local state is preserved and the root remains unselectable.
 - The descriptor is required for workspace selection. Selection rejects a legacy `hive.yml` marker, and initialization refuses targets under an existing workspace marker.
@@ -97,7 +97,7 @@ Location: `$XDG_CONFIG_HOME/hive/v2/config.yml` (default `~/.config/hive/v2/conf
 
 ```yaml
 version: 2
-workspace: ~/work/hive-v2-userdata
+workspace: ~/work/hive-userdata
 output:
   format: json
 ```
@@ -105,12 +105,12 @@ output:
 | Field | Type | Requirement |
 | --- | --- | --- |
 | `version` | integer | Required; must equal `2`. |
-| `workspace` | string | Optional local path to the default v2 workspace root. |
+| `workspace` | string | Optional local path to the default Dolt workspace root. |
 | `output.format` | string | Optional; `text` or `json`. |
 
 ### Local Area and resource bindings
 
-V2 reads local Area and Resource bindings from the optional machine-local `$XDG_CONFIG_HOME/hive/v2/bindings.yml`. A binding maps a canonical resource directory to a registered Resource and optional scope. This also supports non-Git directories and keeps the binding file outside external projects. V1 continues to use its pinned project binding rules.
+Hive reads local Area and Resource bindings from the optional machine-local `$XDG_CONFIG_HOME/hive/v2/bindings.yml`. A binding maps a canonical resource directory to a registered Resource and optional scope. This also supports non-Git directories and keeps the binding file outside external projects.
 
 Example `$XDG_CONFIG_HOME/hive/v2/bindings.yml`:
 
@@ -118,7 +118,7 @@ Example `$XDG_CONFIG_HOME/hive/v2/bindings.yml`:
 version: 2
 bindings:
   - path: /example/non-git-docs
-    workspace: /example/hive-v2-userdata
+    workspace: /example/hive-userdata
     workspace_id: 0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b
     resource_id: 0195f1b2-4000-7000-8000-000000000010
     area_id: 0195f1b2-4000-7000-8000-000000000001
@@ -129,7 +129,7 @@ bindings:
 | --- | --- | --- |
 | `version` | integer | Required; must equal `2`. |
 | `path` | string | Required canonical local directory path. Reject duplicate paths after normalization with `INVALID_CONFIG`. |
-| `workspace` | string | Optional local path to the v2 workspace root; if omitted, resolves through `config.yml` `workspace` or fails if none applies. |
+| `workspace` | string | Optional local path to the Dolt workspace root; if omitted, resolves through `config.yml` `workspace` or fails if none applies. |
 | `workspace_id` | string | Optional canonical lowercase workspace UUID. When supplied, match the resolved workspace ID exactly. |
 | `resource_id` | string | Required lowercase UUIDv7 matching a registered row in `resources`. |
 | `area_id` | string | Optional lowercase UUIDv7 matching an Area linked to `resource_id` in `area_resources`. |
@@ -249,7 +249,7 @@ Recovery reports `confirmed` for a matching receipt introduced at clean HEAD. It
 
 ## Private Queen conversation file contract
 
-Preserved Queen conversations provide human recall outside Dolt and Git. `0001_initial.sql` adds no session table, and v2 maintains **no database table and no global index file** for conversations.
+Preserved Queen conversations provide human recall outside Dolt and Git. `0001_initial.sql` adds no session table, and Hive maintains **no database table and no global index file** for conversations.
 
 ### Naming and layout
 
@@ -330,7 +330,7 @@ All verification must run on isolated disposable directories using synthetic UUI
 
 | Boundary | Owning issue | Synthetic inputs | Required verification |
 | --- | --- | --- | --- |
-| XDG discovery | `#18` (`A01`) | A synthetic Dolt workspace and its v2 XDG config, with unset, empty, and relative XDG variables | Unset, empty, and relative XDG config and data variables fall back correctly; relative or unset `XDG_RUNTIME_DIR` uses loopback; missing `HOME` fails closed |
+| XDG discovery | `#18` (`A01`) | A synthetic Dolt workspace and its XDG config, with unset, empty, and relative XDG variables | Unset, empty, and relative XDG config and data variables fall back correctly; relative or unset `XDG_RUNTIME_DIR` uses loopback; missing `HOME` fails closed |
 | Precedence, bindings & provenance | `#18` (`A01`, `A11`) | Synthetic CLI flags, machine-local `bindings.yml` with Git and non-Git directories, `config.yml`, and XDG candidate | Order `cli > binding > user > xdg-default` with exact `sources.*` provenance; invalid CLI target refuses without fallback; a valid explicit workspace wins over a different directory binding without borrowing that binding’s scope; explicit Area and Project win over same-workspace defaults. Ambiguous scope returns `AMBIGUOUS_SCOPE`. Duplicate canonical binding paths return `INVALID_CONFIG`. A multi-Area Resource returns candidates. External project files and Git config remain untouched |
 | Strict YAML, paths & runtime state | `#18` (`A11`, `A14`) | Malformed YAML (unknown/duplicate keys, anchors, tags, `> 64 KiB`, non-UTF-8), symlinks escaping root, descriptor/DB `workspace_id` mismatch, and an inactive restored copy | Typed errors with redacted diagnostics; symlink traversal refused; `workspace_id` mismatch fails closed; `workspace_id`-keyed lock and `active-root.json` block writes to an inactive copy; no secrets or machine-local bindings in `hive-workspace.yml`, `db/`, `assets/`, or backup manifests |
 | Committed Soul & management exclusion | `#20` (`A06`, `A20`, `D03`) | Synthetic `assets/bots/<slug>/` with committed `SOUL.md`, dirty/untracked `SOUL.md`, optional `README.md`/`AGENTS.md`, and symlink escape | Dirty/untracked Soul and symlink escapes fail; management frontmatter stripped from Soul payload; optional `README.md`/`AGENTS.md` never required and strictly excluded from `context resolve` |

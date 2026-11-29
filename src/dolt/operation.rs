@@ -48,7 +48,7 @@ pub(crate) fn show(
                 "Supply a bounded nonempty actor reference.",
             )));
         }
-        let workspace = crate::config_v2::read_explicit(
+        let workspace = crate::workspace_config::read_explicit(
             common.workspace.as_deref().expect("validated workspace"),
         )
         .map_err(DoltFailure::without_context)?;
