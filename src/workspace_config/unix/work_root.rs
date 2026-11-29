@@ -367,12 +367,21 @@ impl Effective {
         if let Some(project) = project {
             overrides.push_str(&format!(" --project {project}"));
         }
+        let workspace = diagnostic_path(&self.workspace.root.path);
+        error.add_hint(&format!(
+            "The selected workspace is {workspace} (source {}).",
+            self.workspace_source,
+        ));
         if let Some(root) = &self.work_root
             && (self.saved_workspace || (area.is_some() && project.is_some()))
         {
             let root = diagnostic_path(root);
-            let workspace = diagnostic_path(&self.workspace.root.path);
-            error.add_hint(&format!("Inspect the selected inputs with hive config show --scope work-root --work-root {root} --workspace {workspace}{overrides} --json. Add --verify-runtime to check the registered endpoint."));
+            let workspace_override = if self.workspace_source == "cli" {
+                format!(" --workspace {workspace}")
+            } else {
+                String::new()
+            };
+            error.add_hint(&format!("Inspect the selected inputs with hive config show --scope work-root --work-root {root}{workspace_override}{overrides} --json. Add --verify-runtime to check the registered endpoint."));
         } else {
             if let Some(root) = &self.work_root {
                 error.add_hint(&format!(

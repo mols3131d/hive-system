@@ -754,6 +754,59 @@ fn configured_diagnostics_identify_invalid_ancestor_settings() {
     assert!(output.stderr.is_empty());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn configured_inspection_preserves_workspace_selection_source() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.0.join("work");
+    let child = root.join("nested");
+    let config = root.join(".local/hive");
+    let workspace = sandbox.0.join("workspace");
+    let id = "01900000-0000-7000-8000-000000000001";
+    fs::create_dir_all(&child).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir(&workspace).unwrap();
+    fs::write(
+        workspace.join("hive-workspace.yml"),
+        format!(
+            "version: 2\nworkspace_id: {id}\nschema_version: 1\npolicy_revision: \"{REVISION}\"\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        config.join("hive.yml"),
+        format!(
+            "version: 1\nwork_root: {}\nworkspace: {}\nworkspace_id: {id}\narea_id: {id}\nproject_id: {id}\n",
+            serde_json::json!(root),
+            serde_json::json!(workspace),
+        ),
+    )
+    .unwrap();
+
+    let workspace = workspace.to_str().unwrap();
+    for (source, flags, override_text) in [
+        ("work-root", &[][..], String::new()),
+        (
+            "cli",
+            &["--workspace", workspace][..],
+            format!(" --workspace '{workspace}'"),
+        ),
+    ] {
+        let args = [&["--json", "issue", "list"][..], flags].concat();
+        let output = sandbox.run_from(&child, &args);
+        assert_json_failure(&output, &args, "issue list", "AUTHORITY_UNVERIFIED", 7);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let message = report["error"]["message"].as_str().unwrap();
+        assert!(message.contains(&format!("'{workspace}' (source {source})")));
+        assert!(message.contains(&format!(
+            "hive config show --scope work-root --work-root '{}'{} --json.",
+            root.display(),
+            override_text,
+        )));
+        assert!(output.stderr.is_empty());
+    }
+}
+
 #[test]
 fn malformed_dolt_config_scope_preserves_late_and_json_options() {
     let sandbox = Sandbox::new();
