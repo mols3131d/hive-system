@@ -14,6 +14,8 @@ Find existing automation through the [scripts index](../../scripts/README.md). W
 
 ## Rust CLI
 
+Use the [WSL2 runbook](../guides/wsl2.md) for an isolated installed-CLI verification on Ubuntu, including restart, backup, and inactive restore.
+
 Install Rust through Rustup. The [toolchain file](../../rust-toolchain.toml) selects the compiler, rustfmt and Clippy for the checkout. Run the same locked checks used by [Rust CI](../../.github/workflows/rust.yml).
 
 ```sh
