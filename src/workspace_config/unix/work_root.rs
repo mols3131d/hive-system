@@ -200,7 +200,7 @@ fn diagnostic_path(path: &Path) -> String {
 
 fn work_root_error(mut error: HiveError, path: &Path, source: &'static str) -> HiveError {
     error.add_hint(&format!(
-        "Inspect the selected work root with hive config show --scope work-root --work-root {}.",
+        "Inspect the selected work root with hive config show --scope work-root --work-root {} --json.",
         diagnostic_path(path),
     ));
     if error.input.is_some() {
@@ -213,7 +213,7 @@ fn work_root_error(mut error: HiveError, path: &Path, source: &'static str) -> H
 fn workspace_inspection(workspace: &Path) -> String {
     let workspace = diagnostic_path(workspace);
     format!(
-        "Inspect the selected workspace with hive config show --scope workspace --workspace {workspace}. Check its registered launch with hive workspace status --workspace {workspace}."
+        "Inspect the selected workspace with hive config show --scope workspace --workspace {workspace} --json. Check its registered launch with hive workspace status --workspace {workspace} --json."
     )
 }
 
@@ -372,7 +372,7 @@ impl Effective {
         {
             let root = diagnostic_path(root);
             let workspace = diagnostic_path(&self.workspace.root.path);
-            error.add_hint(&format!("Inspect the selected inputs with hive config show --scope work-root --work-root {root} --workspace {workspace}{overrides}. Add --verify-runtime to check the registered endpoint."));
+            error.add_hint(&format!("Inspect the selected inputs with hive config show --scope work-root --work-root {root} --workspace {workspace}{overrides} --json. Add --verify-runtime to check the registered endpoint."));
         } else {
             if let Some(root) = &self.work_root {
                 error.add_hint(&format!(
