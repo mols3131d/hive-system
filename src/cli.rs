@@ -1235,7 +1235,10 @@ fn bot_commands(cli: clap::Command) -> clap::Command {
 }
 
 pub(crate) fn parse() -> Result<Invocation, ParseFailure> {
-    let args: Vec<_> = std::env::args_os().collect();
+    parse_args(std::env::args_os().collect())
+}
+
+pub(crate) fn parse_args(args: Vec<std::ffi::OsString>) -> Result<Invocation, ParseFailure> {
     // Global clap arguments propagate values across levels. Separate declarations
     // retain every occurrence at the root and at the selected leaf.
     let mut cli = command_tree();

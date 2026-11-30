@@ -121,6 +121,18 @@ pub(super) fn show_selected(
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
     let selector = parse_selector(&args.issue).map_err(DoltFailure::without_context)?;
     source.read(|snapshot, workspace_id| {
+        #[cfg(test)]
+        if let Some(scope) = crate::session_scope::scope() {
+            scope
+                .check_workspace(workspace_id)
+                .map_err(DoltFailure::without_context)?;
+            let result = show_bound(snapshot, &selector, &scope.project)
+                .map_err(DoltFailure::without_context)?;
+            return Ok(DoltSuccess {
+                context: json!({"workspace_id": workspace_id, "scope": "issue"}),
+                data: result,
+            });
+        }
         let context = json!({
             "workspace_id": workspace_id,
             "db_commit": snapshot.commit,
@@ -132,6 +144,56 @@ pub(super) fn show_selected(
             Err(error) => Err(DoltFailure::with_context(context, error)),
         }
     })
+}
+
+#[cfg(test)]
+fn show_bound(
+    snapshot: &mut Snapshot,
+    selector: &IssueSelector,
+    project: &str,
+) -> Result<Value, HiveError> {
+    use mysql::Value as SqlValue;
+
+    let (predicate, value) = match selector {
+        IssueSelector::Uuid(id) => ("CAST(i.id AS BINARY) = ?", SqlValue::from(id)),
+        IssueSelector::Number(number) => ("i.number = ?", SqlValue::from(*number)),
+    };
+    let rows: Vec<String> = snapshot.exec_rows(
+        |commit| {
+            let membership = crate::session_scope::single_project(commit);
+            format!("SELECT i.id FROM issues AS OF '{commit}' AS i WHERE {predicate} AND {membership} LIMIT 2")
+        },
+        (value, project, project),
+    )?;
+    let [id] = rows.as_slice() else {
+        return Err(not_found());
+    };
+    let meta = load_issue_meta(snapshot, &IssueSelector::Uuid(id.clone()))?;
+    let detail = load_issue_detail(snapshot, meta, MAX_INLINE_BYTES)?;
+    let mut diagnostics = Diagnostics::default();
+    validate_issue(&detail, &mut diagnostics);
+    if !diagnostics.items.is_empty() {
+        return Err(HiveError::new(
+            ErrorCode::InvalidRecord,
+            "The Issue record is invalid.",
+        ));
+    }
+    // Bound reads expose Issue fields only. Relationship and workflow
+    // references are separate disclosures and are outside this slice.
+    Ok(json!({"issue": {
+        "id": detail.id,
+        "number": detail.number,
+        "area_id": detail.area_id,
+        "title": detail.title,
+        "type": detail.kind,
+        "status": detail.status,
+        "priority": detail.priority,
+        "revision": detail.revision,
+        "created_at": detail.created_at,
+        "updated_at": detail.updated_at,
+        "body": detail.body,
+        "acceptance_criteria": detail.acceptance_criteria,
+    }}))
 }
 
 fn show_in_snapshot(snapshot: &mut Snapshot, selector: &IssueSelector) -> Result<Value, HiveError> {

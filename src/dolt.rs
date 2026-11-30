@@ -102,6 +102,12 @@ impl ReadSource<'_> {
     ) -> Result<DoltSuccess, Box<DoltFailure>> {
         match self {
             Self::Explicit(target) => {
+                #[cfg(test)]
+                if let Some(scope) = crate::session_scope::scope() {
+                    scope
+                        .check_workspace(target.workspace_id.as_deref().unwrap_or_default())
+                        .map_err(DoltFailure::without_context)?;
+                }
                 let (mut snapshot, workspace) =
                     Snapshot::open(target).map_err(DoltFailure::without_context)?;
                 query(&mut snapshot, &workspace, None)

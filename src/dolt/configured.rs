@@ -193,6 +193,12 @@ pub(crate) fn dispatch(
         let selected =
             resolve_records(common, area, needs).map_err(DoltFailure::without_context)?;
         let workspace = &selected.workspace;
+        #[cfg(test)]
+        if let Some(scope) = crate::session_scope::scope() {
+            scope
+                .check_workspace(workspace.workspace_id())
+                .map_err(DoltFailure::without_context)?;
+        }
         let source = ReadSource::Owned(workspace, target);
         let selected_area = selected.area.as_deref();
         let project = selected.project.as_deref();

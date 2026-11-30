@@ -2929,3 +2929,6 @@ fn stopped_create_recovery_fixture(
     fs::remove_file(&marker).unwrap();
     run(&start, 0);
 }
+
+#[path = "runtime/bound_issue.rs"]
+mod bound_issue;
