@@ -1088,10 +1088,34 @@ fn registered_lifecycle_scope_is_local_to_the_selected_workspace() {
         assert_eq!(inspect(), after);
 
         approve(&first_id, &first_area, &request, &revision);
+        let explicit = select(
+            Some(0),
+            &[
+                "--area",
+                &first_area,
+                "--workspace-id",
+                &first_id,
+                "--database",
+                "db",
+                "--port",
+                &ports[0],
+            ],
+            0,
+        );
+        assert_eq!(explicit["data"]["outcome"], "confirmed");
+        assert_eq!(explicit["context"]["workspace_id"], first_id);
+        assert_eq!(explicit["data"]["result"]["area_id"], first_area);
+        let explicit_state = inspect();
+        assert_eq!(explicit_state[1], after[1]);
+
         let default = select(None, &[], 0);
-        assert_eq!(default["context"]["workspace_id"], first_id);
-        assert_eq!(default["data"]["result"]["area_id"], first_area);
-        assert_eq!(inspect()[1], after[1]);
+        assert_eq!(default["data"]["outcome"], "replayed");
+        assert_eq!(default["data"]["result"], explicit["data"]["result"]);
+        assert_eq!(
+            default["data"]["confirmed_commit"],
+            explicit["data"]["confirmed_commit"]
+        );
+        assert_eq!(inspect(), explicit_state);
     }));
     if started_second {
         invoke(Some(1), &["workspace", "stop"], 0);
