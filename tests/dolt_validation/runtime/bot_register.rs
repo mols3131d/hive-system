@@ -54,6 +54,7 @@ fn bot_register_checks_soul_and_confirms_replays_and_recovers() {
     );
     write_soul("alpha", alpha.as_bytes());
     write_soul("beta", SOUL.as_bytes());
+    write_soul("fresh", SOUL.as_bytes());
     write_soul("retired", SOUL.as_bytes());
     write_soul("malformed", b"---\nrole: queen\n");
     write_soul("mismatch", b"---\nrole: drone\n---\nSynthetic\n");
@@ -136,22 +137,8 @@ fn bot_register_checks_soul_and_confirms_replays_and_recovers() {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let evidence_path = fixture.root.join("register-evidence.json");
         let register = |request: &str, slug: &str, revision: &str, case: &str, exit| {
-            let fp = hash(
-                json!([1, "bot.register", workspace_id, ACTOR, slug, NAME, revision])
-                    .to_string()
-                    .as_bytes(),
-            );
             let now = fixture_now();
-            let mut evidence = json!({
-                "version": 1, "operation": "bot.register", "workspace_id": workspace_id,
-                "request_id": request, "fingerprint": fp, "actor_ref": ACTOR,
-                "asset_revision": revision, "authorization_ref": "fixture-registration-approval",
-                "evidence_id": "fixture-evidence", "revision": "r1",
-                "source_ref": "fixture-source", "issuer_ref": "fixture-issuer",
-                "valid_from": fixture_timestamp(now - time::Duration::hours(1)),
-                "expires_at": fixture_timestamp(now + time::Duration::hours(1)),
-                "withdrawn": false,
-            });
+            let mut evidence = register_evidence(&workspace_id, request, slug, revision, now);
             match case {
                 "fingerprint" => evidence["fingerprint"] = json!("0".repeat(64)),
                 "actor" => evidence["actor_ref"] = json!("different-actor"),
@@ -338,12 +325,24 @@ fn bot_register_checks_soul_and_confirms_replays_and_recovers() {
             String::from_utf8(out.stdout).unwrap().trim().to_owned()
         };
         copy_git(&["init", "-q"]);
-        copy_git(&[
-            "commit",
-            "--allow-empty",
-            "-qm",
-            "Another workspace's assets",
-        ]);
+        let copy_soul_body = "another synthetic private Soul body";
+        let copy_soul = copy_assets.join("bots/fixture/SOUL.md");
+        fs::create_dir_all(copy_soul.parent().unwrap()).unwrap();
+        fs::write(&copy_soul, copy_soul_body).unwrap();
+        copy_git(&["add", "."]);
+        copy_git(&["commit", "-qm", "Another workspace's assets"]);
+        let copy_work_root = copy.root.join("work-root");
+        let copy_settings = copy_work_root.join(".local/hive/hive.yml");
+        fs::create_dir_all(copy_settings.parent().unwrap()).unwrap();
+        fs::write(
+            &copy_settings,
+            json!({
+                "version": 1, "work_root": copy_work_root, "workspace": copy_root,
+                "workspace_id": copy_id, "area_id": id(90), "project_id": id(91),
+            })
+            .to_string(),
+        )
+        .unwrap();
         let copy_asset = copy_git(&["rev-parse", "HEAD"]);
         let copy_listener = TcpListener::bind((HOST, 0)).unwrap();
         let copy_port = copy_listener.local_addr().unwrap().port().to_string();
@@ -372,6 +371,115 @@ fn bot_register_checks_soul_and_confirms_replays_and_recovers() {
         let copy_checks = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut copy_reader = connect_owned(&copy_state, &copy_port, "reader");
             let copy_before = storage_state(&mut copy_reader);
+            // Both runtimes are live. The new request and its approval target the
+            // selected workspace, but the explicit port belongs to the other launch.
+            let request = id(56);
+            let evidence =
+                register_evidence(&workspace_id, &request, "fresh", &asset, fixture_now());
+            let decision = json!({"decision": "allow", "evidence": evidence}).to_string();
+            fs::write(&evidence_path, &decision).unwrap();
+            for connection in [&mut reader, &mut copy_reader] {
+                let existing: Option<String> = connection
+                    .exec_first(
+                        "SELECT request_id FROM operation_receipts WHERE request_id = ?",
+                        (&request,),
+                    )
+                    .unwrap();
+                assert!(existing.is_none());
+            }
+
+            let files = [
+                assets.join(".git/index"),
+                assets.join("bots/fresh/SOUL.md"),
+                copy_assets.join(".git/index"),
+                copy_soul.clone(),
+                settings.clone(),
+                copy_settings.clone(),
+                evidence_path.clone(),
+            ];
+            let file_state = || files.each_ref().map(|file| fs::read(file).unwrap());
+            let before_files = file_state();
+            let before_git = [
+                git(&["rev-parse", "HEAD"]),
+                copy_git(&["rev-parse", "HEAD"]),
+            ];
+            let before_db = [storage_state(&mut reader), storage_state(&mut copy_reader)];
+            let output = invoke(&[
+                "bot",
+                "register",
+                "--work-root",
+                work_root.to_str().unwrap(),
+                "--port",
+                &copy_port,
+                "--slug",
+                "fresh",
+                "--name",
+                NAME,
+                "--asset-revision",
+                &asset,
+                "--actor",
+                ACTOR,
+                "--request-id",
+                &request,
+                "--evidence-file",
+                evidence_path.to_str().unwrap(),
+            ]);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let assert_private = |value: &str| {
+                assert!(!value.is_empty());
+                assert!(
+                    !stdout.contains(value) && !stderr.contains(value),
+                    "Rejection exposed private fixture data"
+                );
+            };
+            for state_root in [&state, &copy_state] {
+                for role in ["reader", "writer"] {
+                    let (user, password) = fixture_credentials(state_root, role);
+                    assert_private(&user);
+                    assert_private(password.trim());
+                }
+                assert!(!state_root.join("pending-request.json").exists());
+            }
+            for private in [
+                SOUL,
+                copy_soul_body,
+                &decision,
+                evidence["authorization_ref"].as_str().unwrap(),
+                evidence["evidence_id"].as_str().unwrap(),
+                evidence["fingerprint"].as_str().unwrap(),
+                evidence["source_ref"].as_str().unwrap(),
+                evidence["issuer_ref"].as_str().unwrap(),
+            ] {
+                assert_private(private);
+            }
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(output.status.code(), Some(7), "{report}");
+            assert_eq!(report["command"], "bot register");
+            assert_eq!(report["error"]["code"], "AUTHORITY_UNVERIFIED");
+            assert!(
+                report["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("The explicit target differs from the owned Dolt endpoint."),
+                "{report}"
+            );
+            assert_eq!(
+                [storage_state(&mut reader), storage_state(&mut copy_reader)],
+                before_db
+            );
+            assert_eq!(
+                [
+                    git(&["rev-parse", "HEAD"]),
+                    copy_git(&["rev-parse", "HEAD"])
+                ],
+                before_git
+            );
+            assert!(
+                file_state() == before_files,
+                "Rejection changed a fixture file"
+            );
+
             let wrong_endpoint = [&configured_show[..], &["--port", &copy_port]].concat();
             assert_eq!(
                 run(&wrong_endpoint, 7)["error"]["code"],
@@ -687,6 +795,30 @@ fn bot_register_checks_soul_and_confirms_replays_and_recovers() {
     if let Err(error) = result {
         std::panic::resume_unwind(error);
     }
+}
+
+fn register_evidence(
+    workspace_id: &str,
+    request: &str,
+    slug: &str,
+    revision: &str,
+    now: time::OffsetDateTime,
+) -> Value {
+    let fp = hash(
+        json!([1, "bot.register", workspace_id, ACTOR, slug, NAME, revision])
+            .to_string()
+            .as_bytes(),
+    );
+    json!({
+        "version": 1, "operation": "bot.register", "workspace_id": workspace_id,
+        "request_id": request, "fingerprint": fp, "actor_ref": ACTOR,
+        "asset_revision": revision, "authorization_ref": "fixture-registration-approval",
+        "evidence_id": "fixture-evidence", "revision": "r1",
+        "source_ref": "fixture-source", "issuer_ref": "fixture-issuer",
+        "valid_from": fixture_timestamp(now - time::Duration::hours(1)),
+        "expires_at": fixture_timestamp(now + time::Duration::hours(1)),
+        "withdrawn": false,
+    })
 }
 
 fn hash(bytes: &[u8]) -> String {
