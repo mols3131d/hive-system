@@ -19,7 +19,8 @@ mod runtime;
 #[cfg(target_os = "linux")]
 pub(crate) use runtime::{
     RuntimeTarget, WriterRuntime, require_local_filesystem, token, with_exclusive_owned_snapshot,
-    with_operation_snapshot, with_owned_snapshot, with_owned_target, with_writer_runtime,
+    with_operation_snapshot, with_owned_snapshot, with_owned_target, with_owned_target_then,
+    with_writer_runtime,
 };
 
 #[cfg(target_os = "linux")]

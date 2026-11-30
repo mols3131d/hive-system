@@ -46,11 +46,6 @@ pub(crate) struct ConversationImportArgs {
 
 impl ConversationImportArgs {
     fn validate(&self, common: &CommonOptions) -> Result<(), &'static str> {
-        if common.workspace.is_none() || !self.target.has_all() {
-            return Err(
-                "Conversation import requires --workspace, --workspace-id, --database, and --port.",
-            );
-        }
         if common.project.is_some() {
             return Err("Conversation import accepts only explicit workspace and Queen selection.");
         }
@@ -125,9 +120,6 @@ pub(super) fn parse(
         let options =
             CommonArgs::from_arg_matches(leaf).map_err(|error| safe_parse_message(error.kind()))?;
         let common = root.resolve(options)?;
-        if common.work_root.is_some() {
-            return Err("This command does not accept --work-root.");
-        }
         if action == "import" {
             let args = ConversationImportArgs::from_arg_matches(leaf)
                 .map_err(|error| safe_parse_message(error.kind()))?;
@@ -140,11 +132,6 @@ pub(super) fn parse(
         }
         let args = ConversationListArgs::from_arg_matches(leaf)
             .map_err(|error| safe_parse_message(error.kind()))?;
-        if common.workspace.is_none() || !args.target.has_all() {
-            return Err(
-                "Conversation list requires --workspace, --workspace-id, --database, and --port.",
-            );
-        }
         if common.project.is_some() {
             return Err("Conversation list accepts only explicit workspace and Queen selection.");
         }

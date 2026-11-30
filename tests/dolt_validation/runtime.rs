@@ -13,6 +13,8 @@ mod artifact_update;
 mod bot_register;
 #[path = "runtime/bot_retire.rs"]
 mod bot_retire;
+#[path = "runtime/conversation.rs"]
+mod conversation;
 #[path = "runtime/issue_dependency.rs"]
 mod issue_dependency;
 #[path = "runtime/issue_parent.rs"]

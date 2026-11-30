@@ -17,7 +17,7 @@ use crate::config_file::ScopedDirectory;
 use crate::dolt::{DoltSuccess, DoltTarget};
 use crate::error::{ErrorCode, HiveError};
 use crate::workspace_config;
-use crate::workspace_status::with_exclusive_owned_snapshot;
+use crate::workspace_status::{RuntimeTarget, with_exclusive_owned_snapshot};
 
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -37,9 +37,18 @@ pub(in crate::dolt) fn run(
         )
     })?;
     let candidate = workspace_config::read_explicit(workspace)?;
+    run_owned(&candidate, target.into(), args, bot_id)
+}
+
+pub(in crate::dolt) fn run_owned(
+    candidate: &workspace_config::Candidate,
+    target: RuntimeTarget<'_>,
+    args: &ConversationImportArgs,
+    bot_id: &str,
+) -> Result<DoltSuccess, HiveError> {
     let workspace_id = candidate.workspace_id();
     with_exclusive_owned_snapshot(
-        &candidate,
+        candidate,
         target,
         |snapshot| {
             let queens: Vec<(String, String, bool)> = snapshot.exec_rows(

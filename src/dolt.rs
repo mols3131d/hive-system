@@ -193,17 +193,7 @@ pub(crate) fn conversation_list(
     args: &ConversationListArgs,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
     let bot_id = conversation_selector(args.bot.as_deref(), "--bot")?;
-    let limit = args
-        .limit
-        .parse::<usize>()
-        .ok()
-        .filter(|limit| (1..=100).contains(limit))
-        .ok_or_else(|| {
-            DoltFailure::without_context(HiveError::new(
-                ErrorCode::InvalidArgument,
-                "Use a page size between 1 and 100.",
-            ))
-        })?;
+    let limit = conversation_limit(args)?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         conversation::list(common, args, bot_id, limit)
@@ -216,6 +206,19 @@ pub(crate) fn conversation_list(
             "Conversation listing is unavailable on this platform.",
         )))
     }
+}
+
+fn conversation_limit(args: &ConversationListArgs) -> Result<usize, Box<DoltFailure>> {
+    args.limit
+        .parse::<usize>()
+        .ok()
+        .filter(|limit| (1..=100).contains(limit))
+        .ok_or_else(|| {
+            DoltFailure::without_context(HiveError::new(
+                ErrorCode::InvalidArgument,
+                "Use a page size between 1 and 100.",
+            ))
+        })
 }
 
 fn conversation_selector<'a>(
@@ -346,6 +349,7 @@ pub(crate) fn is_database_name(database: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct DoltTarget<'a> {
     pub(crate) database: &'a str,
     pub(crate) port: NonZeroU16,

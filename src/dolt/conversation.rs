@@ -8,10 +8,13 @@ mod list;
 mod import;
 
 #[cfg(target_os = "linux")]
-pub(super) use import::run as import;
+pub(super) use import::{run as import, run_owned as import_owned};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) use list::run as list;
+
+#[cfg(target_os = "linux")]
+pub(super) use list::run_owned as list_owned;
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -22,7 +25,7 @@ use serde_saphyr::Tagged;
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use super::{DoltSuccess, Snapshot, is_uuid, unverified_authority};
+use super::{DoltSuccess, DoltTarget, Snapshot, is_uuid, unverified_authority};
 use crate::cli::{CommonOptions, ConversationSelectionArgs, DoltTargetArgs, is_slug};
 use crate::config_file::{MAX_FILE_BYTES, parse_strict_yaml, present, untagged};
 use crate::error::{ErrorCode, HiveError};
@@ -79,13 +82,14 @@ enum Source {
     Stdin,
 }
 
-struct Selection {
-    candidate: workspace_config::Candidate,
+struct Selection<'a> {
+    candidate: &'a workspace_config::Candidate,
+    endpoint: DoltTarget<'a>,
     bot_slug: String,
     db_commit: String,
 }
 
-impl Selection {
+impl Selection<'_> {
     fn context(&self) -> Value {
         json!({
             "workspace_id": self.candidate.workspace_id(),
@@ -96,11 +100,10 @@ impl Selection {
     }
 }
 
-fn select(
+fn explicit_workspace(
     common: &CommonOptions,
     target: &DoltTargetArgs,
-    bot_id: &str,
-) -> Result<Selection, HiveError> {
+) -> Result<workspace_config::Candidate, HiveError> {
     let expected_id = target
         .workspace_id
         .as_deref()
@@ -124,9 +127,15 @@ fn select(
             "The workspace descriptor identity does not match the expected UUID.",
         ));
     }
-    // The explicit root and endpoint are paired by portable identity for
-    // inspection. This does not establish which physical db/ serves the endpoint.
-    let (mut snapshot, _) = Snapshot::open(target)?;
+    Ok(candidate)
+}
+
+fn select<'a>(
+    candidate: &'a workspace_config::Candidate,
+    endpoint: DoltTarget<'a>,
+    snapshot: &mut Snapshot,
+    bot_id: &str,
+) -> Result<Selection<'a>, HiveError> {
     let queens: Vec<(String, String)> = snapshot.exec_rows(
         |commit| {
             format!(
@@ -152,8 +161,9 @@ fn select(
     };
     Ok(Selection {
         candidate,
+        endpoint,
         bot_slug: bot_slug.clone(),
-        db_commit: snapshot.commit,
+        db_commit: snapshot.commit.clone(),
     })
 }
 
@@ -164,8 +174,40 @@ pub(super) fn read(
     conversation_id: &str,
     destination: Option<&Path>,
 ) -> Result<DoltSuccess, HiveError> {
-    let selection = select(common, &args.target, bot_id)?;
-    let candidate = &selection.candidate;
+    // Explicit inspection permits copies with the same portable identity.
+    let candidate = explicit_workspace(common, &args.target)?;
+    let endpoint = DoltTarget::parse(&args.target)?;
+    let (mut snapshot, _) = Snapshot::open_target(endpoint)?;
+    let selection = select(&candidate, endpoint, &mut snapshot, bot_id)?;
+    let content = read_content(&selection, bot_id, conversation_id)?;
+    finish_read(&candidate, bot_id, conversation_id, destination, content)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn read_owned(
+    candidate: &workspace_config::Candidate,
+    target: crate::workspace_status::RuntimeTarget<'_>,
+    bot_id: &str,
+    conversation_id: &str,
+    destination: Option<&Path>,
+) -> Result<DoltSuccess, HiveError> {
+    crate::workspace_status::with_owned_target_then(
+        candidate,
+        target,
+        |snapshot, endpoint| {
+            let selection = select(candidate, endpoint, snapshot, bot_id)?;
+            read_content(&selection, bot_id, conversation_id)
+        },
+        |content| finish_read(candidate, bot_id, conversation_id, destination, content),
+    )
+}
+
+fn read_content(
+    selection: &Selection<'_>,
+    bot_id: &str,
+    conversation_id: &str,
+) -> Result<(Value, Metadata, String), HiveError> {
+    let candidate = selection.candidate;
     let workspace_id = candidate.workspace_id();
     let bot_slug = &selection.bot_slug;
     let filename = format!("{conversation_id}.md");
@@ -177,16 +219,23 @@ pub(super) fn read(
             HiveError::new(ErrorCode::NotFound, "The selected conversation is missing.")
         })?;
     let (metadata, body) = validate_file(&bytes, workspace_id, bot_id, bot_slug, conversation_id)?;
+    Ok((selection.context(), metadata, body.to_owned()))
+}
+
+fn finish_read(
+    candidate: &workspace_config::Candidate,
+    bot_id: &str,
+    conversation_id: &str,
+    destination: Option<&Path>,
+    (context, metadata, body): (Value, Metadata, String),
+) -> Result<DoltSuccess, HiveError> {
     let data = if let Some(destination) = destination {
         publish_export(&candidate.root.path, destination, body.as_bytes())?;
         json!({ "bot_id": bot_id, "conversation_id": conversation_id })
     } else {
         json!({ "metadata": metadata, "body": body })
     };
-    Ok(DoltSuccess {
-        context: selection.context(),
-        data,
-    })
+    Ok(DoltSuccess { context, data })
 }
 
 #[cfg(target_os = "linux")]
@@ -649,8 +698,14 @@ mod tests {
             ),
         )
         .unwrap();
+        let candidate = workspace_config::read_explicit(&root.0.canonicalize().unwrap()).unwrap();
         let selection = Selection {
-            candidate: workspace_config::read_explicit(&root.0.canonicalize().unwrap()).unwrap(),
+            candidate: &candidate,
+            endpoint: DoltTarget {
+                workspace_id: WORKSPACE,
+                database: "fixture",
+                port: 3306.try_into().unwrap(),
+            },
             bot_slug: SLUG.to_owned(),
             db_commit: "synthetic-test-commit".to_owned(),
         };

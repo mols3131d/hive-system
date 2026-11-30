@@ -495,6 +495,16 @@ pub(crate) fn with_owned_target<T>(
     target: RuntimeTarget<'_>,
     read: impl FnOnce(&mut Snapshot, DoltTarget<'_>) -> Result<T, HiveError>,
 ) -> Result<T, HiveError> {
+    with_owned_target_then(workspace, target, read, Ok)
+}
+
+/// Finish a read or publish its prepared result after rechecking the launch.
+pub(crate) fn with_owned_target_then<T, U>(
+    workspace: &Candidate,
+    target: RuntimeTarget<'_>,
+    read: impl FnOnce(&mut Snapshot, DoltTarget<'_>) -> Result<T, HiveError>,
+    finish: impl FnOnce(T) -> Result<U, HiveError>,
+) -> Result<U, HiveError> {
     with_owned_snapshot_inner(
         workspace,
         target,
@@ -510,7 +520,7 @@ pub(crate) fn with_owned_target<T>(
                 },
             )
         },
-        Ok,
+        finish,
     )
 }
 
@@ -532,9 +542,9 @@ pub(crate) fn with_operation_snapshot<'a, T>(
 
 /// Validate at a committed snapshot, then publish while still holding the
 /// lifecycle lock. All runtime and selection checks precede publication.
-pub(crate) fn with_exclusive_owned_snapshot<T, U>(
+pub(crate) fn with_exclusive_owned_snapshot<'a, T, U>(
     workspace: &Candidate,
-    target: DoltTarget<'_>,
+    target: impl Into<RuntimeTarget<'a>>,
     read: impl FnOnce(&mut Snapshot) -> Result<T, HiveError>,
     publish: impl FnOnce(T) -> Result<U, HiveError>,
 ) -> Result<U, HiveError> {
