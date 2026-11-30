@@ -1,4 +1,7 @@
-use crate::cli::{AreaCommand, Command, CommonOptions, DoltArtifactCommand, Format, IssueCommand};
+use crate::cli::{
+    AreaCommand, Command, CommonOptions, ContextCommand, DoltArtifactCommand, Format, IssueCommand,
+    OperationCommand,
+};
 use crate::error::ErrorCode;
 #[cfg(not(target_os = "linux"))]
 use crate::error::HiveError;
@@ -99,6 +102,18 @@ pub(crate) fn dispatch(
             ScopeNeeds::default(),
             write,
         ),
+        Command::Context(ContextCommand::Resolve(args)) => (
+            &args.target,
+            args.area.as_deref(),
+            ScopeNeeds::default(),
+            common.workspace.is_some(),
+        ),
+        Command::Operation(OperationCommand::Show(args)) => (
+            &args.target,
+            args.area.as_deref(),
+            ScopeNeeds::default(),
+            common.workspace.is_some(),
+        ),
         Command::Area(AreaCommand::Create(args)) => {
             (&args.target, None, ScopeNeeds::default(), write)
         }
@@ -164,6 +179,12 @@ pub(crate) fn dispatch(
                 });
 
         let result = match command {
+            Command::Context(ContextCommand::Resolve(args)) => {
+                super::context_resolve::resolve_registered(common, args, workspace, target)
+            }
+            Command::Operation(OperationCommand::Show(args)) => {
+                super::operation::show_registered(common, args, workspace, target)
+            }
             Command::DoltArtifact(List(args)) => {
                 let scope = args.scope.clone().unwrap_or_else(|| {
                     format!(

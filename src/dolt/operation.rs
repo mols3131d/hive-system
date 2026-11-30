@@ -9,6 +9,32 @@ pub(crate) fn show(
     common: &CommonOptions,
     args: &OperationShowArgs,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
+    show_inner(
+        common,
+        args,
+        #[cfg(target_os = "linux")]
+        None,
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn show_registered(
+    common: &CommonOptions,
+    args: &OperationShowArgs,
+    workspace: &crate::workspace_config::Candidate,
+    target: crate::workspace_status::RuntimeTarget<'_>,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
+    show_inner(common, args, Some((workspace, target)))
+}
+
+fn show_inner(
+    common: &CommonOptions,
+    args: &OperationShowArgs,
+    #[cfg(target_os = "linux")] registered: Option<(
+        &crate::workspace_config::Candidate,
+        crate::workspace_status::RuntimeTarget<'_>,
+    )>,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
     let request = exact_id(
         args.request_id.as_deref(),
         is_uuid,
@@ -35,6 +61,7 @@ pub(crate) fn show(
             "Operation inspection requires an explicit actor and current workflow evidence.",
         )));
     };
+    #[cfg(not(target_os = "linux"))]
     let target = DoltTarget::parse(&args.target).map_err(DoltFailure::without_context)?;
 
     #[cfg(target_os = "linux")]
@@ -42,16 +69,29 @@ pub(crate) fn show(
         use super::context_evidence::read_evidence_bytes;
         use super::context_workflow as workflow;
 
+        let target = match registered {
+            Some((_, target)) => target,
+            None => DoltTarget::parse(&args.target)
+                .map_err(DoltFailure::without_context)?
+                .into(),
+        };
         if !workflow::valid_ref(actor) {
             return Err(DoltFailure::without_context(HiveError::new(
                 ErrorCode::InvalidArgument,
                 "Supply a bounded nonempty actor reference.",
             )));
         }
-        let workspace = crate::workspace_config::read_explicit(
-            common.workspace.as_deref().expect("validated workspace"),
-        )
-        .map_err(DoltFailure::without_context)?;
+        let explicit;
+        let workspace = match registered {
+            Some((workspace, _)) => workspace,
+            None => {
+                explicit = crate::workspace_config::read_explicit(
+                    common.workspace.as_deref().expect("validated workspace"),
+                )
+                .map_err(DoltFailure::without_context)?;
+                &explicit
+            }
+        };
         let evidence = read_evidence_bytes(path, workflow::MAX_DECLARATION_BYTES)
             .map_err(DoltFailure::without_context)?;
         let selected = Selection {
@@ -62,7 +102,7 @@ pub(crate) fn show(
             invocation,
             evidence: &evidence,
         };
-        crate::workspace_status::with_operation_snapshot(&workspace, target, |snapshot, pending| {
+        crate::workspace_status::with_operation_snapshot(workspace, target, |snapshot, pending| {
             inspect(snapshot, workspace.policy_revision(), &selected, pending)
         })
         .map_err(DoltFailure::without_context)

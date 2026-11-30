@@ -27,6 +27,17 @@ pub(crate) fn resolve(
     preflight(common, args, target, role, budget)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn resolve_registered(
+    common: &CommonOptions,
+    args: &ContextResolveArgs,
+    workspace: &crate::workspace_config::Candidate,
+    target: crate::workspace_status::RuntimeTarget<'_>,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
+    let (role, budget) = selection(common, args).map_err(DoltFailure::without_context)?;
+    resolve_workspace(common, args, workspace, target, role, budget)
+}
+
 fn selection(
     common: &CommonOptions,
     args: &ContextResolveArgs,
@@ -128,8 +139,7 @@ fn preflight(
     role: ContextRole,
     budget: usize,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
-    use crate::{local_path, workspace_config};
-    use serde_json::json;
+    use crate::workspace_config;
 
     let workspace =
         workspace_config::read_explicit(common.workspace.as_deref().expect("validated workspace"))
@@ -140,6 +150,29 @@ fn preflight(
             "The descriptor identity differs from the explicit workspace ID.",
         )));
     }
+    resolve_workspace(
+        common,
+        args,
+        &workspace,
+        #[cfg(target_os = "linux")]
+        target.into(),
+        role,
+        budget,
+    )
+}
+
+#[cfg(unix)]
+fn resolve_workspace(
+    common: &CommonOptions,
+    args: &ContextResolveArgs,
+    workspace: &crate::workspace_config::Candidate,
+    #[cfg(target_os = "linux")] target: crate::workspace_status::RuntimeTarget<'_>,
+    role: ContextRole,
+    budget: usize,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
+    use crate::local_path;
+    use serde_json::json;
+
     let policy = local_path::current_dir()
         .and_then(|cwd| {
             local_path::resolve_path(
@@ -186,7 +219,7 @@ fn preflight(
         }
         #[cfg(target_os = "linux")]
         if let Some(asset_commit) = args.asset_commit.as_deref() {
-            return crate::workspace_status::with_owned_snapshot(&workspace, target, |snapshot| {
+            return crate::workspace_status::with_owned_snapshot(workspace, target, |snapshot| {
                 // Capture freshness only after the runtime lock, ownership
                 // checks and authenticated snapshot acquisition have succeeded.
                 let observed_at = observe_time()?;
@@ -197,7 +230,7 @@ fn preflight(
                     .unwrap_or_default();
                 super::issue::context::resolve_snapshot(
                     snapshot,
-                    &workspace,
+                    workspace,
                     common,
                     args,
                     asset_commit,
