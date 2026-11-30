@@ -24,7 +24,7 @@ pub(crate) fn write(
 pub(super) fn write_resolved(
     workspace: &crate::workspace_config::Candidate,
     target: crate::workspace_status::RuntimeTarget<'_>,
-    area: &str,
+    area: super::scope::ScopeRef<'_>,
     command: &Command,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
     linux::dispatch(

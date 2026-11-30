@@ -1359,6 +1359,8 @@ fn context_resolves_owned_snapshot_and_clean_asset_commit() {
         }
         command(&test_binary)
             .current_dir(&work_root)
+            .arg("--work-root")
+            .arg(&work_root)
             .args(configured)
             .output()
     };

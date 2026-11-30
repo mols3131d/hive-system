@@ -2570,6 +2570,7 @@ impl Command {
 
     fn validate(&self, common: &CommonOptions) -> Result<(), &'static str> {
         if common.work_root.is_some()
+            && self.issue_transition_args().is_none()
             && !matches!(
                 self,
                 Self::Config(_)

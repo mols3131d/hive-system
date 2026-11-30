@@ -886,13 +886,17 @@ fn registered_lifecycle_scope_is_local_to_the_selected_workspace() {
     let issue = id(103);
     let revision = id(4);
     let request = id(104);
+    let override_issue = id(107);
+    let override_area = id(3);
     let seed = format!(
         "{}
          INSERT INTO issues (id, number, area_id, title, type, status, revision,
               acceptance_criteria, created_at, updated_at)
          VALUES ('{issue}', 5, '{first_area}', 'Synthetic selection', 'task', 'backlog',
+              '{revision}', 'Criteria', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6)),
+                ('{override_issue}', 6, '{override_area}', 'Synthetic override', 'task', 'backlog',
               '{revision}', 'Criteria', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6));
-         UPDATE workspace_counters SET next_value = 6 WHERE name = 'issue_number';",
+         UPDATE workspace_counters SET next_value = 7 WHERE name = 'issue_number';",
         seed_sql(CASE_INSENSITIVE),
     );
     let first = Fixture::initialize(&seed);
@@ -974,10 +978,11 @@ fn registered_lifecycle_scope_is_local_to_the_selected_workspace() {
             })
         };
         let decision = first.root.join("selection.json");
-        let approve = |workspace: &str,
-                       area: &str,
-                       approved_request: &str,
-                       approved_revision: &str| {
+        let approve_issue = |issue: &str,
+                             workspace: &str,
+                             area: &str,
+                             approved_request: &str,
+                             approved_revision: &str| {
             let now = fixture_now();
             let payload = json!([
                 1,
@@ -1005,24 +1010,31 @@ fn registered_lifecycle_scope_is_local_to_the_selected_workspace() {
                 }
             }).to_string()).unwrap();
         };
-        let select = |workspace, overrides: &[&str], exit| {
+        let select_issue = |issue: &str, request: &str, workspace, overrides: &[&str], exit| {
             let expected = format!("{issue}={revision}");
             let mut args = vec![
                 "issue",
                 "select",
-                &issue,
+                issue,
                 "--actor",
                 ACTOR,
                 "--if-match",
                 &expected,
                 "--request-id",
-                &request,
+                request,
                 "--evidence-file",
                 decision.to_str().unwrap(),
             ];
             args.extend_from_slice(overrides);
             invoke(workspace, &args, exit)
         };
+        let approve = |workspace: &str, area: &str, req: &str, rev: &str| {
+            approve_issue(&issue, workspace, area, req, rev)
+        };
+        let select = |workspace, overrides: &[&str], exit| {
+            select_issue(&issue, &request, workspace, overrides, exit)
+        };
+        let evidence_message = "The current workflow evidence is unavailable, stale, or withdrawn.";
         let before = inspect();
         approve(&second_id, &second_area, &request, &revision);
         assert_eq!(select(Some(1), &[], 2)["error"]["input"]["kind"], "area");
@@ -1035,18 +1047,46 @@ fn registered_lifecycle_scope_is_local_to_the_selected_workspace() {
             (&second_id, &second_area, &request, &id(106)),
         ] {
             approve(workspace, area, approved_request, approved_revision);
-            assert_eq!(
-                select(Some(1), &["--area", &second_area], 7)["error"]["code"],
-                "AUTHORITY_UNVERIFIED"
+            let refusal = select(Some(1), &["--area", &second_area], 7);
+            assert_eq!(refusal["error"]["code"], "AUTHORITY_UNVERIFIED");
+            assert!(
+                refusal["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(evidence_message)
             );
+            assert!(refusal["error"].get("input").is_none());
             assert_eq!(inspect(), before);
         }
         let non_owner = id(3);
         approve(&second_id, &non_owner, &request, &revision);
+        let refusal = select(Some(1), &["--area", &non_owner], 2);
+        assert_eq!(refusal["error"]["code"], "INVALID_ARGUMENT");
         assert_eq!(
-            select(Some(1), &["--area", &non_owner], 7)["error"]["code"],
-            "AUTHORITY_UNVERIFIED"
+            refusal["error"]["message"],
+            "The selected Area must match the Issue's owning Area."
         );
+        assert_eq!(
+            refusal["error"]["input"],
+            json!({"kind": "area", "source": "cli"})
+        );
+        assert_eq!(inspect(), before);
+        let legacy = select(
+            Some(1),
+            &[
+                "--area",
+                &non_owner,
+                "--workspace-id",
+                &second_id,
+                "--database",
+                "db",
+                "--port",
+                &ports[1],
+            ],
+            7,
+        );
+        assert_eq!(legacy["error"]["code"], "AUTHORITY_UNVERIFIED");
+        assert_eq!(legacy["error"]["message"], evidence_message);
         assert_eq!(inspect(), before);
 
         approve(&second_id, &second_area, &request, &revision);
@@ -1108,7 +1148,8 @@ fn registered_lifecycle_scope_is_local_to_the_selected_workspace() {
         let explicit_state = inspect();
         assert_eq!(explicit_state[1], after[1]);
 
-        let default = select(None, &[], 0);
+        let root_args = ["--work-root", work_root.to_str().unwrap()];
+        let default = select(None, &root_args, 0);
         assert_eq!(default["data"]["outcome"], "replayed");
         assert_eq!(default["data"]["result"], explicit["data"]["result"]);
         assert_eq!(
@@ -1116,6 +1157,42 @@ fn registered_lifecycle_scope_is_local_to_the_selected_workspace() {
             explicit["data"]["confirmed_commit"]
         );
         assert_eq!(inspect(), explicit_state);
+
+        let override_request = id(108);
+        approve_issue(
+            &override_issue,
+            &first_id,
+            &first_area,
+            &override_request,
+            &revision,
+        );
+        let wrong_default = select_issue(&override_issue, &override_request, None, &root_args, 2);
+        assert_eq!(
+            wrong_default["error"]["input"],
+            json!({"kind": "area", "source": "work-root"})
+        );
+        assert_eq!(
+            wrong_default["error"]["message"],
+            "The selected Area must match the Issue's owning Area."
+        );
+        assert_eq!(inspect(), explicit_state);
+        approve_issue(
+            &override_issue,
+            &first_id,
+            &override_area,
+            &override_request,
+            &revision,
+        );
+        let overridden = select_issue(
+            &override_issue,
+            &override_request,
+            None,
+            &[root_args[0], root_args[1], "--area", &override_area],
+            0,
+        );
+        assert_eq!(overridden["data"]["outcome"], "confirmed");
+        assert_eq!(overridden["data"]["result"]["area_id"], override_area);
+        assert_eq!(inspect()[1], explicit_state[1]);
     }));
     if started_second {
         invoke(Some(1), &["workspace", "stop"], 0);

@@ -245,7 +245,7 @@ pub(crate) fn dispatch(
                 super::issue_transition::write_resolved(
                     workspace,
                     target,
-                    selected_area.expect("resolved Issue Area"),
+                    selected.area_ref().expect("resolved Issue Area"),
                     command,
                 )
             }

@@ -29,7 +29,7 @@ use super::super::{
     read_error,
     receipt_history::{HistoricalReceipt, valid_sha256, verify_delta},
     records::{IssueStatus, is_issue_type},
-    scope::{require_active_area, require_active_area_at},
+    scope::{ScopeRef, require_active_area, require_active_area_at},
 };
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
@@ -521,6 +521,7 @@ impl Request<'_> {
 }
 
 struct Transition<'a> {
+    area_source: Option<&'static str>,
     request: Request<'a>,
     fingerprint: String,
     decision: Decision<Evidence>,
@@ -532,7 +533,7 @@ pub(super) enum Selection<'a> {
     Resolved {
         workspace: &'a Candidate,
         target: RuntimeTarget<'a>,
-        area: &'a str,
+        area: ScopeRef<'a>,
     },
 }
 
@@ -740,20 +741,20 @@ fn execute(
     input: Input<'_>,
 ) -> Result<DoltSuccess, HiveError> {
     let explicit_workspace;
-    let (workspace, target, area) = match selection {
+    let (workspace, target, area, area_source) = match selection {
         Selection::Explicit(common) => {
             let target = DoltTarget::parse(&args.target)?;
             explicit_workspace = crate::workspace_config::read_explicit(
                 common.workspace.as_deref().expect("validated workspace"),
             )?;
             let area = args.area.as_deref().expect("explicit Area");
-            (&explicit_workspace, target.into(), area)
+            (&explicit_workspace, target.into(), area, None)
         }
         Selection::Resolved {
             workspace,
             target,
             area,
-        } => (workspace, target, area),
+        } => (workspace, target, area.id, Some(area.source)),
     };
     if !is_uuid_v7(area)
         || !is_uuid_v7(&args.issue)
@@ -840,6 +841,7 @@ fn execute(
         reason_sha256: reason_sha256.as_deref(),
     };
     let transition = Transition {
+        area_source,
         fingerprint: request.fingerprint(),
         request,
         decision,
@@ -899,10 +901,13 @@ impl Mutation for Transition<'_> {
             },
             (self.request.issue,),
         )?;
-        if matches!(owners.as_slice(), [owner] if owner == self.request.area) {
-            Ok(())
-        } else {
-            Err(workflow::unverified())
+        match (owners.as_slice(), self.area_source) {
+            ([owner], _) if owner == self.request.area => Ok(()),
+            ([_], Some(source)) => Err(invalid(
+                "The selected Area must match the Issue's owning Area.",
+            )
+            .with_input("area", source)),
+            _ => Err(workflow::unverified()),
         }
     }
 
