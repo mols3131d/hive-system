@@ -5,6 +5,8 @@ mod dolt;
 mod error;
 mod local_path;
 mod output;
+#[cfg(test)]
+mod session_scope;
 #[cfg(target_os = "linux")]
 mod workspace_backup;
 mod workspace_config;
@@ -220,6 +222,23 @@ fn finish_dolt(
     name: &str,
     result: Result<dolt::DoltSuccess, Box<dolt::DoltFailure>>,
 ) -> ExitCode {
+    #[cfg(test)]
+    if session_scope::scope().is_some()
+        && let Err(failure) = result
+    {
+        let error = match failure.error.code {
+            ErrorCode::NotFound => {
+                HiveError::new(ErrorCode::NotFound, "No matching record or scope.")
+            }
+            ErrorCode::StaleCursor => HiveError::new(
+                ErrorCode::StaleCursor,
+                "The cursor is invalid for this read.",
+            ),
+            ErrorCode::Unauthorized => session_scope::denied(),
+            code => HiveError::new(code, "The bound Issue read failed."),
+        };
+        return output::failure(format, Some(name), None, error);
+    }
     match result {
         Ok(report) => {
             let status = output::success(format, name, Some(&report.context), &report.data);

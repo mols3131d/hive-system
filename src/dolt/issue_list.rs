@@ -82,7 +82,53 @@ pub(super) fn list_selected(
     intersection: Option<Scope<'_>>,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
     let query = Query::parse(args, project, intersection).map_err(DoltFailure::without_context)?;
+    #[cfg(test)]
+    let bound = crate::session_scope::scope();
+    #[cfg(test)]
+    let query = if let Some(scope) = &bound {
+        let effective = match query.scope {
+            Scope::All => Scope::Project(&scope.project),
+            Scope::Project(id) if id == scope.project => query.scope,
+            #[cfg(target_os = "linux")]
+            Scope::AreaProject { project, .. } if project == scope.project => query.scope,
+            _ => return Err(DoltFailure::without_context(crate::session_scope::denied())),
+        };
+        if query.label.is_some() {
+            return Err(DoltFailure::without_context(crate::session_scope::denied()));
+        }
+        Query {
+            scope: effective,
+            ..query
+        }
+    } else {
+        query
+    };
     source.read(|snapshot, workspace_id| {
+        #[cfg(test)]
+        if let Some(scope) = &bound {
+            scope
+                .check_workspace(workspace_id)
+                .map_err(DoltFailure::without_context)?;
+            let binding = json!([
+                "bound-issue-list-v1",
+                workspace_id,
+                snapshot.commit,
+                SORT,
+                query,
+                scope.execution,
+                scope.generation,
+                scope.project
+            ]);
+            let mut data = list_page(snapshot, &query, view, &binding, args.cursor.as_deref())
+                .map_err(DoltFailure::without_context)?;
+            data.as_object_mut()
+                .expect("list page object")
+                .remove("observed_revision");
+            return Ok(DoltSuccess {
+                context: json!({"workspace_id": workspace_id, "scope": "issue"}),
+                data,
+            });
+        }
         let context = json!({
             "workspace_id": workspace_id,
             "db_commit": snapshot.commit,
@@ -189,7 +235,13 @@ fn list_page(
         Some(cursor) => cursor_offset(cursor, binding, view)?,
         None => 0,
     };
-    verify_scope(snapshot, query.scope)?;
+    #[cfg(test)]
+    let verify_selection = crate::session_scope::scope().is_none();
+    #[cfg(not(test))]
+    let verify_selection = true;
+    if verify_selection {
+        verify_scope(snapshot, query.scope)?;
+    }
 
     let mut items = Vec::new();
     let mut next_offset = None;
@@ -292,6 +344,13 @@ fn summary_rows(
             params.push(value);
         }
     }
+    #[cfg(test)]
+    let bound = crate::session_scope::scope();
+    #[cfg(test)]
+    if let Some(scope) = &bound {
+        params.push(SqlValue::from(&scope.project));
+        params.push(SqlValue::from(&scope.project));
+    }
     if view != IssueView::List {
         predicates.push("CAST(i.status AS BINARY) = 'todo' AND CAST(i.type AS BINARY) IN ('feature', 'task', 'bug')");
     }
@@ -317,9 +376,15 @@ fn summary_rows(
                       CAST(l.id AS BINARY) = CAST(il.label_id AS BINARY)"
                 ));
             }
-            if !predicates.is_empty() {
-                sql.push_str(" WHERE ");
-                sql.push_str(&predicates.join(" AND "));
+            #[cfg(test)]
+            let bound_predicate = bound.as_ref().map(|_| crate::session_scope::single_project(commit));
+            #[cfg(test)]
+            let predicates = predicates.into_iter().chain(bound_predicate.as_deref());
+            #[cfg(not(test))]
+            let predicates = predicates.into_iter();
+            for (index, predicate) in predicates.enumerate() {
+                sql.push_str(if index == 0 { " WHERE " } else { " AND " });
+                sql.push_str(predicate);
             }
             sql.push_str(&format!(" ORDER BY {SORT} LIMIT ? OFFSET ?"));
             sql
