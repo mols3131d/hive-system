@@ -4,12 +4,14 @@ use serde_json::json;
 const ACTOR: &str = "fixture-planner";
 const HOLDER: &str = "fixture-execution";
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn exercise(
     state: &Path,
     root: &Path,
     port: &str,
     dolt: &Path,
     invoke: &(impl Fn(&[&str]) -> io::Result<std::process::Output> + Sync),
+    run: &impl Fn(&[&str], i32) -> Value,
     restart: &impl Fn(Option<OfflineFixtureEdit<'_>>, Option<&std::ffi::OsStr>),
 ) {
     let workspace = id(1);
@@ -81,11 +83,6 @@ pub(super) fn exercise(
         }
         fs::write(&path, evidence.to_string()).unwrap();
         (args, path, evidence)
-    };
-    let run = |args: &[&str], exit| {
-        let (status, report) = decode(invoke(args).unwrap());
-        assert_eq!(status, exit, "{args:?}: {report}");
-        report
     };
     let run_command =
         |args: &[String], exit| run(&args.iter().map(String::as_str).collect::<Vec<_>>(), exit);
@@ -312,12 +309,12 @@ pub(super) fn exercise(
         dolt,
         &task,
         result,
-        &run,
+        run,
         restart,
         claim_again,
     );
 
-    issue_review::exercise_epic(state, root, port, dolt, &epic, epic_rev, &run, restart);
+    issue_review::exercise_epic(state, root, port, dolt, &epic, epic_rev, run, restart);
     let mut reader = connect_owned(state, port, "reader");
     let settled = storage_state(&mut reader);
     let replay = run_command(args, 0);
@@ -877,4 +874,391 @@ fn exercise_stop(
 fn decode(output: std::process::Output) -> (i32, Value) {
     let report = serde_json::from_slice(&output.stdout).unwrap();
     (output.status.code().unwrap(), report)
+}
+
+#[test]
+#[ignore = "requires pinned Dolt at HIVE_DOLT_BIN, local TCP and Linux pidfds"]
+fn registered_lifecycle_scope_is_local_to_the_selected_workspace() {
+    let first_id = id(1);
+    let first_area = id(2);
+    let second_id = id(101);
+    let second_area = id(102);
+    let issue = id(103);
+    let revision = id(4);
+    let request = id(104);
+    let override_issue = id(107);
+    let override_area = id(3);
+    let seed = format!(
+        "{}
+         INSERT INTO issues (id, number, area_id, title, type, status, revision,
+              acceptance_criteria, created_at, updated_at)
+         VALUES ('{issue}', 5, '{first_area}', 'Synthetic selection', 'task', 'backlog',
+              '{revision}', 'Criteria', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6)),
+                ('{override_issue}', 6, '{override_area}', 'Synthetic override', 'task', 'backlog',
+              '{revision}', 'Criteria', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6));
+         UPDATE workspace_counters SET next_value = 7 WHERE name = 'issue_number';",
+        seed_sql(CASE_INSENSITIVE),
+    );
+    let first = Fixture::initialize(&seed);
+    let second = Fixture::initialize(
+        &seed
+            .replace(&first_id, &second_id)
+            .replace(&first_area, &second_area),
+    );
+    let state_home = first.root.join("state");
+    let states = [&first_id, &second_id].map(|id| state_home.join("hive/v2/workspaces").join(id));
+    let workspaces = [&first, &second].map(|fixture| fixture.root.join("workspace"));
+    let registrations = [
+        register_fixture(&first, &workspaces[0], &states[0]),
+        register_fixture_with_id(&second, &workspaces[1], &states[1], &second_id),
+    ];
+    let work_root = first.root.join("work-root");
+    let settings = work_root.join(".local/hive/hive.yml");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let saved = json!({
+        "version": 1, "work_root": work_root, "workspace": workspaces[0],
+        "workspace_id": first_id, "area_id": first_area, "project_id": id(42),
+    })
+    .to_string();
+    fs::write(&settings, &saved).unwrap();
+
+    let binary = std::env::var_os("HIVE_RUNTIME_TEST_BIN")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_hive").into());
+    let invoke = |workspace: Option<usize>, args: &[&str], exit| {
+        let mut command = Command::new(&binary);
+        command
+            .env_clear()
+            .env("HOME", first.root.join("home"))
+            .env("XDG_STATE_HOME", &state_home)
+            .current_dir(&work_root)
+            .arg("--json");
+        if let Some(index) = workspace {
+            command.arg("--workspace").arg(&workspaces[index]);
+        }
+        let output = command.args(args).output().unwrap();
+        let (status, report) = decode(output);
+        assert_eq!(status, exit, "{args:?}: {report}");
+        report
+    };
+    let listeners = [0, 1].map(|_| TcpListener::bind((HOST, 0)).unwrap());
+    let ports = listeners
+        .each_ref()
+        .map(|listener| listener.local_addr().unwrap().port().to_string());
+    drop(listeners);
+    let start = |index: usize| {
+        invoke(
+            Some(index),
+            &[
+                "workspace",
+                "start",
+                "--dolt-bin",
+                first.dolt.to_str().unwrap(),
+                "--port",
+                &ports[index],
+            ],
+            0,
+        );
+    };
+    start(0);
+    let mut started_second = false;
+    let checks = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        start(1);
+        started_second = true;
+        let inspect = || {
+            for (index, state) in states.iter().enumerate() {
+                let registration: Value =
+                    serde_json::from_slice(&fs::read(state.join("active-root.json")).unwrap())
+                        .unwrap();
+                assert_eq!(registration, registrations[index]);
+                assert!(!state.join("pending-request.json").exists());
+            }
+            assert_eq!(fs::read_to_string(&settings).unwrap(), saved);
+            [0, 1].map(|index| {
+                storage_state(&mut connect_owned(&states[index], &ports[index], "reader"))
+            })
+        };
+        let decision = first.root.join("selection.json");
+        let approve_issue = |issue: &str,
+                             workspace: &str,
+                             area: &str,
+                             approved_request: &str,
+                             approved_revision: &str| {
+            let now = fixture_now();
+            let payload = json!([
+                1,
+                "issue.select",
+                workspace,
+                area,
+                issue,
+                ACTOR,
+                approved_revision,
+                null
+            ]);
+            let fingerprint = format!("{:x}", Sha256::digest(payload.to_string()));
+            fs::write(&decision, json!({
+                "decision": "allow",
+                "evidence": {
+                    "version": 1, "operation": "issue.select", "workspace_id": workspace,
+                    "area_id": area, "issue_id": issue, "actor_ref": ACTOR,
+                    "request_id": approved_request, "expected_issue_revision": approved_revision,
+                    "fingerprint": fingerprint,
+                    "authorization_ref": "fixture-transition-decision",
+                    "evidence_id": "fixture-transition-evidence", "revision": "r1",
+                    "source_ref": "fixture-source", "issuer_ref": "fixture-issuer",
+                    "valid_from": fixture_timestamp(now - time::Duration::minutes(1)),
+                    "expires_at": fixture_timestamp(now + time::Duration::hours(1)), "withdrawn": false,
+                }
+            }).to_string()).unwrap();
+        };
+        let select_issue = |issue: &str, request: &str, workspace, overrides: &[&str], exit| {
+            let expected = format!("{issue}={revision}");
+            let mut args = vec![
+                "issue",
+                "select",
+                issue,
+                "--actor",
+                ACTOR,
+                "--if-match",
+                &expected,
+                "--request-id",
+                request,
+                "--evidence-file",
+                decision.to_str().unwrap(),
+            ];
+            args.extend_from_slice(overrides);
+            invoke(workspace, &args, exit)
+        };
+        let approve = |workspace: &str, area: &str, req: &str, rev: &str| {
+            approve_issue(&issue, workspace, area, req, rev)
+        };
+        let select = |workspace, overrides: &[&str], exit| {
+            select_issue(&issue, &request, workspace, overrides, exit)
+        };
+        let evidence_message = "The current workflow evidence is unavailable, stale, or withdrawn.";
+        let before = inspect();
+        approve(&second_id, &second_area, &request, &revision);
+        assert_eq!(select(Some(1), &[], 2)["error"]["input"]["kind"], "area");
+        assert_eq!(inspect(), before);
+
+        for (workspace, area, approved_request, approved_revision) in [
+            (&first_id, &second_area, &request, &revision),
+            (&second_id, &first_area, &request, &revision),
+            (&second_id, &second_area, &id(105), &revision),
+            (&second_id, &second_area, &request, &id(106)),
+        ] {
+            approve(workspace, area, approved_request, approved_revision);
+            let refusal = select(Some(1), &["--area", &second_area], 7);
+            assert_eq!(refusal["error"]["code"], "AUTHORITY_UNVERIFIED");
+            assert!(
+                refusal["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(evidence_message)
+            );
+            assert!(refusal["error"].get("input").is_none());
+            assert_eq!(inspect(), before);
+        }
+        let owner_message = "The selected Area must match the Issue's owning Area.";
+        let check_area_refusal = |report: &Value, source, inspection: &str| {
+            assert_eq!(report["error"]["code"], "INVALID_ARGUMENT");
+            assert_eq!(
+                report["error"]["input"],
+                json!({"kind": "area", "source": source})
+            );
+            let message = report["error"]["message"].as_str().unwrap();
+            assert!(message.starts_with(owner_message), "{message}");
+            assert!(message.contains(inspection), "{message}");
+            assert!(!report.to_string().contains("fixture-transition-decision"));
+            assert!(!report.to_string().contains("selection.json"));
+        };
+        let root_path = work_root.display();
+        let first_path = workspaces[0].display();
+        let second_path = workspaces[1].display();
+        let non_owner = id(3);
+        approve(&second_id, &non_owner, &request, &revision);
+        let refusal = select(Some(1), &["--area", &non_owner], 2);
+        check_area_refusal(
+            &refusal,
+            "cli",
+            &format!("hive config show --scope workspace --workspace '{second_path}' --json"),
+        );
+        let message = refusal["error"]["message"].as_str().unwrap();
+        assert!(message.contains(&format!("The command selected --area {non_owner}.")));
+        assert_eq!(inspect(), before);
+        let legacy = select(
+            Some(1),
+            &[
+                "--area",
+                &non_owner,
+                "--workspace-id",
+                &second_id,
+                "--database",
+                "db",
+                "--port",
+                &ports[1],
+            ],
+            7,
+        );
+        assert_eq!(legacy["error"]["code"], "AUTHORITY_UNVERIFIED");
+        assert_eq!(legacy["error"]["message"], evidence_message);
+        assert_eq!(inspect(), before);
+
+        approve(&first_id, &non_owner, &request, &revision);
+        let same_workspace = select(None, &["--area", &non_owner], 2);
+        check_area_refusal(
+            &same_workspace,
+            "cli",
+            &format!(
+                "hive config show --scope work-root --work-root '{root_path}' --area {non_owner} --json"
+            ),
+        );
+        assert!(
+            same_workspace["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!(
+                    "The selected workspace is '{first_path}' (source work-root)."
+                ))
+        );
+        assert_eq!(inspect(), before);
+
+        let unrelated = invoke(
+            None,
+            &[
+                "issue",
+                "select",
+                &issue,
+                "--actor",
+                ACTOR,
+                "--if-match",
+                "invalid",
+                "--request-id",
+                &request,
+                "--evidence-file",
+                decision.to_str().unwrap(),
+            ],
+            2,
+        );
+        assert_eq!(
+            unrelated["error"]["message"],
+            "Supply one Issue revision as --if-match ISSUE=REV."
+        );
+        assert!(unrelated["error"].get("input").is_none());
+        assert_eq!(inspect(), before);
+
+        approve(&second_id, &second_area, &request, &revision);
+        assert_eq!(
+            select(Some(1), &["--area", &second_area, "--port", &ports[0]], 7)["error"]["code"],
+            "AUTHORITY_UNVERIFIED"
+        );
+        assert_eq!(inspect(), before);
+        let applied = select(Some(1), &["--area", &second_area], 0);
+        assert_eq!(applied["data"]["outcome"], "confirmed");
+        assert_eq!(applied["context"]["workspace_id"], second_id);
+        assert_eq!(applied["data"]["result"]["area_id"], second_area);
+        let after = inspect();
+        assert_eq!(after[0], before[0]);
+        assert_ne!(after[1].0, before[1].0);
+
+        invoke(Some(1), &["workspace", "stop"], 0);
+        start(1);
+        let replay = select(
+            Some(1),
+            &[
+                "--area",
+                &second_area,
+                "--port",
+                &ports[1],
+                "--workspace-id",
+                &second_id,
+                "--database",
+                "db",
+            ],
+            0,
+        );
+        assert_eq!(replay["data"]["outcome"], "replayed");
+        assert_eq!(replay["data"]["result"], applied["data"]["result"]);
+        assert_eq!(
+            replay["data"]["confirmed_commit"],
+            applied["data"]["confirmed_commit"]
+        );
+        assert_eq!(inspect(), after);
+
+        approve(&first_id, &first_area, &request, &revision);
+        let explicit = select(
+            Some(0),
+            &[
+                "--area",
+                &first_area,
+                "--workspace-id",
+                &first_id,
+                "--database",
+                "db",
+                "--port",
+                &ports[0],
+            ],
+            0,
+        );
+        assert_eq!(explicit["data"]["outcome"], "confirmed");
+        assert_eq!(explicit["context"]["workspace_id"], first_id);
+        assert_eq!(explicit["data"]["result"]["area_id"], first_area);
+        let explicit_state = inspect();
+        assert_eq!(explicit_state[1], after[1]);
+
+        let root_args = ["--work-root", work_root.to_str().unwrap()];
+        let default = select(None, &root_args, 0);
+        assert_eq!(default["data"]["outcome"], "replayed");
+        assert_eq!(default["data"]["result"], explicit["data"]["result"]);
+        assert_eq!(
+            default["data"]["confirmed_commit"],
+            explicit["data"]["confirmed_commit"]
+        );
+        assert_eq!(inspect(), explicit_state);
+
+        let override_request = id(108);
+        approve_issue(
+            &override_issue,
+            &first_id,
+            &first_area,
+            &override_request,
+            &revision,
+        );
+        let wrong_default = select_issue(&override_issue, &override_request, None, &root_args, 2);
+        check_area_refusal(
+            &wrong_default,
+            "work-root",
+            &format!("hive config show --scope work-root --work-root '{root_path}' --json"),
+        );
+        assert!(
+            wrong_default["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!(
+                    "The selected workspace is '{first_path}' (source work-root)."
+                ))
+        );
+        assert_eq!(inspect(), explicit_state);
+        approve_issue(
+            &override_issue,
+            &first_id,
+            &override_area,
+            &override_request,
+            &revision,
+        );
+        let overridden = select_issue(
+            &override_issue,
+            &override_request,
+            None,
+            &[root_args[0], root_args[1], "--area", &override_area],
+            0,
+        );
+        assert_eq!(overridden["data"]["outcome"], "confirmed");
+        assert_eq!(overridden["data"]["result"]["area_id"], override_area);
+        assert_eq!(inspect()[1], explicit_state[1]);
+    }));
+    if started_second {
+        invoke(Some(1), &["workspace", "stop"], 0);
+    }
+    invoke(Some(0), &["workspace", "stop"], 0);
+    checks.unwrap();
 }

@@ -1,95 +1,41 @@
 //! Guarded Issue lifecycle transitions.
 
-use crate::cli::{
-    CommonOptions, IssueReleaseArgs, IssueReviewArgs, IssueSubmitArgs, IssueSubmitEpicArgs,
-    IssueTransitionArgs,
-};
+use crate::cli::{Command, CommonOptions};
 
 use super::{DoltFailure, DoltSuccess};
 
-pub(crate) enum Input<'a> {
-    Select,
-    Claim(&'a str),
-    Cancel(&'a str),
-    Reopen(&'a str),
-}
-
 pub(crate) fn write(
     common: &CommonOptions,
-    args: &IssueTransitionArgs,
-    input: Input<'_>,
+    command: &Command,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
     #[cfg(target_os = "linux")]
     {
-        linux::write(common, args, input).map_err(DoltFailure::without_context)
+        linux::dispatch(linux::Selection::Explicit(common), command)
+            .map_err(DoltFailure::without_context)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (common, args, input);
+        let _ = (common, command);
         unavailable()
     }
 }
 
-pub(crate) fn release(
-    common: &CommonOptions,
-    args: &IssueReleaseArgs,
-    recovery: bool,
+#[cfg(target_os = "linux")]
+pub(super) fn write_resolved(
+    workspace: &crate::workspace_config::Candidate,
+    target: crate::workspace_status::RuntimeTarget<'_>,
+    area: super::scope::ScopeRef<'_>,
+    command: &Command,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
-    #[cfg(target_os = "linux")]
-    {
-        linux::release(common, args, recovery).map_err(DoltFailure::without_context)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (common, args, recovery);
-        unavailable()
-    }
-}
-
-pub(crate) fn submit(
-    common: &CommonOptions,
-    args: &IssueSubmitArgs,
-) -> Result<DoltSuccess, Box<DoltFailure>> {
-    #[cfg(target_os = "linux")]
-    {
-        linux::submit(common, args).map_err(DoltFailure::without_context)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (common, args);
-        unavailable()
-    }
-}
-
-pub(crate) fn submit_epic(
-    common: &CommonOptions,
-    args: &IssueSubmitEpicArgs,
-) -> Result<DoltSuccess, Box<DoltFailure>> {
-    #[cfg(target_os = "linux")]
-    {
-        linux::submit_epic(common, args).map_err(DoltFailure::without_context)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (common, args);
-        unavailable()
-    }
-}
-
-pub(crate) fn review(
-    common: &CommonOptions,
-    args: &IssueReviewArgs,
-    acknowledged: Option<&[String]>,
-) -> Result<DoltSuccess, Box<DoltFailure>> {
-    #[cfg(target_os = "linux")]
-    {
-        linux::review(common, args, acknowledged).map_err(DoltFailure::without_context)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (common, args, acknowledged);
-        unavailable()
-    }
+    linux::dispatch(
+        linux::Selection::Resolved {
+            workspace,
+            target,
+            area,
+        },
+        command,
+    )
+    .map_err(DoltFailure::without_context)
 }
 
 #[cfg(not(target_os = "linux"))]
