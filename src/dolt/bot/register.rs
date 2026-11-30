@@ -18,6 +18,7 @@ use crate::dolt::{
 };
 use crate::error::{ErrorCode, HiveError};
 use crate::workspace_config::Candidate;
+use crate::workspace_status::RuntimeTarget;
 
 use super::{BotMetadata, BotRow, COLUMNS, soul_body};
 
@@ -95,6 +96,17 @@ pub(super) fn write(
     args: &BotRegisterArgs,
 ) -> Result<DoltSuccess, HiveError> {
     let target = DoltTarget::parse(&args.target)?;
+    let workspace = crate::workspace_config::read_explicit(
+        common.workspace.as_deref().expect("validated workspace"),
+    )?;
+    write_resolved(&workspace, target.into(), args)
+}
+
+pub(in crate::dolt) fn write_resolved(
+    workspace: &Candidate,
+    target: RuntimeTarget<'_>,
+    args: &BotRegisterArgs,
+) -> Result<DoltSuccess, HiveError> {
     if !valid_slug(&args.slug) || !valid_title(&args.name) {
         return Err(invalid(
             "Supply a lowercase kebab-case slug of up to 100 characters and a nonblank name of up to 255 characters without controls.",
@@ -108,12 +120,9 @@ pub(super) fn write(
     if !is_uuid(&args.request_id) || !workflow::valid_ref(&args.actor) {
         return Err(invalid("Supply a request UUID and an actor reference."));
     }
-    let workspace = crate::workspace_config::read_explicit(
-        common.workspace.as_deref().expect("validated workspace"),
-    )?;
     let register = Register {
         args,
-        workspace: &workspace,
+        workspace,
         fingerprint: fingerprint(
             workspace.workspace_id(),
             &args.actor,
@@ -123,7 +132,7 @@ pub(super) fn write(
         ),
         decision: issue_writer::read_decision(&args.evidence_file)?,
     };
-    issue_writer::execute(&workspace, target, &register)
+    issue_writer::execute(workspace, target, &register)
 }
 
 fn valid_slug(slug: &str) -> bool {

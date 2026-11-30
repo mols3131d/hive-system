@@ -288,13 +288,10 @@ fn show_soul(
     root: &Path,
     commit: &str,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
-    use crate::{config_git, workspace_config};
+    use crate::workspace_config;
 
-    if !config_git::is_full_oid(commit) {
-        return Err(invalid(
-            "Supply a full Git commit object ID with --asset-commit.",
-        ));
-    }
+    check_asset_commit(commit)?;
+
     let candidate = workspace_config::read_explicit(root).map_err(DoltFailure::without_context)?;
     let expected_id = target
         .workspace_id
@@ -307,7 +304,37 @@ fn show_soul(
         )));
     }
 
-    let mut result = read(ReadSource::Explicit(target), |snapshot, _| {
+    show_soul_selected(ReadSource::Explicit(target), &candidate, id, commit)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn check_asset_commit(commit: &str) -> Result<(), Box<DoltFailure>> {
+    if !crate::config_git::is_full_oid(commit) {
+        return Err(invalid(
+            "Supply a full Git commit object ID with --asset-commit.",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn show_soul_owned(
+    candidate: &crate::workspace_config::Candidate,
+    target: crate::workspace_status::RuntimeTarget<'_>,
+    id: &str,
+    commit: &str,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
+    show_soul_selected(ReadSource::Owned(candidate, target), candidate, id, commit)
+}
+
+#[cfg(target_os = "linux")]
+fn show_soul_selected(
+    source: ReadSource<'_>,
+    candidate: &crate::workspace_config::Candidate,
+    id: &str,
+    commit: &str,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
+    let mut result = read(source, |snapshot, _| {
         let soul = read_soul(snapshot, &candidate.root, id, commit)?;
         Ok(json!({
             "bot": soul.bot, "observed_revision": snapshot.commit,

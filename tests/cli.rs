@@ -2643,24 +2643,38 @@ fn conversation_show_recovers_output_for_target_and_scope_errors() {
 }
 
 #[test]
-fn soul_inspection_requires_an_explicit_root() {
+fn soul_inspection_checks_uuid_before_resolving_a_target() {
     let sandbox = Sandbox::new();
-    {
-        let expected = "Soul inspection requires an explicit --workspace.";
-        let args = [
+    for endpoint in [
+        &["--work-root", "missing-selected-root"][..],
+        &[
+            "--workspace",
+            "missing-copy",
+            "--workspace-id",
+            "01900000-0000-7000-8000-000000000001",
+            "--database",
+            "db",
+            "--port",
+            "3307",
+        ],
+    ] {
+        let mut args = vec![
             "--json",
             "bot",
             "show",
-            "01900000-0000-7000-8000-00000000000a",
+            "not-a-uuid",
             "--asset-commit",
             REVISION,
         ];
+        args.extend_from_slice(endpoint);
         let output = sandbox.run(&args);
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(output.status.code(), Some(2), "{report}");
-        assert_eq!(report["schema_version"], 2);
         assert_eq!(report["error"]["code"], "INVALID_ARGUMENT");
-        assert_eq!(report["error"]["message"], expected);
+        assert_eq!(
+            report["error"]["message"],
+            "Use an exact lowercase UUIDv7 for the Bot ID."
+        );
         assert!(output.stderr.is_empty());
     }
     sandbox.assert_empty();

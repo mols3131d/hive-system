@@ -485,7 +485,7 @@ pub(crate) enum BotCommand {
     Show {
         #[arg(value_name = "BOT-ID", value_parser = parse_slug)]
         bot_id: String,
-        /// Inspect the Soul at this full asset Git commit (requires --workspace).
+        /// Inspect the Soul at this full asset Git commit.
         #[arg(long)]
         asset_commit: Option<String>,
         #[command(flatten)]
@@ -2584,13 +2584,7 @@ impl Command {
                     | Self::Resource(_)
                     | Self::Label(_)
                     | Self::Directive(_)
-                    | Self::Bot(
-                        BotCommand::List { .. }
-                            | BotCommand::Show {
-                                asset_commit: None,
-                                ..
-                            }
-                    )
+                    | Self::Bot(_)
                     | Self::Validate(_)
                     | Self::Context(ContextCommand::Resolve(_))
                     | Self::Operation(OperationCommand::Show(_))
@@ -2796,54 +2790,18 @@ impl Command {
 
 impl BotCommand {
     fn validate(&self, common: &CommonOptions) -> Result<(), &'static str> {
-        let target = match self {
-            Self::Register(args) => {
-                if common.workspace.is_none() || !args.target.has_all() {
-                    return Err(
-                        "Bot register requires --workspace, --workspace-id, --database, and --port.",
-                    );
-                }
-                if common.project.is_some() {
-                    return Err("Bot register applies to the selected workspace.");
-                }
-                return Ok(());
-            }
-            Self::Retire(args) => {
-                if common.workspace.is_none() || !args.target.has_all() {
-                    return Err(
-                        "Bot retire requires --workspace, --workspace-id, --database, and --port.",
-                    );
-                }
-                if common.project.is_some() {
-                    return Err("Bot retire applies to the selected workspace.");
-                }
-                return Ok(());
-            }
-            Self::List { target, .. } | Self::Show { target, .. } => target,
-        };
-
-        if matches!(
-            self,
+        if common.project.is_none() {
+            return Ok(());
+        }
+        Err(match self {
+            Self::Register(_) => "Bot register applies to the selected workspace.",
+            Self::Retire(_) => "Bot retire applies to the selected workspace.",
             Self::Show {
                 asset_commit: Some(_),
                 ..
-            }
-        ) {
-            if common.workspace.is_none() {
-                return Err("Soul inspection requires an explicit --workspace.");
-            }
-            if common.project.is_some() {
-                return Err("Soul inspection accepts only explicit workspace and Bot selection.");
-            }
-            if !target.has_all() {
-                return Err("Dolt Bot inspection requires --workspace-id, --database, and --port.");
-            }
-        } else if common.project.is_some() {
-            return Err(
-                "Dolt Bot inspection accepts only an explicit local database and workspace ID.",
-            );
-        }
-        Ok(())
+            } => "Soul inspection accepts only explicit workspace and Bot selection.",
+            _ => "Dolt Bot inspection accepts only an explicit local database and workspace ID.",
+        })
     }
 }
 

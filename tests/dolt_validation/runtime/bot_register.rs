@@ -72,19 +72,37 @@ fn bot_register_checks_soul_and_confirms_replays_and_recovers() {
     let asset = git(&["rev-parse", "HEAD"]);
     let index = fs::read(assets.join(".git/index")).unwrap();
 
-    let invoke = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_hive"))
+    let work_root = fixture.root.join("work-root");
+    let settings = work_root.join(".local/hive/hive.yml");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let settings_bytes = json!({
+        "version": 1, "work_root": work_root, "workspace": workspace, "workspace_id": workspace_id,
+        "area_id": id(90), "project_id": id(91),
+    })
+    .to_string();
+    fs::write(&settings, &settings_bytes).unwrap();
+    let binary = std::env::var_os("HIVE_RUNTIME_TEST_BIN")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_hive").into());
+    let command = || {
+        let mut command = Command::new(&binary);
+        command
             .env_clear()
             .env("PATH", &path)
             .env("HOME", fixture.root.join("home"))
             .env("TMPDIR", &fixture.root)
             .env("XDG_STATE_HOME", &state_home)
             .current_dir(&fixture.root)
-            .args(["--json", "--workspace"])
-            .arg(&workspace)
-            .args(args)
-            .output()
-            .unwrap()
+            .arg("--json");
+        command
+    };
+    let invoke = |args: &[&str]| {
+        let mut cli = command();
+        if !args.contains(&"--work-root") {
+            cli.arg("--workspace").arg(&workspace);
+        } else {
+            cli.current_dir(&work_root);
+        }
+        cli.args(args).output().unwrap()
     };
     let run = |args: &[&str], exit| {
         let out = invoke(args);
@@ -95,8 +113,19 @@ fn bot_register_checks_soul_and_confirms_replays_and_recovers() {
             SOUL,
             "synthetic management text",
             "fixture-registration-approval",
+            "fixture-retirement-approval",
         ] {
             assert!(!response.contains(private));
+        }
+        if exit != 0 && state.join("server.json").exists() {
+            let launch = state.join(format!("run-{}", launch_nonce(&state)));
+            for name in ["reader-password", "writer-password"] {
+                let secret = fs::read_to_string(launch.join(name)).unwrap();
+                assert!(
+                    !response.contains(secret.trim()),
+                    "Rejection exposed a runtime secret"
+                );
+            }
         }
         report
     };
@@ -126,7 +155,9 @@ fn bot_register_checks_soul_and_confirms_replays_and_recovers() {
             match case {
                 "fingerprint" => evidence["fingerprint"] = json!("0".repeat(64)),
                 "actor" => evidence["actor_ref"] = json!("different-actor"),
-                "expired" => evidence["expires_at"] = json!(fixture_timestamp(now)),
+                "expired" | "configured-expired" => {
+                    evidence["expires_at"] = json!(fixture_timestamp(now))
+                }
                 "asset" => evidence["asset_revision"] = json!(old),
                 _ => {}
             }
@@ -157,6 +188,15 @@ fn bot_register_checks_soul_and_confirms_replays_and_recovers() {
                 "--evidence-file",
                 evidence_path.to_str().unwrap(),
             ];
+            if case.starts_with("configured") {
+                args.drain(2..8);
+                args.extend([
+                    "--work-root",
+                    work_root.to_str().unwrap(),
+                    "--database",
+                    "db",
+                ]);
+            }
             if case == "role" {
                 args.extend(["--role", "drone"]);
             }
@@ -169,7 +209,7 @@ fn bot_register_checks_soul_and_confirms_replays_and_recovers() {
         let first = id(50);
         let second = id(51);
         let failed = id(52);
-        for case in ["fingerprint", "actor", "expired", "asset"] {
+        for case in ["fingerprint", "actor", "configured-expired", "asset"] {
             assert_eq!(
                 register(&failed, "alpha", &asset, case, 7)["error"]["code"],
                 "AUTHORITY_UNVERIFIED"
@@ -210,7 +250,7 @@ fn bot_register_checks_soul_and_confirms_replays_and_recovers() {
         assert_eq!(storage_state(&mut reader), before);
         assert!(!marker.exists());
 
-        let first = (&first, register(&first, "alpha", &asset, "", 0));
+        let first = (&first, register(&first, "alpha", &asset, "configured", 0));
         let second = (&second, register(&second, "beta", &asset, "", 0));
         for (slug, (_, report)) in [("alpha", &first), ("beta", &second)] {
             assert_eq!(report["command"], "bot register");
@@ -257,10 +297,182 @@ fn bot_register_checks_soul_and_confirms_replays_and_recovers() {
             "REQUEST_CONFLICT"
         );
 
+        let bot = first.1["data"]["result"]["bot_id"].as_str().unwrap();
+        let show = ["bot", "show", bot, "--asset-commit", &asset];
+        let via_settings = ["--work-root", work_root.to_str().unwrap()];
+        let configured_show = [&show[..], &via_settings].concat();
+        let shown = invoke(&configured_show);
+        let shown_report: Value = serde_json::from_slice(&shown.stdout).unwrap();
+        assert!(shown.status.success(), "{shown_report}");
+        assert_eq!(shown_report["data"]["soul"]["body"], format!("{SOUL}\n"));
+
+        let missing_soul = ["bot", "show", bot, "--asset-commit", &old];
+        assert_eq!(
+            run(&[&missing_soul[..], &via_settings].concat(), 3)["error"]["code"],
+            "NOT_FOUND"
+        );
+        let copy =
+            Fixture::initialize(&empty_seed_sql(CASE_INSENSITIVE).replace(&workspace_id, &id(92)));
+        let copy_root = copy.root.join("workspace");
+        let copy_id = id(92);
+        let copy_state = state_home.join("hive/v2/workspaces").join(&copy_id);
+        register_fixture_with_id(&copy, &copy_root, &copy_state, &copy_id);
+        let copy_assets = copy_root.join("assets");
+        fs::create_dir(&copy_assets).unwrap();
+        let copy_git = |args: &[&str]| {
+            let out = Command::new("git")
+                .env_clear()
+                .env("PATH", &path)
+                .env("HOME", copy.root.join("home"))
+                .current_dir(&copy_assets)
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{:?}", out.stderr);
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        copy_git(&["init", "-q"]);
+        copy_git(&[
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "Another workspace's assets",
+        ]);
+        let copy_asset = copy_git(&["rev-parse", "HEAD"]);
+        let copy_listener = TcpListener::bind((HOST, 0)).unwrap();
+        let copy_port = copy_listener.local_addr().unwrap().port().to_string();
+        drop(copy_listener);
+        let copy_cli = |args: &[&str]| {
+            command()
+                .arg("--workspace")
+                .arg(&copy_root)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let started = copy_cli(&[
+            "workspace",
+            "start",
+            "--dolt-bin",
+            dolt,
+            "--port",
+            &copy_port,
+        ]);
+        assert!(
+            started.status.success(),
+            "{}",
+            String::from_utf8_lossy(&started.stdout)
+        );
+        let copy_checks = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut copy_reader = connect_owned(&copy_state, &copy_port, "reader");
+            let copy_before = storage_state(&mut copy_reader);
+            let wrong_endpoint = [&configured_show[..], &["--port", &copy_port]].concat();
+            assert_eq!(
+                run(&wrong_endpoint, 7)["error"]["code"],
+                "AUTHORITY_UNVERIFIED"
+            );
+            let wrong_workspace = [
+                &configured_show[..],
+                &[
+                    "--workspace",
+                    copy_root.to_str().unwrap(),
+                    "--workspace-id",
+                    &workspace_id,
+                ],
+            ]
+            .concat();
+            assert_eq!(
+                run(&wrong_workspace, 7)["error"]["code"],
+                "AUTHORITY_UNVERIFIED"
+            );
+            let foreign_pin = ["bot", "show", bot, "--asset-commit", &copy_asset];
+            let output = invoke(&[&foreign_pin[..], &via_settings].concat());
+            let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert!(!output.status.success() && error["ok"] == false);
+            assert!(!String::from_utf8_lossy(&output.stdout).contains(SOUL));
+            assert!(output.stderr.is_empty());
+            assert_eq!(copy_git(&["rev-parse", "HEAD"]), copy_asset);
+            assert!(copy_git(&["--no-optional-locks", "status", "--porcelain"]).is_empty());
+            assert_eq!(storage_state(&mut copy_reader), copy_before);
+            assert_eq!(storage_state(&mut reader), head);
+        }));
+        let stopped = copy_cli(&["workspace", "stop"]);
+        if !stopped.status.success() {
+            std::mem::forget(copy);
+            panic!("Could not stop the second checked runtime");
+        }
+        copy_checks.unwrap();
+
         // The selected Git tree is still byte-for-byte unmodified by Hive.
         assert_eq!(git(&["rev-parse", "HEAD"]), asset);
         assert_eq!(fs::read(assets.join(".git/index")).unwrap(), index);
         assert!(git(&["--no-optional-locks", "status", "--porcelain"]).is_empty());
+
+        // Read the reviewed historical object independently of current asset HEAD.
+        write_soul("alpha", b"New synthetic body");
+        git(&["add", "bots/alpha/SOUL.md"]);
+        git(&["commit", "-qm", "Advance the synthetic asset HEAD"]);
+        let historical = invoke(&configured_show);
+        assert!(historical.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&historical.stdout).unwrap()["data"],
+            shown_report["data"]
+        );
+        assert_eq!(fs::read(&settings).unwrap(), settings_bytes.as_bytes());
+
+        let changed_head = git(&["rev-parse", "HEAD"]);
+        let changed_index = fs::read(assets.join(".git/index")).unwrap();
+        drop(reader);
+        run(&["workspace", "stop"], 0);
+        assert_eq!(
+            run(&configured_show, 7)["error"]["code"],
+            "AUTHORITY_UNVERIFIED"
+        );
+        let restarted_listener = TcpListener::bind((HOST, 0)).unwrap();
+        let restarted_port = restarted_listener.local_addr().unwrap().port().to_string();
+        assert_ne!(restarted_port, port);
+        drop(restarted_listener);
+        run(
+            &[
+                "workspace",
+                "start",
+                "--dolt-bin",
+                dolt,
+                "--port",
+                &restarted_port,
+            ],
+            0,
+        );
+        let stale_endpoint = [&configured_show[..], &["--port", &port]].concat();
+        assert_eq!(
+            run(&stale_endpoint, 7)["error"]["code"],
+            "AUTHORITY_UNVERIFIED"
+        );
+        let reconnected = invoke(&configured_show);
+        assert!(reconnected.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&reconnected.stdout).unwrap()["data"],
+            shown_report["data"]
+        );
+        assert_eq!(
+            storage_state(&mut connect_owned(&state, &restarted_port, "reader")),
+            head
+        );
+        assert_eq!(git(&["rev-parse", "HEAD"]), changed_head);
+        assert_eq!(fs::read(assets.join(".git/index")).unwrap(), changed_index);
+        assert_eq!(
+            fs::read(assets.join("bots/alpha/SOUL.md")).unwrap(),
+            b"New synthetic body"
+        );
+        run(&["workspace", "stop"], 0);
+        run(&start, 0);
+        let mut reader = connect_owned(&state, &port, "reader");
 
         let mut writer = connect_owned(&state, &port, "writer");
         let grants: Vec<String> = writer.query("SELECT PRIVILEGE_TYPE FROM information_schema.TABLE_PRIVILEGES WHERE TABLE_SCHEMA='db' AND TABLE_NAME='bots'").unwrap();
@@ -372,6 +584,97 @@ fn bot_register_checks_soul_and_confirms_replays_and_recovers() {
                 .unwrap(),
             Some(3)
         );
+
+        let now = fixture_now();
+        let actor = "fixture-retirement-actor";
+        let source = "fixture-reconciled-execution";
+        let observed = fixture_timestamp(now - time::Duration::minutes(2));
+        let bot_revision = first.1["data"]["result"]["bot_revision"].as_str().unwrap();
+        let retire_request = id(57);
+        let retirement_fp = hash(
+            json!([
+                1,
+                "bot.retire",
+                workspace_id,
+                actor,
+                bot,
+                bot_revision,
+                head.0,
+                true,
+                source,
+                observed
+            ])
+            .to_string()
+            .as_bytes(),
+        );
+        let decision = json!({
+            "version": 1, "operation": "bot.retire", "workspace_id": workspace_id,
+            "request_id": retire_request, "fingerprint": retirement_fp, "actor_ref": actor,
+            "expected_bot_revision": bot_revision,
+            "execution": {"bot_id": bot, "db_commit": head.0, "reconciled": true,
+                "source_ref": source, "observed_at": observed},
+            "authorization_ref": "fixture-retirement-approval", "evidence_id": "fixture-review",
+            "revision": "1", "source_ref": "fixture-source", "issuer_ref": "fixture-issuer",
+            "reviewer_ref": "fixture-reviewer",
+            "reviewed_at": fixture_timestamp(now - time::Duration::minutes(1)),
+            "valid_from": fixture_timestamp(now - time::Duration::hours(1)),
+            "expires_at": fixture_timestamp(now + time::Duration::hours(1)),
+            "withdrawn": false
+        });
+        let retire = [
+            "bot",
+            "retire",
+            bot,
+            "--if-match",
+            bot_revision,
+            "--actor",
+            actor,
+            "--request-id",
+            &retire_request,
+            "--evidence-file",
+            evidence_path.to_str().unwrap(),
+        ];
+        let configured_retire = [&retire[..], &via_settings].concat();
+        fs::write(
+            &evidence_path,
+            json!({"decision":"deny", "evidence": decision}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            run(&configured_retire, 7)["error"]["code"],
+            "AUTHORITY_UNVERIFIED"
+        );
+        assert_eq!(
+            storage_state(&mut connect_owned(&state, &port, "reader")),
+            head
+        );
+        fs::write(
+            &evidence_path,
+            json!({"decision":"allow", "evidence": decision}).to_string(),
+        )
+        .unwrap();
+        let confirmed = run(&configured_retire, 0);
+        assert_eq!(confirmed["data"]["outcome"], "confirmed");
+        assert_eq!(confirmed["data"]["result"]["bot"]["status"], "retired");
+        let retired_head = storage_state(&mut connect_owned(&state, &port, "reader"));
+        let explicit_target = [
+            "--workspace-id",
+            &workspace_id,
+            "--database",
+            "db",
+            "--port",
+            &port,
+        ];
+        let replay = run(&[&retire[..], &explicit_target].concat(), 0);
+        assert_eq!(replay["data"]["outcome"], "replayed");
+        for field in ["request_id", "base_commit", "confirmed_commit", "result"] {
+            assert_eq!(replay["data"][field], confirmed["data"][field]);
+        }
+        assert_eq!(
+            storage_state(&mut connect_owned(&state, &port, "reader")),
+            retired_head
+        );
+        assert_eq!(fs::read(&settings).unwrap(), settings_bytes.as_bytes());
     }));
     if state.join("server.json").exists() {
         let stop = invoke(&["workspace", "stop"]);
