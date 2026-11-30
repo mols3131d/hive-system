@@ -2,6 +2,7 @@
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::process::ExitCode;
+use std::rc::Rc;
 
 use crate::cli::{self, Command, ContextRole, IssueCommand};
 use crate::error::{ErrorCode, HiveError};
@@ -10,6 +11,7 @@ use crate::error::{ErrorCode, HiveError};
 enum Operation {
     List,
     Show,
+    UpdateBody,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -21,6 +23,7 @@ struct Execution<'a> {
     project: &'a str,
 }
 
+#[derive(Clone, Copy)]
 struct Call<'a> {
     execution: Execution<'a>,
     assignment_generation: u64,
@@ -57,15 +60,22 @@ fn verify(
     Ok(())
 }
 
+type FinalCheck = Rc<dyn Fn() -> Result<(), HiveError>>;
+
 #[derive(Clone)]
 pub(crate) struct Scope {
     pub(crate) workspace: String,
     pub(crate) project: String,
     pub(crate) execution: String,
     pub(crate) generation: u64,
+    final_check: Option<FinalCheck>,
 }
 
 impl Scope {
+    pub(crate) fn verify_before_return_or_commit(&self) -> Result<(), HiveError> {
+        self.final_check.as_ref().ok_or_else(unverified)?()
+    }
+
     pub(crate) fn check_workspace(&self, workspace: &str) -> Result<(), HiveError> {
         if workspace == self.workspace {
             Ok(())
@@ -99,7 +109,7 @@ pub(crate) fn scope() -> Option<Scope> {
 pub(crate) fn denied() -> HiveError {
     HiveError::new(
         ErrorCode::Unauthorized,
-        "The Issue read is outside the verified session scope.",
+        "The Issue operation is outside the verified session scope.",
     )
 }
 
@@ -116,6 +126,16 @@ fn invoke(
     current: Result<Option<&Assignment<'_>>, ()>,
     now: u64,
 ) -> ExitCode {
+    invoke_with_final(args, call, current, now, None)
+}
+
+fn invoke_with_final(
+    args: Vec<OsString>,
+    call: &Call<'_>,
+    current: Result<Option<&Assignment<'_>>, ()>,
+    now: u64,
+    final_check: Option<FinalCheck>,
+) -> ExitCode {
     let invocation = match cli::parse_args(args) {
         Ok(invocation) => invocation,
         Err(_) => {
@@ -130,9 +150,22 @@ fn invoke(
             );
         }
     };
-    let operation = match invocation.command {
+    let operation = match &invocation.command {
         Command::Issue(IssueCommand::List(_)) => Some(Operation::List),
         Command::Issue(IssueCommand::Show(_)) => Some(Operation::Show),
+        Command::IssueUpdate(update)
+            if call.execution.role != ContextRole::Drone
+                && update.actor == call.execution.actor
+                && update.file.is_some()
+                && update.title.is_none()
+                && update.acceptance_file.is_none()
+                && update.priority.is_none()
+                && update.hold.is_none()
+                && !update.clear_hold
+                && final_check.is_some() =>
+        {
+            Some(Operation::UpdateBody)
+        }
         _ => None,
     };
     let result = if operation != Some(call.operation)
@@ -170,6 +203,7 @@ fn invoke(
             project: call.execution.project.to_owned(),
             execution: call.execution.execution.to_owned(),
             generation: call.assignment_generation,
+            final_check,
         });
     });
     let _reset = ResetScope;
@@ -574,3 +608,6 @@ mod fixture {
         run(&["--work-root", "."], assignment, 6);
     }
 }
+
+#[cfg(target_os = "linux")]
+mod write_fixture;

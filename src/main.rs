@@ -235,7 +235,7 @@ fn finish_dolt(
                 "The cursor is invalid for this read.",
             ),
             ErrorCode::Unauthorized => session_scope::denied(),
-            code => HiveError::new(code, "The bound Issue read failed."),
+            code => HiveError::new(code, "The bound Issue operation failed."),
         };
         return output::failure(format, Some(name), None, error);
     }

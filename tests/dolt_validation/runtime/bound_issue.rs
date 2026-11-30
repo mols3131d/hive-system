@@ -24,6 +24,7 @@ fn bound_issue_reads() {
           ('{second}', 3, '{area}', 'Second assigned record', 'task', 'todo', 2, '{revision}', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6));
         INSERT INTO issue_claims VALUES ('{issue}', '{claim}', 'fixture-holder', UTC_TIMESTAMP(6));
         UPDATE issues SET parent_id = '{hidden}' WHERE id = '{issue}';
+        UPDATE issues SET acceptance_criteria = 'Synthetic acceptance' WHERE id = '{second}';
         INSERT INTO project_issues VALUES ('{project}', '{issue}'), ('{other}', '{hidden}'), ('{project}', '{second}');
         UPDATE workspace_counters SET next_value = 4 WHERE name = 'issue_number';",
         empty_seed_sql(CASE_INSENSITIVE)
@@ -250,6 +251,14 @@ fn bound_issue_reads() {
             selection.to_string()
         );
         assert!(!state.join("pending-request.json").exists());
+        write::exercise(
+            &state,
+            &work_root,
+            &port,
+            &mut connection,
+            || command(&test_binary),
+            &run,
+        );
     });
     let stop = lifecycle(&["stop"]);
     if !stop.status.success() {
@@ -264,3 +273,6 @@ fn bound_issue_reads() {
         std::panic::resume_unwind(error);
     }
 }
+
+#[path = "bound_issue/write.rs"]
+mod write;

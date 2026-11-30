@@ -483,11 +483,35 @@ pub(super) fn execute<'a>(
     mutation: &impl Mutation,
 ) -> Result<DoltSuccess, HiveError> {
     let request = mutation.identity();
+    #[cfg(test)]
+    let session = crate::session_scope::scope();
+    #[cfg(test)]
+    if let Some(session) = &session {
+        session.check_workspace(workspace.workspace_id())?;
+        if !matches!(request.kind, Kind::Update) {
+            return Err(crate::session_scope::denied());
+        }
+    }
     mutation.verify_decision(observe_time()?)?;
     with_writer_runtime(workspace, target, |runtime, snapshot| {
         mutation.verify_locked_authorization(observe_time()?)?;
+        #[cfg(test)]
+        if let Some(session) = &session {
+            verify_bound_issue(snapshot, &request, &session.project)?;
+            if runtime.has_pending()? {
+                return Err(uncertain());
+            }
+        }
         mutation.check_scope(snapshot)?;
-        if let Some(recovered) = reconcile(runtime, workspace.workspace_id())? {
+        #[cfg(test)]
+        let recovered = if session.is_some() {
+            None
+        } else {
+            reconcile(runtime, workspace.workspace_id())?
+        };
+        #[cfg(not(test))]
+        let recovered = reconcile(runtime, workspace.workspace_id())?;
+        if let Some(recovered) = recovered {
             *snapshot = recovered;
             mutation.check_scope(snapshot)?;
         }
@@ -534,6 +558,10 @@ pub(super) fn execute<'a>(
             require_clean(&mut snapshot.connection, &commit)?;
             runtime.check()?;
             mutation.verify_locked_authorization(observe_time()?)?;
+            #[cfg(test)]
+            if let Some(session) = &session {
+                session.verify_before_return_or_commit()?;
+            }
             ("replayed", receipt.base_commit, introduced, result)
         } else {
             if has_receipt_history(snapshot, request.request_id).map_err(|_| uncertain())? {
@@ -584,6 +612,33 @@ pub(super) fn execute<'a>(
             error
         }
     })
+}
+
+#[cfg(test)]
+fn verify_bound_issue(
+    snapshot: &mut Snapshot,
+    request: &WriteIdentity<'_>,
+    project: &str,
+) -> Result<(), HiveError> {
+    let (Some(issue), Some(area)) = (request.record_id, request.area_id) else {
+        return Err(crate::session_scope::denied());
+    };
+    let rows: Vec<String> = snapshot.exec_rows(
+        |commit| {
+            let membership = crate::session_scope::single_project(commit);
+            format!(
+                "SELECT i.id FROM issues AS OF '{commit}' AS i
+                     WHERE CAST(i.id AS BINARY) = ? AND CAST(i.area_id AS BINARY) = ?
+                     AND {membership} LIMIT 2"
+            )
+        },
+        (issue, area, project, project),
+    )?;
+    if matches!(rows.as_slice(), [id] if id == issue) {
+        Ok(())
+    } else {
+        Err(crate::session_scope::denied())
+    }
 }
 
 fn apply(
@@ -694,7 +749,23 @@ fn apply(
         .map_err(|_| uncertain())?;
     mutation.verify_decision(observe_time()?)?;
     runtime.check().map_err(|_| uncertain())?;
-    if let Err(error) = mutation.verify_commit_delegation(&receipt.workflow_evidence) {
+    let authorization = mutation.verify_commit_delegation(&receipt.workflow_evidence);
+    #[cfg(test)]
+    let authorization = match (authorization, crate::session_scope::scope()) {
+        (Ok(()), Some(session)) => {
+            let result = session.verify_before_return_or_commit();
+            if result
+                .as_ref()
+                .is_err_and(|error| matches!(error.code, ErrorCode::CommitUncertain))
+            {
+                // The existing recovery protocol owns this marker.
+                return Err(uncertain());
+            }
+            result
+        }
+        (result, _) => result,
+    };
+    if let Err(error) = authorization {
         // An acknowledged ROLLBACK ends this transaction. Keep its marker
         // unless committed history and the authoritative working set agree.
         tx.rollback().map_err(|_| uncertain())?;
