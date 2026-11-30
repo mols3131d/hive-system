@@ -351,7 +351,7 @@ fn configured_conversation_pairs_runtime_and_private_storage() {
     let continuation = ["list", "--bot", &active, "--limit", "1", "--cursor", cursor];
     let next = report(first.invoke(&continuation), None, &redacted);
     assert_ne!(next["data"]["items"][0], page["data"]["items"][0]);
-    let copy = first.work_root.join("inactive-copy");
+    let copy = first.root.with_file_name("inactive-copy");
     let copy_queen = copy.join("conversations/bots").join(&active);
     fs::create_dir_all(&copy_queen).unwrap();
     fs::copy(
