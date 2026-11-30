@@ -15,9 +15,15 @@ pub(super) fn preflight(command: &Command, common: &CommonOptions) -> Result<(),
     match command {
         Command::Bot(BotCommand::Show {
             bot_id,
-            asset_commit: None,
+            asset_commit,
             ..
-        }) => bot::check_id(bot_id),
+        }) => {
+            bot::check_id(bot_id)?;
+            if let Some(commit) = asset_commit {
+                bot::check_asset_commit(commit)?;
+            }
+            Ok(())
+        }
         Command::Directive(DirectiveCommand::List {
             selection, page, ..
         }) => {

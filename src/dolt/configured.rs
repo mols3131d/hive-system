@@ -110,20 +110,9 @@ pub(crate) fn dispatch(
         }
         Command::Bot(BotCommand::Show {
             target,
-            bot_id,
-            asset_commit: Some(commit),
-        }) => {
-            if let Err(error) = super::bot::check_id(bot_id) {
-                return Some(Err(error));
-            }
-            #[cfg(target_os = "linux")]
-            if let Err(error) = super::bot::check_asset_commit(commit) {
-                return Some(Err(error));
-            }
-            #[cfg(not(target_os = "linux"))]
-            let _ = commit;
-            (target, None, ScopeNeeds::default(), write)
-        }
+            asset_commit: Some(_),
+            ..
+        }) => (target, None, ScopeNeeds::default(), write),
         Command::Context(ContextCommand::Resolve(args)) => (
             &args.target,
             args.area.as_deref(),
@@ -161,6 +150,15 @@ pub(crate) fn dispatch(
 
     #[cfg(not(target_os = "linux"))]
     {
+        if let Command::Bot(BotCommand::Show {
+            bot_id,
+            asset_commit: Some(_),
+            ..
+        }) = command
+            && let Err(error) = super::bot::check_id(bot_id)
+        {
+            return Some(Err(error));
+        }
         let _ = (area, needs.area, needs.project, format);
         Some(Err(DoltFailure::without_context(HiveError::new(
             ErrorCode::NotImplemented,
