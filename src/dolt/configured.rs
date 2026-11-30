@@ -1,6 +1,6 @@
 use crate::cli::{
-    AreaCommand, Command, CommonOptions, ContextCommand, DoltArtifactCommand, Format, IssueCommand,
-    OperationCommand,
+    AreaCommand, BotCommand, Command, CommonOptions, ContextCommand, DoltArtifactCommand, Format,
+    IssueCommand, OperationCommand,
 };
 use crate::error::ErrorCode;
 #[cfg(not(target_os = "linux"))]
@@ -102,6 +102,17 @@ pub(crate) fn dispatch(
             ScopeNeeds::default(),
             write,
         ),
+        Command::Bot(BotCommand::Register(args)) => {
+            (&args.target, None, ScopeNeeds::default(), write)
+        }
+        Command::Bot(BotCommand::Retire(args)) => {
+            (&args.target, None, ScopeNeeds::default(), write)
+        }
+        Command::Bot(BotCommand::Show {
+            target,
+            asset_commit: Some(_),
+            ..
+        }) => (target, None, ScopeNeeds::default(), write),
         Command::Context(ContextCommand::Resolve(args)) => (
             &args.target,
             args.area.as_deref(),
@@ -139,6 +150,15 @@ pub(crate) fn dispatch(
 
     #[cfg(not(target_os = "linux"))]
     {
+        if let Command::Bot(BotCommand::Show {
+            bot_id,
+            asset_commit: Some(_),
+            ..
+        }) = command
+            && let Err(error) = super::bot::check_id(bot_id)
+        {
+            return Some(Err(error));
+        }
         let _ = (area, needs.area, needs.project, format);
         Some(Err(DoltFailure::without_context(HiveError::new(
             ErrorCode::NotImplemented,
@@ -179,6 +199,19 @@ pub(crate) fn dispatch(
                 });
 
         let result = match command {
+            Command::Bot(BotCommand::Register(args)) => {
+                super::bot::register::write_resolved(workspace, target, args)
+                    .map_err(DoltFailure::without_context)
+            }
+            Command::Bot(BotCommand::Retire(args)) => {
+                super::bot::retire::write_resolved(workspace, target, args)
+                    .map_err(DoltFailure::without_context)
+            }
+            Command::Bot(BotCommand::Show {
+                bot_id,
+                asset_commit: Some(commit),
+                ..
+            }) => super::bot::show_soul_owned(workspace, target, bot_id, commit),
             Command::Context(ContextCommand::Resolve(args)) => {
                 super::context_resolve::resolve_registered(common, args, workspace, target)
             }

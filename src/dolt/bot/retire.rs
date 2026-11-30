@@ -14,6 +14,7 @@ use crate::dolt::{
     receipt_history::{HistoricalReceipt, verify_delta},
 };
 use crate::error::{ErrorCode, HiveError};
+use crate::{workspace_config::Candidate, workspace_status::RuntimeTarget};
 
 use super::{BotMetadata, BotRow, COLUMNS};
 
@@ -131,6 +132,17 @@ pub(super) fn write(
     args: &BotRetireArgs,
 ) -> Result<DoltSuccess, HiveError> {
     let target = DoltTarget::parse(&args.target)?;
+    let workspace = crate::workspace_config::read_explicit(
+        common.workspace.as_deref().expect("validated workspace"),
+    )?;
+    write_resolved(&workspace, target.into(), args)
+}
+
+pub(in crate::dolt) fn write_resolved(
+    workspace: &Candidate,
+    target: RuntimeTarget<'_>,
+    args: &BotRetireArgs,
+) -> Result<DoltSuccess, HiveError> {
     if !is_uuid_v7(&args.bot_id) || !is_uuid_v7(&args.if_match) {
         return Err(invalid(
             "Supply the exact Queen UUIDv7 and expected revision UUIDv7.",
@@ -139,9 +151,6 @@ pub(super) fn write(
     if !is_uuid(&args.request_id) || !workflow::valid_ref(&args.actor) {
         return Err(invalid("Supply a request UUID and an actor reference."));
     }
-    let workspace = crate::workspace_config::read_explicit(
-        common.workspace.as_deref().expect("validated workspace"),
-    )?;
     let decision: Decision<RetireEvidence> = issue_writer::read_decision(&args.evidence_file)?;
     let retire = Retire {
         args,
@@ -154,7 +163,7 @@ pub(super) fn write(
         ),
         decision,
     };
-    issue_writer::execute(&workspace, target, &retire)
+    issue_writer::execute(workspace, target, &retire)
 }
 
 struct Retire<'a> {

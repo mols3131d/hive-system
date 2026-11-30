@@ -261,7 +261,9 @@ impl Fixture {
     }
 
     fn hive_command(&self, args: &[&str], password: &str) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_hive"));
+        let binary = std::env::var_os("HIVE_RUNTIME_TEST_BIN")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_hive").into());
+        let mut command = Command::new(binary);
         command
             .args(args)
             .current_dir(&self.root)
