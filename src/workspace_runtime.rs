@@ -515,9 +515,9 @@ pub(crate) fn with_owned_target<T>(
 }
 
 /// Inspection reads committed history even while a pending marker is retained.
-pub(crate) fn with_operation_snapshot<T>(
+pub(crate) fn with_operation_snapshot<'a, T>(
     workspace: &Candidate,
-    target: DoltTarget<'_>,
+    target: impl Into<RuntimeTarget<'a>>,
     read: impl FnOnce(&mut Snapshot, bool) -> Result<T, HiveError>,
 ) -> Result<T, HiveError> {
     with_owned_snapshot_inner(

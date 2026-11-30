@@ -153,6 +153,8 @@ Configured calls select the output format from the CLI, the user settings, or th
 | `label list` | Workspace. An unscoped list uses the saved Project. | An explicit `--all`, `--area`, `--project`, or `--issue` selects one scope for the call. |
 | `directive list`, `show` | Workspace. | One explicit policy scope. The show requires an exact Directive UUIDv7. |
 | `bot list`, `show` (metadata) | Workspace. | The show requires an exact Bot UUIDv7. Soul inspection with `--asset-commit` continues to require an explicit workspace and endpoint. |
+| `context resolve` | Workspace and its registered runtime. | Policy root, asset commit, actor, role or Bot, and Area, Project or Issue scope. Body selection, invocation and evidence remain explicit where required. |
+| `operation show` | Workspace and its registered runtime. | Exact request, Area and Issue IDs, actor, invocation and evidence. |
 | `validate --all` | Workspace. | `--all` confirms whole-workspace validation. |
 | `project create`, `add-issue` | Workspace. | Project name for creation. For membership, exact Project and Issue IDs, the Issue's owning Area and each record's expected revision. Actor, request ID and evidence remain explicit. |
 | `area create` | Workspace. | Slug, name, actor, request ID and evidence. With neither parent nor revision selector, create a root. For a child, supply `--parent` and the matching parent revision. |
@@ -161,6 +163,8 @@ Configured calls select the output format from the CLI, the user settings, or th
 For Project, Area, Resource, Label, Directive, Bot metadata and validation, a complete endpoint without a workspace or work-root override uses the existing explicit path and its required selectors. Configured Label cursors use the verified launch endpoint, so a cursor issued before a port change must be restarted.
 
 Project, Area and Issue relationship writes reuse the registered connection only. Their saved Area and Project do not enter the write. The complete explicit write form includes `--workspace` and all three endpoint fields. A request binds the chosen workspace and explicit operation inputs in either mode, so a retry through either mode can verify the same receipt.
+
+Context and Operation use the existing explicit path with `--workspace` and all three endpoint fields when `--work-root` is omitted. Configured calls use only the workspace selection. They keep the command's explicit scope and evidence. Operation inspection holds the shared lifecycle lock and can verify a committed receipt while a pending request exists. If the receipt is absent, a pending marker yields `COMMIT_UNCERTAIN`; a verified snapshot without a pending marker yields `NOT_FOUND`.
 
 For a different explicit workspace, supply the scope that the command needs. The saved Area and Project apply only to their matching workspace. Settings do not create links, alter revisions, or authorize operations. Configured readers and writers use the existing private per-launch credentials in the Hive process. Legacy explicit reads continue to use the operator's scoped reader environment. Other commands retain their existing explicit selectors. [Further command coverage](https://github.com/mols3131d/hive-system/issues/131)
 

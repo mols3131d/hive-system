@@ -883,11 +883,12 @@ fn context_resolves_owned_snapshot_and_clean_asset_commit() {
         "excluded fixture management",
     )
     .unwrap();
+    let fixture_home = fixture.root.join("home");
     let git = |root: &Path, args: &[&str]| {
         let output = Command::new("git")
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
-            .env("HOME", fixture.root.join("home"))
+            .env("HOME", &fixture_home)
             .current_dir(root)
             .args([
                 "-c",
@@ -905,14 +906,14 @@ fn context_resolves_owned_snapshot_and_clean_asset_commit() {
         );
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
     };
-    let commit = |root| {
+    let commit_policy = |root| {
         git(root, &["init", "--quiet"]);
         git(root, &["add", "."]);
         git(root, &["commit", "-qm", "Synthetic inspection fixture"]);
         git(root, &["rev-parse", "HEAD"])
     };
-    let policy_pin = commit(&policy);
-    let asset_pin = commit(&assets);
+    let policy_pin = commit_policy(&policy);
+    let asset_pin = commit_policy(&assets);
     fs::write(root.join("hive-workspace.yml"), format!(
         "version: 2\nworkspace_id: {workspace}\nschema_version: 1\npolicy_revision: {policy_pin}\n"
     )).unwrap();
@@ -1020,6 +1021,20 @@ fn context_resolves_owned_snapshot_and_clean_asset_commit() {
         ],
         0,
     );
+    let decode = |output: std::process::Output| {
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.code().unwrap(), report)
+    };
+    let run_configured = |directory: &Path, args: &[&str], exit| {
+        let output = command(&test_binary)
+            .current_dir(directory)
+            .args(args)
+            .output()
+            .unwrap();
+        let (status, report) = decode(output);
+        assert_eq!(status, exit, "{args:?}: {report}");
+        report
+    };
     let inspect = [
         "context",
         "resolve",
@@ -1056,6 +1071,55 @@ fn context_resolves_owned_snapshot_and_clean_asset_commit() {
     assert!(!before.to_string().contains("Synthetic handoff"));
     assert!(!before.to_string().contains("Synthetic artifact"));
     assert!(!before.to_string().contains("Synthetic direction"));
+
+    let configured = [&inspect[..2], &inspect[8..]].concat();
+    let partial = [&configured[..], &["--database", "db", "--port", &port]].concat();
+    assert_eq!(
+        run_configured(&work_root, &partial, 0)["data"],
+        before["data"]
+    );
+    let wrong = [&configured[..], &["--database", "wrong"]].concat();
+    let mismatch = run_configured(&work_root, &wrong, 7);
+    assert_eq!(mismatch["error"]["code"], "AUTHORITY_UNVERIFIED");
+    assert!(
+        mismatch["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("source work-root")
+    );
+    let other_id = id(101);
+    let wrong_id = [&configured[..], &["--workspace-id", &other_id]].concat();
+    assert_eq!(
+        run_configured(&work_root, &wrong_id, 7)["error"]["code"],
+        "AUTHORITY_UNVERIFIED",
+    );
+    let no_scope = &configured[..configured.len() - 2];
+    assert_eq!(
+        run_configured(&work_root, no_scope, 2)["error"]["code"],
+        "AMBIGUOUS_SCOPE",
+    );
+    let another_policy = fixture_root.join("another-policy");
+    fs::create_dir_all(another_policy.join("docs/architecture")).unwrap();
+    fs::write(
+        another_policy.join("docs/architecture/dolt-mvp-contract.md"),
+        "Different policy",
+    )
+    .unwrap();
+    let _ = commit_policy(&another_policy);
+    let mut wrong_policy = configured.clone();
+    wrong_policy[3] = another_policy.to_str().unwrap();
+    let explicit_wrong_policy = [&inspect[..8], &wrong_policy[2..]].concat();
+    assert_eq!(
+        run_configured(&work_root, &wrong_policy, 4),
+        run(&explicit_wrong_policy, 4),
+    );
+
+    let mut wrong_asset = configured.clone();
+    wrong_asset[5] = &policy_pin;
+    assert_eq!(
+        run_configured(&work_root, &wrong_asset, 7)["error"]["code"],
+        "OBJECT_UNAVAILABLE",
+    );
 
     let commit = before["context"]["db_commit"].as_str().unwrap();
     let mut work = inspect;
@@ -1131,9 +1195,18 @@ fn context_resolves_owned_snapshot_and_clean_asset_commit() {
     ] {
         assert!(!resolved.to_string().contains(private), "{private}");
     }
+    let configured_selected = [&selected[..2], &selected[8..]].concat();
+    let mut expired = evidence.clone();
+    expired["handoff"]["expires_at"] = "2001-01-01T00:00:00Z".into();
+    fs::write(&evidence_path, expired.to_string()).unwrap();
+    assert_eq!(
+        run_configured(&work_root, &configured_selected, 7)["error"]["code"],
+        "AUTHORITY_UNVERIFIED",
+    );
     evidence["handoff"]["db_commit"] = "v".repeat(32).into();
     fs::write(&evidence_path, evidence.to_string()).unwrap();
     let stale = run(&selected, 6);
+    assert_eq!(run_configured(&work_root, &configured_selected, 6), stale);
     assert_eq!(stale["error"]["code"], "UNAUTHORIZED");
     assert!(stale.get("data").is_none());
 
@@ -1147,8 +1220,10 @@ fn context_resolves_owned_snapshot_and_clean_asset_commit() {
     assert_eq!(busy["error"]["code"], "LOCK_BUSY");
     drop(lock);
 
-    fs::write(soul, "dirty asset").unwrap();
+    fs::write(&soul, "dirty asset").unwrap();
     let dirty = run(&inspect, 5);
+    assert_eq!(run_configured(&work_root, &configured, 5), dirty);
+    fs::write(&soul, "---\nrole: queen\n---\nSynthetic Soul\n").unwrap();
     assert_eq!(dirty["error"]["code"], "DIRTY_CONFLICT");
     assert!(dirty.get("data").is_none());
     let show_path = fixture_root.join("operation-evidence.json");
@@ -1181,7 +1256,27 @@ fn context_resolves_owned_snapshot_and_clean_asset_commit() {
             fs::write(&show_path, proof.to_string()).unwrap();
             args.extend(["--evidence-file", show_path.to_str().unwrap()]);
         }
-        let report = run(&args, exit);
+        let mut report = run(&args, exit);
+        let registered = [&args[..3], &["--database", "db"], &args[9..]].concat();
+        let mut configured = run_configured(&work_root, &registered, exit);
+        if exit == 0 {
+            for observed in [&mut configured, &mut report] {
+                assert!(
+                    observed["context"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("observed_at")
+                        .unwrap()
+                        .as_str()
+                        .unwrap()
+                        .ends_with('Z')
+                );
+            }
+            assert_eq!(configured, report);
+        } else {
+            assert_eq!(configured["error"]["code"], report["error"]["code"]);
+            assert!(configured.get("data").is_none());
+        }
         assert_eq!(report["command"], "operation show");
         assert_eq!(report["schema_version"], 2);
         for private in [
@@ -1267,6 +1362,8 @@ fn context_resolves_owned_snapshot_and_clean_asset_commit() {
         assert!(!mismatch.to_string().contains(&body_sha256));
     }
 
+    let storage = || storage_state(&mut connect_owned(&state, &port, "reader"));
+    let before_receipt_checks = storage();
     let missing = id(49);
     let missing_proof = operation_proof(&missing);
     let absent = operation(
@@ -1293,6 +1390,147 @@ fn context_resolves_owned_snapshot_and_clean_asset_commit() {
     let still_confirmed = operation(&request, &area, &issue, "fixture-holder", Some(&proof), 0);
     assert_eq!(still_confirmed["data"]["confirmed_commit"], note_commit);
     assert_eq!(fs::read(&marker).unwrap(), marker_bytes);
+    assert_eq!(storage(), before_receipt_checks);
+    assert_eq!(fs::read_to_string(&settings).unwrap(), settings_bytes);
+
+    let lock = fs::File::open(state.join("lock")).unwrap();
+    // SAFETY: the open descriptor identifies the existing workspace lock.
+    assert_eq!(
+        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) },
+        0
+    );
+    operation(&request, &area, &issue, "fixture-holder", Some(&proof), 0);
+    // SAFETY: the descriptor remains open while upgrading the test lock.
+    assert_eq!(
+        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    let busy_receipt = operation(&request, &area, &issue, "fixture-holder", Some(&proof), 5);
+    assert_eq!(busy_receipt["error"]["code"], "LOCK_BUSY");
+    drop(lock);
+
+    let second_id = id(101);
+    let second = Fixture::initialize(&seed_sql(CASE_INSENSITIVE).replace(&workspace, &second_id));
+    let second_workspace = second.root.join("workspace");
+    let second_state = state.parent().unwrap().join(&second_id);
+    register_fixture_with_id(&second, &second_workspace, &second_state, &second_id);
+    fs::write(
+        second_workspace.join("hive-workspace.yml"),
+        format!("version: 2\nworkspace_id: {second_id}\nschema_version: 1\npolicy_revision: {policy_pin}\n"),
+    )
+    .unwrap();
+    let second_assets = second_workspace.join("assets");
+    fs::create_dir_all(second_assets.join("bots/fixture")).unwrap();
+    fs::copy(&soul, second_assets.join("bots/fixture/SOUL.md")).unwrap();
+    fs::copy(
+        assets.join("bots/fixture/AGENTS.md"),
+        second_assets.join("bots/fixture/AGENTS.md"),
+    )
+    .unwrap();
+    let second_pin = commit_policy(&second_assets);
+    let second_root = second.root.join("work-root");
+    let second_settings = second_root.join(".local/hive/hive.yml");
+    fs::create_dir_all(second_settings.parent().unwrap()).unwrap();
+    let second_settings_bytes = serde_json::json!({
+        "version": 1, "work_root": second_root, "workspace": second_workspace,
+        "workspace_id": second_id, "area_id": area, "project_id": project
+    })
+    .to_string();
+    fs::write(&second_settings, &second_settings_bytes).unwrap();
+    let listeners = [0, 1].map(|_| TcpListener::bind((HOST, 0)).unwrap());
+    let ports = listeners
+        .each_ref()
+        .map(|listener| listener.local_addr().unwrap().port().to_string());
+    drop(listeners);
+    let second_lifecycle = |args: &[&str]| {
+        command(&test_binary)
+            .arg("--workspace")
+            .arg(&second_workspace)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let mut second_cleanup = StopOnDrop {
+        fixture: Some(second),
+        stop: || second_lifecycle(&["workspace", "stop"]).status.success(),
+    };
+    let start_second = |port: &str| {
+        let (exit, report) = decode(second_lifecycle(&[
+            "workspace",
+            "start",
+            "--dolt-bin",
+            dolt.to_str().unwrap(),
+            "--port",
+            port,
+        ]));
+        assert_eq!(exit, 0, "{report}");
+    };
+    let mut second_context = configured.clone();
+    second_context[5] = &second_pin;
+    let second_context = [&second_context[..], &["--workspace-id", &second_id]].concat();
+    start_second(&ports[0]);
+    let second_storage = storage_state(&mut connect_owned(&second_state, &ports[0], "reader"));
+    let second_result = run_configured(&second_root, &second_context, 0);
+    assert_eq!(second_result["context"]["db_commit"], second_storage.0);
+    assert_eq!(
+        run_configured(&work_root, &second_context, 7)["error"]["code"],
+        "AUTHORITY_UNVERIFIED",
+    );
+    let (exit, report) = decode(second_lifecycle(&["workspace", "stop"]));
+    assert_eq!(exit, 0, "{report}");
+    assert_eq!(
+        run_configured(&second_root, &second_context, 7)["error"]["code"],
+        "AUTHORITY_UNVERIFIED",
+    );
+    start_second(&ports[1]);
+    let old_port = [&second_context[..], &["--port", &ports[0]]].concat();
+    assert_eq!(
+        run_configured(&second_root, &old_port, 7)["error"]["code"],
+        "AUTHORITY_UNVERIFIED",
+    );
+    let new_port = [&second_context[..], &["--port", &ports[1]]].concat();
+    assert_eq!(
+        run_configured(&second_root, &new_port, 0)["data"],
+        second_result["data"],
+    );
+    let mut second_proof = missing_proof.clone();
+    second_proof["workspace_id"] = second_id.as_str().into();
+    second_proof["db_commit"] = second_storage.0.as_str().into();
+    second_proof["record"]["revision"] = second_storage.0.as_str().into();
+    fs::write(&show_path, second_proof.to_string()).unwrap();
+    let second_operation = [
+        "operation",
+        "show",
+        &missing,
+        "--area",
+        &area,
+        "--issue",
+        &issue,
+        "--actor",
+        "fixture-holder",
+        "--invocation-id",
+        &invocation,
+        "--evidence-file",
+        show_path.to_str().unwrap(),
+    ];
+    assert_eq!(
+        run_configured(&second_root, &second_operation, 3)["error"]["code"],
+        "NOT_FOUND",
+    );
+    assert_eq!(
+        run_configured(&work_root, &second_operation, 6)["error"]["code"],
+        "UNAUTHORIZED",
+    );
+    assert_eq!(
+        storage_state(&mut connect_owned(&second_state, &ports[1], "reader")),
+        second_storage
+    );
+    assert_eq!(storage(), before_receipt_checks);
+    assert_eq!(
+        fs::read_to_string(&second_settings).unwrap(),
+        second_settings_bytes
+    );
+    assert!(second_cleanup.finish());
 
     let restart = |change: Option<OfflineFixtureEdit<'_>>, baseline: Option<&std::ffi::OsStr>| {
         let stopped = run(&["workspace", "stop"], 0);

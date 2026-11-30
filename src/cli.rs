@@ -2592,6 +2592,8 @@ impl Command {
                             }
                     )
                     | Self::Validate(_)
+                    | Self::Context(ContextCommand::Resolve(_))
+                    | Self::Operation(OperationCommand::Show(_))
             )
         {
             return Err("This command does not accept --work-root.");
@@ -2628,25 +2630,23 @@ impl Command {
                 Ok(())
             }
             Self::Validate(args) => args.validate_dolt_selection(common),
-            Self::Operation(OperationCommand::Show(args)) => {
-                if common.workspace.is_none() || !args.target.has_all() {
-                    return Err(
-                        "Operation show requires --workspace, --workspace-id, --database, and --port.",
-                    );
-                }
+            Self::Operation(OperationCommand::Show(_)) => {
                 if common.project.is_some() {
                     return Err("Operation show requires exact current Area and Issue scope.");
                 }
                 Ok(())
             }
             Self::Context(ContextCommand::Resolve(args)) => {
-                if common.workspace.is_none()
-                    || !args.target.has_all()
-                    || args.policy_root.is_none()
-                {
-                    return Err(
-                        "Context resolve requires --workspace, --workspace-id, --database, --port, and --policy-root.",
-                    );
+                if args.policy_root.is_none() {
+                    if common.workspace.is_some()
+                        && args.target.has_all()
+                        && common.work_root.is_none()
+                    {
+                        return Err(
+                            "Context resolve requires --workspace, --workspace-id, --database, --port, and --policy-root.",
+                        );
+                    }
+                    return Err("Context resolve requires an explicit --policy-root.");
                 }
                 Ok(())
             }
