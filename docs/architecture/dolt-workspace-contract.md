@@ -155,6 +155,9 @@ Configured calls select the output format from the CLI, the user settings, or th
 | `bot list`, `show` (metadata) | Workspace. | The show requires an exact Bot UUIDv7. |
 | `bot show` (Soul) | Workspace and its registered runtime. | Exact Queen UUIDv7 and full Git commit ID via `--asset-commit`. |
 | `bot register`, `retire` | Workspace and its registered runtime. | Registration requires slug, name and the clean asset HEAD via `--asset-revision`. Retirement requires the Queen UUIDv7 and expected revision. Both require actor, request ID and current review evidence. |
+| `conversation list` | Workspace and its registered runtime. | Queen UUIDv7, with optional limit and cursor. |
+| `conversation show`, `export` | Workspace and its registered runtime. | Queen and conversation UUIDv7s. Export requires a new `--destination`. |
+| `conversation import` | Workspace and its registered runtime. | Active Queen UUIDv7 and exactly one of `--file` or `--stdin`. |
 | `context resolve` | Workspace and its registered runtime. | Policy root, asset commit, actor, role or Bot, and Area, Project or Issue scope. Body selection, invocation and evidence remain explicit where required. |
 | `operation show` | Workspace and its registered runtime. | Exact request, Area and Issue IDs, actor, invocation and evidence. |
 | `validate --all` | Workspace. | `--all` confirms whole-workspace validation. |
@@ -167,6 +170,8 @@ For Project, Area, Resource, Label, Directive, Bot metadata and validation, a co
 Bot, Project, Area and Issue relationship writes reuse the registered connection only. Their saved Area and Project do not enter the write. The complete explicit write form includes `--workspace` and all three endpoint fields. A request binds the chosen workspace and explicit operation inputs in either mode, so a retry through either mode can verify the same receipt.
 
 Soul inspection, Context and Operation use the existing explicit path with `--workspace` and all three endpoint fields when `--work-root` is omitted. Configured calls use only the workspace selection. They keep the command's explicit scope and evidence. A configured Soul read uses the registered runtime's committed Queen registry and the Git objects in the same workspace. The full explicit Soul form retains copy inspection with the descriptor and portable workspace UUID checks. A failed registered-runtime check ends the configured call.
+
+Conversation calls use only the workspace selection from settings. The registered path pairs the committed Queen registry and the opened private conversation root of the same workspace under the lifecycle lock. List cursors bind to the actual runtime endpoint and commit, so a port or commit change requires a fresh page. Import and export publish after the runtime recheck. With `--workspace` and all three endpoint flags and without `--work-root`, list, show and export retain portable UUID validation for explicit copies. Explicit import still requires the owned runtime. See the [private conversation file contract](#private-queen-conversation-file-contract) for file and visibility rules.
 
 Operation inspection holds the shared lifecycle lock and can verify a committed receipt while a pending request exists. If the receipt is absent, a pending marker yields `COMMIT_UNCERTAIN`; a verified snapshot without a pending marker yields `NOT_FOUND`.
 

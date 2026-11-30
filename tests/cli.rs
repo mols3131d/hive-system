@@ -2381,9 +2381,23 @@ fn conversation_show_rejects_default_selection_and_preserves_late_json() {
     )
     .unwrap();
 
+    #[cfg(target_os = "linux")]
+    for (args, code, exit) in [
+        (
+            [&command[..], &target, &selectors, &late].concat(),
+            "INVALID_CONFIG",
+            2,
+        ),
+        (
+            [&command[..], &["--workspace", "."], &selectors, &late].concat(),
+            "NOT_FOUND",
+            3,
+        ),
+    ] {
+        assert_json_failure(&sandbox.run(&args), &args, "conversation show", code, exit);
+    }
+
     for args in [
-        [&command[..], &target, &selectors, &late].concat(),
-        [&command[..], &["--workspace", "."], &selectors, &late].concat(),
         [
             &command[..],
             &["--workspace", "."],
@@ -2805,8 +2819,12 @@ fn conversation_list_recovers_scoped_output_without_consuming_values_as_flags() 
         &sandbox.run(&args),
         &args,
         "conversation list",
-        "INVALID_ARGUMENT",
-        2,
+        if cfg!(target_os = "linux") {
+            "INVALID_CONFIG"
+        } else {
+            "NOT_IMPLEMENTED"
+        },
+        if cfg!(target_os = "linux") { 2 } else { 7 },
     );
     sandbox.assert_empty();
 }

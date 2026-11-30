@@ -7,10 +7,10 @@ use std::os::unix::fs::MetadataExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Selection, invalid, select, split_frontmatter, validate_metadata};
+use super::{Selection, explicit_workspace, invalid, select, split_frontmatter, validate_metadata};
 use crate::cli::{CommonOptions, ConversationListArgs};
 use crate::config_file::{MAX_FILE_BYTES, ScopedDirectory, open_regular_child};
-use crate::dolt::{DoltFailure, DoltSuccess, is_uuid_v7};
+use crate::dolt::{DoltFailure, DoltSuccess, DoltTarget, Snapshot, is_uuid_v7};
 use crate::error::{ErrorCode, HiveError};
 
 const MAX_ENTRIES: usize = 4096;
@@ -23,16 +23,46 @@ pub(in crate::dolt) fn run(
     bot: &str,
     limit: usize,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
-    let selection = select(common, &args.target, bot).map_err(DoltFailure::without_context)?;
+    let candidate =
+        explicit_workspace(common, &args.target).map_err(DoltFailure::without_context)?;
+    let endpoint = DoltTarget::parse(&args.target).map_err(DoltFailure::without_context)?;
+    let (mut snapshot, _) =
+        Snapshot::open_target(endpoint).map_err(DoltFailure::without_context)?;
+    let selection =
+        select(&candidate, endpoint, &mut snapshot, bot).map_err(DoltFailure::without_context)?;
+    run_page(&selection, args, bot, limit)
+}
+
+#[cfg(target_os = "linux")]
+pub(in crate::dolt) fn run_owned(
+    candidate: &crate::workspace_config::Candidate,
+    target: crate::workspace_status::RuntimeTarget<'_>,
+    args: &ConversationListArgs,
+    bot: &str,
+    limit: usize,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
+    crate::workspace_status::with_owned_target(candidate, target, |snapshot, endpoint| {
+        let selection = select(candidate, endpoint, snapshot, bot)?;
+        Ok(run_page(&selection, args, bot, limit))
+    })
+    .map_err(DoltFailure::without_context)?
+}
+
+fn run_page(
+    selection: &Selection<'_>,
+    args: &ConversationListArgs,
+    bot: &str,
+    limit: usize,
+) -> Result<DoltSuccess, Box<DoltFailure>> {
     let context = selection.context();
-    match page(&selection, args, bot, limit) {
+    match page(selection, args, bot, limit) {
         Ok(data) => Ok(DoltSuccess { context, data }),
         Err(error) => Err(DoltFailure::with_context(context, error)),
     }
 }
 
 pub(super) fn page(
-    selection: &Selection,
+    selection: &Selection<'_>,
     args: &ConversationListArgs,
     bot: &str,
     limit: usize,
@@ -48,12 +78,8 @@ pub(super) fn page(
                 workspace,
                 root_identity,
                 selection.db_commit,
-                &args.target.database,
-                args.target
-                    .port
-                    .as_deref()
-                    .and_then(OsStr::to_str)
-                    .and_then(|port| port.parse::<u16>().ok()),
+                selection.endpoint.database,
+                selection.endpoint.port.get(),
                 bot,
                 selection.bot_slug,
                 "conversation_id_desc",

@@ -2585,6 +2585,7 @@ impl Command {
                     | Self::Label(_)
                     | Self::Directive(_)
                     | Self::Bot(_)
+                    | Self::Conversation(_)
                     | Self::Validate(_)
                     | Self::Context(ContextCommand::Resolve(_))
                     | Self::Operation(OperationCommand::Show(_))
@@ -2746,30 +2747,18 @@ impl Command {
                 Ok(())
             }
             Self::Conversation(command) => {
-                let (selection, destination) = match command {
-                    ConversationCommand::Show(selection) => (selection, None),
+                let export = matches!(command, ConversationCommand::Export { .. });
+                if matches!(
+                    command,
                     ConversationCommand::Export {
-                        selection,
-                        destination,
-                    } => {
-                        if destination.is_none() {
-                            return Err("Conversation export requires --destination.");
-                        }
-                        (selection, destination.as_ref())
+                        destination: None,
+                        ..
                     }
-                };
-                if common.workspace.is_none() || !selection.target.has_all() {
-                    if destination.is_some() {
-                        return Err(
-                            "Conversation export requires --workspace, --workspace-id, --database, and --port.",
-                        );
-                    }
-                    return Err(
-                        "Conversation show requires --workspace, --workspace-id, --database, and --port.",
-                    );
+                ) {
+                    return Err("Conversation export requires --destination.");
                 }
                 if common.project.is_some() {
-                    return Err(if destination.is_some() {
+                    return Err(if export {
                         "Conversation export accepts only explicit workspace and conversation selection."
                     } else {
                         "Conversation show accepts only explicit workspace and conversation selection."
