@@ -1058,18 +1058,32 @@ fn registered_lifecycle_scope_is_local_to_the_selected_workspace() {
             assert!(refusal["error"].get("input").is_none());
             assert_eq!(inspect(), before);
         }
+        let owner_message = "The selected Area must match the Issue's owning Area.";
+        let check_area_refusal = |report: &Value, source, inspection: &str| {
+            assert_eq!(report["error"]["code"], "INVALID_ARGUMENT");
+            assert_eq!(
+                report["error"]["input"],
+                json!({"kind": "area", "source": source})
+            );
+            let message = report["error"]["message"].as_str().unwrap();
+            assert!(message.starts_with(owner_message), "{message}");
+            assert!(message.contains(inspection), "{message}");
+            assert!(!report.to_string().contains("fixture-transition-decision"));
+            assert!(!report.to_string().contains("selection.json"));
+        };
+        let root_path = work_root.display();
+        let first_path = workspaces[0].display();
+        let second_path = workspaces[1].display();
         let non_owner = id(3);
         approve(&second_id, &non_owner, &request, &revision);
         let refusal = select(Some(1), &["--area", &non_owner], 2);
-        assert_eq!(refusal["error"]["code"], "INVALID_ARGUMENT");
-        assert_eq!(
-            refusal["error"]["message"],
-            "The selected Area must match the Issue's owning Area."
+        check_area_refusal(
+            &refusal,
+            "cli",
+            &format!("hive config show --scope workspace --workspace '{second_path}' --json"),
         );
-        assert_eq!(
-            refusal["error"]["input"],
-            json!({"kind": "area", "source": "cli"})
-        );
+        let message = refusal["error"]["message"].as_str().unwrap();
+        assert!(message.contains(&format!("The command selected --area {non_owner}.")));
         assert_eq!(inspect(), before);
         let legacy = select(
             Some(1),
@@ -1087,6 +1101,49 @@ fn registered_lifecycle_scope_is_local_to_the_selected_workspace() {
         );
         assert_eq!(legacy["error"]["code"], "AUTHORITY_UNVERIFIED");
         assert_eq!(legacy["error"]["message"], evidence_message);
+        assert_eq!(inspect(), before);
+
+        approve(&first_id, &non_owner, &request, &revision);
+        let same_workspace = select(None, &["--area", &non_owner], 2);
+        check_area_refusal(
+            &same_workspace,
+            "cli",
+            &format!(
+                "hive config show --scope work-root --work-root '{root_path}' --area {non_owner} --json"
+            ),
+        );
+        assert!(
+            same_workspace["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!(
+                    "The selected workspace is '{first_path}' (source work-root)."
+                ))
+        );
+        assert_eq!(inspect(), before);
+
+        let unrelated = invoke(
+            None,
+            &[
+                "issue",
+                "select",
+                &issue,
+                "--actor",
+                ACTOR,
+                "--if-match",
+                "invalid",
+                "--request-id",
+                &request,
+                "--evidence-file",
+                decision.to_str().unwrap(),
+            ],
+            2,
+        );
+        assert_eq!(
+            unrelated["error"]["message"],
+            "Supply one Issue revision as --if-match ISSUE=REV."
+        );
+        assert!(unrelated["error"].get("input").is_none());
         assert_eq!(inspect(), before);
 
         approve(&second_id, &second_area, &request, &revision);
@@ -1167,13 +1224,18 @@ fn registered_lifecycle_scope_is_local_to_the_selected_workspace() {
             &revision,
         );
         let wrong_default = select_issue(&override_issue, &override_request, None, &root_args, 2);
-        assert_eq!(
-            wrong_default["error"]["input"],
-            json!({"kind": "area", "source": "work-root"})
+        check_area_refusal(
+            &wrong_default,
+            "work-root",
+            &format!("hive config show --scope work-root --work-root '{root_path}' --json"),
         );
-        assert_eq!(
-            wrong_default["error"]["message"],
-            "The selected Area must match the Issue's owning Area."
+        assert!(
+            wrong_default["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!(
+                    "The selected workspace is '{first_path}' (source work-root)."
+                ))
         );
         assert_eq!(inspect(), explicit_state);
         approve_issue(

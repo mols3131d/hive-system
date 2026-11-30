@@ -267,12 +267,20 @@ pub(crate) fn dispatch(
                     failure.error.input = Some(Box::new(crate::error::ErrorInput { kind, source }));
                 }
             }
+            let transition_area_mismatch = command.issue_transition_args().is_some()
+                && matches!(failure.error.code, ErrorCode::InvalidArgument)
+                && failure
+                    .error
+                    .input
+                    .as_ref()
+                    .is_some_and(|input| input.kind == "area");
             if matches!(
                 failure.error.code,
                 ErrorCode::AuthorityUnverified
                     | ErrorCode::RuntimeUnavailable
                     | ErrorCode::NotFound
-            ) {
+            ) || transition_area_mismatch
+            {
                 selected.add_inspection(
                     &mut failure.error,
                     area,
