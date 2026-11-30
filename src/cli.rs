@@ -880,9 +880,9 @@ pub(crate) struct IssueUpdateArgs {
 pub(crate) struct IssueTransitionArgs {
     /// Exact Issue UUIDv7.
     pub(crate) issue: String,
-    /// Exact owning Area UUIDv7.
+    /// Exact owning Area UUIDv7 (defaults to the selected workspace’s work-root Area).
     #[arg(long)]
-    pub(crate) area: String,
+    pub(crate) area: Option<String>,
     /// Operator-selected actor reference.
     #[arg(long)]
     pub(crate) actor: String,
@@ -2554,6 +2554,20 @@ fn one_path(
 }
 
 impl Command {
+    pub(crate) fn issue_transition_args(&self) -> Option<&IssueTransitionArgs> {
+        match self {
+            Self::IssueSelect(args) => Some(args),
+            Self::IssueClaim(args) => Some(&args.transition),
+            Self::IssueCancel(args) | Self::IssueReopen(args) => Some(&args.transition),
+            Self::IssueRelease(args, _) => Some(&args.stopped.claim_args.transition),
+            Self::IssueSubmit(args) => Some(&args.stopped.claim_args.transition),
+            Self::IssueSubmitEpic(args) => Some(&args.transition),
+            Self::IssueRequestChanges(args) => Some(&args.transition),
+            Self::IssueAccept(args) => Some(&args.review.transition),
+            _ => None,
+        }
+    }
+
     fn validate(&self, common: &CommonOptions) -> Result<(), &'static str> {
         if common.work_root.is_some()
             && !matches!(
@@ -2707,58 +2721,7 @@ impl Command {
                 }
                 Ok(())
             }
-            Self::IssueSelect(args)
-            | Self::IssueClaim(IssueClaimArgs {
-                transition: args, ..
-            })
-            | Self::IssueCancel(IssueReconcileArgs {
-                transition: args, ..
-            })
-            | Self::IssueReopen(IssueReconcileArgs {
-                transition: args, ..
-            })
-            | Self::IssueRelease(
-                IssueReleaseArgs {
-                    stopped:
-                        IssueStopArgs {
-                            claim_args:
-                                IssueClaimArgs {
-                                    transition: args, ..
-                                },
-                            ..
-                        },
-                    ..
-                },
-                _,
-            )
-            | Self::IssueSubmitEpic(IssueSubmitEpicArgs {
-                transition: args, ..
-            })
-            | Self::IssueRequestChanges(IssueReviewArgs {
-                transition: args, ..
-            })
-            | Self::IssueAccept(IssueAcceptArgs {
-                review: IssueReviewArgs {
-                    transition: args, ..
-                },
-                ..
-            })
-            | Self::IssueSubmit(IssueSubmitArgs {
-                stopped:
-                    IssueStopArgs {
-                        claim_args:
-                            IssueClaimArgs {
-                                transition: args, ..
-                            },
-                        ..
-                    },
-                ..
-            }) => {
-                if common.workspace.is_none() || !args.target.has_all() {
-                    return Err(
-                        "Issue transitions require --workspace, --workspace-id, --database, and --port.",
-                    );
-                }
+            command if command.issue_transition_args().is_some() => {
                 if common.project.is_some() {
                     return Err("Issue transitions require exact current Area and Issue scope.");
                 }

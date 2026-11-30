@@ -2,17 +2,18 @@ use std::path::Path;
 
 mod reconcile;
 
-use super::Input as BasicInput;
 use mysql::{Transaction, prelude::Queryable};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use crate::cli::{
-    CommonOptions, IssueReleaseArgs, IssueReviewArgs, IssueStopArgs, IssueSubmitArgs,
+    Command, CommonOptions, IssueReleaseArgs, IssueReviewArgs, IssueStopArgs, IssueSubmitArgs,
     IssueSubmitEpicArgs, IssueTransitionArgs,
 };
 use crate::error::{ErrorCode, HiveError};
+use crate::workspace_config::Candidate;
+use crate::workspace_status::RuntimeTarget;
 
 mod submission_history;
 
@@ -526,24 +527,53 @@ struct Transition<'a> {
     body: String,
 }
 
-pub(super) fn write(
-    common: &CommonOptions,
-    args: &IssueTransitionArgs,
-    input: BasicInput<'_>,
+pub(super) enum Selection<'a> {
+    Explicit(&'a CommonOptions),
+    Resolved {
+        workspace: &'a Candidate,
+        target: RuntimeTarget<'a>,
+        area: &'a str,
+    },
+}
+
+pub(super) fn dispatch(
+    selection: Selection<'_>,
+    command: &Command,
 ) -> Result<DoltSuccess, HiveError> {
-    let (operation, holder, reason) = match input {
-        BasicInput::Select => (Operation::Select, None, None),
-        BasicInput::Claim(holder) => (Operation::Claim, Some(holder), None),
-        BasicInput::Cancel(reason) => (Operation::Cancel, None, Some(reason)),
-        BasicInput::Reopen(reason) => (Operation::Reopen, None, Some(reason)),
-    };
-    execute(
-        common,
-        args,
-        holder,
-        operation,
-        reason.map_or(Input::Empty, Input::Reason),
-    )
+    match command {
+        Command::IssueSelect(args) => {
+            execute(selection, args, None, Operation::Select, Input::Empty)
+        }
+        Command::IssueClaim(args) => execute(
+            selection,
+            &args.transition,
+            Some(&args.holder),
+            Operation::Claim,
+            Input::Empty,
+        ),
+        Command::IssueCancel(args) => execute(
+            selection,
+            &args.transition,
+            None,
+            Operation::Cancel,
+            Input::Reason(&args.reason),
+        ),
+        Command::IssueReopen(args) => execute(
+            selection,
+            &args.transition,
+            None,
+            Operation::Reopen,
+            Input::Reason(&args.reason),
+        ),
+        Command::IssueRelease(args, recovery) => release(selection, args, *recovery),
+        Command::IssueSubmit(args) => submit(selection, args),
+        Command::IssueSubmitEpic(args) => submit_epic(selection, args),
+        Command::IssueRequestChanges(args) => review(selection, args, None),
+        Command::IssueAccept(args) => {
+            review(selection, &args.review, Some(&args.ack_cancelled_child))
+        }
+        _ => unreachable!("Issue transition command"),
+    }
 }
 
 struct StoppedInput<'a> {
@@ -567,15 +597,15 @@ enum Input<'a> {
     },
 }
 
-pub(super) fn submit_epic(
-    common: &CommonOptions,
+fn submit_epic(
+    selection: Selection<'_>,
     args: &IssueSubmitEpicArgs,
 ) -> Result<DoltSuccess, HiveError> {
     if !workflow::valid_ref(&args.evidence) {
         return Err(invalid("Supply a valid result evidence reference."));
     }
     execute(
-        common,
+        selection,
         &args.transition,
         None,
         Operation::SubmitEpic,
@@ -586,8 +616,8 @@ pub(super) fn submit_epic(
     )
 }
 
-pub(super) fn review(
-    common: &CommonOptions,
+fn review(
+    selection: Selection<'_>,
     args: &IssueReviewArgs,
     acknowledged: Option<&[String]>,
 ) -> Result<DoltSuccess, HiveError> {
@@ -615,7 +645,7 @@ pub(super) fn review(
         ));
     }
     execute(
-        common,
+        selection,
         &args.transition,
         None,
         operation,
@@ -638,8 +668,8 @@ fn read_body(path: &Path, limit: usize) -> Result<String, HiveError> {
     Ok(body)
 }
 
-pub(super) fn release(
-    common: &CommonOptions,
+fn release(
+    selection: Selection<'_>,
     args: &IssueReleaseArgs,
     recovery: bool,
 ) -> Result<DoltSuccess, HiveError> {
@@ -649,7 +679,7 @@ pub(super) fn release(
         ));
     }
     execute_stopped(
-        common,
+        selection,
         if recovery {
             Operation::Recover
         } else {
@@ -663,16 +693,13 @@ pub(super) fn release(
     )
 }
 
-pub(super) fn submit(
-    common: &CommonOptions,
-    args: &IssueSubmitArgs,
-) -> Result<DoltSuccess, HiveError> {
+fn submit(selection: Selection<'_>, args: &IssueSubmitArgs) -> Result<DoltSuccess, HiveError> {
     if !workflow::valid_ref(&args.evidence) {
         return Err(invalid("Supply a valid result evidence reference."));
     }
     let body = read_body(&args.file, MAX_RESULT_BYTES)?;
     execute_stopped(
-        common,
+        selection,
         Operation::Submit,
         StoppedInput {
             args: &args.stopped,
@@ -691,13 +718,13 @@ fn valid_result(body: &str) -> bool {
 }
 
 fn execute_stopped(
-    common: &CommonOptions,
+    selection: Selection<'_>,
     operation: Operation,
     input: StoppedInput<'_>,
 ) -> Result<DoltSuccess, HiveError> {
     let args = &input.args.claim_args;
     execute(
-        common,
+        selection,
         &args.transition,
         Some(&args.holder),
         operation,
@@ -706,17 +733,29 @@ fn execute_stopped(
 }
 
 fn execute(
-    common: &CommonOptions,
+    selection: Selection<'_>,
     args: &IssueTransitionArgs,
     holder: Option<&str>,
     operation: Operation,
     input: Input<'_>,
 ) -> Result<DoltSuccess, HiveError> {
-    let target = DoltTarget::parse(&args.target)?;
-    let workspace = crate::workspace_config::read_explicit(
-        common.workspace.as_deref().expect("validated workspace"),
-    )?;
-    if !is_uuid_v7(&args.area)
+    let explicit_workspace;
+    let (workspace, target, area) = match selection {
+        Selection::Explicit(common) => {
+            let target = DoltTarget::parse(&args.target)?;
+            explicit_workspace = crate::workspace_config::read_explicit(
+                common.workspace.as_deref().expect("validated workspace"),
+            )?;
+            let area = args.area.as_deref().expect("explicit Area");
+            (&explicit_workspace, target.into(), area)
+        }
+        Selection::Resolved {
+            workspace,
+            target,
+            area,
+        } => (workspace, target, area),
+    };
+    if !is_uuid_v7(area)
         || !is_uuid_v7(&args.issue)
         || !is_uuid(&args.request_id)
         || !workflow::valid_ref(&args.actor)
@@ -788,7 +827,7 @@ fn execute(
     let request = Request {
         operation,
         workspace: workspace.workspace_id(),
-        area: &args.area,
+        area,
         issue: &args.issue,
         actor: &args.actor,
         id: &args.request_id,
@@ -806,7 +845,7 @@ fn execute(
         decision,
         body,
     };
-    issue_writer::execute(&workspace, target, &transition)
+    issue_writer::execute(workspace, target, &transition)
 }
 
 impl Transition<'_> {

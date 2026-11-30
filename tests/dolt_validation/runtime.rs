@@ -391,9 +391,17 @@ fn assert_only_loopback_listener(proc: &Path, port: u16) {
 }
 
 fn register_fixture(fixture: &Fixture, workspace: &Path, state: &Path) -> Value {
+    register_fixture_with_id(fixture, workspace, state, &id(1))
+}
+
+fn register_fixture_with_id(
+    fixture: &Fixture,
+    workspace: &Path,
+    state: &Path,
+    workspace_id: &str,
+) -> Value {
     fs::DirBuilder::new().mode(0o700).create(workspace).unwrap();
     fs::rename(fixture.root.join(DATABASE), workspace.join("db")).unwrap();
-    let workspace_id = id(1);
     fs::write(
         workspace.join("hive-workspace.yml"),
         format!(
@@ -402,7 +410,7 @@ fn register_fixture(fixture: &Fixture, workspace: &Path, state: &Path) -> Value 
         ),
     )
     .unwrap();
-    register_fixture_root(workspace, state, &workspace_id)
+    register_fixture_root(workspace, state, workspace_id)
 }
 
 // Only records authority inside the disposable fixture's own XDG state.
@@ -925,18 +933,36 @@ fn context_resolves_owned_snapshot_and_clean_asset_commit() {
     drop(listener);
     let fixture_root = fixture.root.clone();
     let dolt = fixture.dolt.clone();
-    let invoke_as = |binary: &std::ffi::OsStr, args: &[&str]| {
-        Command::new(binary)
+    let work_root = fixture_root.join("work-root");
+    let settings = work_root.join(".local/hive/hive.yml");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let settings_bytes = serde_json::json!({
+        "version": 1, "work_root": work_root, "workspace": root, "workspace_id": workspace,
+        "area_id": area, "project_id": project
+    })
+    .to_string();
+    fs::write(&settings, &settings_bytes).unwrap();
+    let test_binary = std::env::var_os("HIVE_RUNTIME_TEST_BIN")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_hive").into());
+    let command = |binary: &std::ffi::OsStr| {
+        let mut command = Command::new(binary);
+        command
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", fixture_root.join("home"))
             .env("XDG_STATE_HOME", &local_state)
             .current_dir(&fixture_root)
-            .args(["--json", "--workspace", root.to_str().unwrap()])
+            .arg("--json");
+        command
+    };
+    let invoke_as = |binary: &std::ffi::OsStr, args: &[&str]| {
+        command(binary)
+            .arg("--workspace")
+            .arg(&root)
             .args(args)
             .output()
     };
-    let invoke = |args: &[&str]| invoke_as(std::ffi::OsStr::new(env!("CARGO_BIN_EXE_hive")), args);
+    let invoke = |args: &[&str]| invoke_as(&test_binary, args);
     let run = |args: &[&str], exit| {
         let output = invoke(args).unwrap();
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -1318,11 +1344,64 @@ fn context_resolves_owned_snapshot_and_clean_asset_commit() {
         &restart,
         &dolt,
     );
-    issue_reconcile::exercise(&state, &fixture_root, &port, &dolt, &run, &restart);
+    let invoke_transition = |args: &[&str]| {
+        if args.first() != Some(&"issue") {
+            return invoke(args);
+        }
+        let mut configured = Vec::new();
+        let mut args = args.iter().copied();
+        while let Some(arg) = args.next() {
+            if matches!(arg, "--area" | "--workspace-id" | "--database" | "--port") {
+                args.next().unwrap();
+            } else {
+                configured.push(arg);
+            }
+        }
+        command(&test_binary)
+            .current_dir(&work_root)
+            .args(configured)
+            .output()
+    };
+    let run_transition = |args: &[&str], exit| {
+        let output = invoke_transition(args).unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(exit), "{args:?}: {report}");
+        if args.first() == Some(&"issue") && exit == 0 {
+            let explicit = run(args, 0);
+            assert_eq!(explicit["data"]["outcome"], "replayed");
+            for field in [
+                "request_id",
+                "kind",
+                "base_commit",
+                "confirmed_commit",
+                "result",
+            ] {
+                assert_eq!(explicit["data"][field], report["data"][field], "{field}");
+            }
+        }
+        report
+    };
+    issue_reconcile::exercise(
+        &state,
+        &fixture_root,
+        &port,
+        &dolt,
+        &run_transition,
+        &restart,
+    );
     issue_dependency::exercise(&state, &fixture_root, &port, &dolt, &invoke, &restart);
     issue_parent::exercise(&state, &fixture_root, &port, &dolt, &invoke, &restart);
     issue_update::exercise(&state, &fixture_root, &port, &dolt, &run, &restart);
-    issue_transition::exercise(&state, &fixture_root, &port, &dolt, &invoke, &restart);
+    issue_transition::exercise(
+        &state,
+        &fixture_root,
+        &port,
+        &dolt,
+        &invoke_transition,
+        &run_transition,
+        &restart,
+    );
+    assert_eq!(fs::read_to_string(settings).unwrap(), settings_bytes);
     issue_create_writer_fixture(&state, &fixture_root, &port, &dolt, &run, &restart);
     assert!(cleanup.finish(), "Verified runtime fixture stop failed");
 }
