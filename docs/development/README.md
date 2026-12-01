@@ -328,7 +328,7 @@ The export writes the exact body bytes to the selected path with owner-only perm
 
 ## V2 current context
 
-On Linux, run `hive --json context resolve` with an explicit workspace, Dolt target, policy checkout, asset commit, actor, role or Bot, and Area, Issue, or Project selection. The Dolt target must match the workspace's owned running server. The asset commit must be the clean asset repository HEAD, and the system checkout must match the descriptor's policy pin. Hive holds a shared lifecycle lock while it reads the checked asset tree and one authenticated committed Dolt snapshot.
+On Linux, run the operator call `hive --json context resolve` with an explicit workspace, Dolt target, policy checkout, asset commit, actor, role or Bot, and Area, Issue, or Project selection. The Dolt target must match the workspace's owned running server. The asset commit must be the clean asset repository HEAD, and the system checkout must match the descriptor's policy pin. Hive holds a shared lifecycle lock while it reads the checked asset tree and one authenticated committed Dolt snapshot.
 
 On Linux and macOS, `--evidence-file PATH` selects one local version 1 JSON object of at most 256 KiB. Paths may be absolute or relative to the current directory. Hive refuses parent traversal, symlinks and nonregular files. Fields besides `version` are optional.
 
