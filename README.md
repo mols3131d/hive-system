@@ -21,6 +21,7 @@ Use an authorized workspace and a reviewed system policy revision. Follow the [w
 
 ## Documentation
 
+- [Install the CLI on Ubuntu WSL2](docs/guides/install-cli.md)
 - [Goals and scope](docs/goal/README.md)
 - [Architecture](docs/architecture/README.md)
 - [Agent assets](agents-configs/README.md)
