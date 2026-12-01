@@ -8,6 +8,8 @@ Choose the Hive data workspace and its reviewed policy revision independently of
 
 ## Install the CLI
 
+For a user-wide Cargo install from GitHub on Ubuntu WSL2, see [Install the CLI](install-cli.md). For an isolated installation tied to your reviewed policy and workspace procedure, use the steps below.
+
 On Ubuntu WSL2, follow the [installation and runtime runbook](wsl2.md) for tool preparation, verified installation, workspace reuse, and an independent restore.
 
 Use a reviewed Hive system revision and its locked Rust dependencies. For the owned v2 runtime and guarded writes, use Linux on a supported local filesystem with procfs and verified Dolt 2.7.6. Check the [runtime requirements and workspace layout](../architecture/dolt-workspace-contract.md) before using a workspace. From the reviewed checkout, select an explicit, user-owned installation root outside the system and external project trees:
