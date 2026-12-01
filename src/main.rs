@@ -5,6 +5,7 @@ mod dolt;
 mod error;
 mod local_path;
 mod output;
+mod upgrade;
 #[cfg(target_os = "linux")]
 mod workspace_backup;
 mod workspace_config;
@@ -60,6 +61,12 @@ fn dispatch(invocation: Invocation) -> ExitCode {
                 "This operation is unavailable to the selected agent role.",
             ),
         );
+    }
+    if let Command::Upgrade { use_standard_build } = invocation.command {
+        return match upgrade::run(use_standard_build) {
+            Ok(data) => output::success(format, name, None, &data),
+            Err(error) => output::failure(format, Some(name), None, error),
+        };
     }
     if let Command::Backup(command) = &invocation.command {
         let (format, result) = workspace_status::backup(&invocation.common, command);

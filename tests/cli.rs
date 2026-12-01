@@ -102,6 +102,29 @@ fn assert_json_failure(output: &Output, args: &[&str], command: &str, code: &str
 }
 
 #[test]
+fn upgrade_requires_operator_consent_before_install_discovery() {
+    let sandbox = Sandbox::new();
+    let args = ["upgrade", "--json"];
+    let output = sandbox.run(&args);
+    assert_json_failure(&output, &args, "upgrade", "INVALID_ARGUMENT", 2);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("--use-standard-build"));
+    assert!(output.stderr.is_empty());
+
+    for role_args in [
+        &["--agent"][..],
+        &["--agent", "--agent-role", "overlord"],
+        &["--agent", "--agent-role", "queen"],
+    ] {
+        let mut args = role_args.to_vec();
+        args.extend(["upgrade", "--json", "--use-standard-build"]);
+        let output = sandbox.run(&args);
+        assert_json_failure(&output, &args, "upgrade", "UNAUTHORIZED", 6);
+        assert!(output.stderr.is_empty());
+    }
+    sandbox.assert_empty();
+}
+
+#[test]
 fn top_level_help_and_version_run_without_a_workspace() {
     let sandbox = Sandbox::new();
     for args in [["--help"].as_slice(), &["--json", "--help"]] {

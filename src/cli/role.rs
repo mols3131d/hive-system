@@ -86,7 +86,8 @@ impl AgentRole {
             | Command::IssueAccept(_)
             | Command::IssueDependency(..)
             | Command::IssueParent(_) => self.issue_write(),
-            Command::Config(_)
+            Command::Upgrade { .. }
+            | Command::Config(_)
             | Command::Directive(_)
             | Command::Bot(_)
             | Command::Context(_)
