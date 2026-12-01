@@ -66,3 +66,21 @@ cargo +1.100.0 install --locked --git https://github.com/mols3131d/hive-system.g
 A later run of the branch command can replace the installed binary when Cargo resolves a new source commit, even if the package version is unchanged. Cargo can skip reinstalling when it resolves the same commit and the install settings match. Check the recorded SHA after each run. Use `--force` only if you intend to force Cargo to reinstall and overwrite the existing executable.
 
 To use the CLI with an authorized workspace and its required runtime tools, follow [Get started with Hive](getting-started.md).
+
+## Remove a Cargo-managed installation
+
+If you started an owned Hive runtime, use the installed CLI to [stop it and verify it stopped](wsl2.md#start-inspect-and-stop) before removing the executable. If the shell you used to start it is gone, follow [Stop after an interrupted shell](wsl2.md#stop-after-an-interrupted-shell).
+
+Run this as the Ubuntu user who installed the `hive` package, with the same Cargo home and install settings:
+
+```bash
+cargo +1.100.0 uninstall hive
+```
+
+If you installed Hive to a custom root, you can select that root explicitly. Replace the example directory with your installation root (the parent of `bin`):
+
+```bash
+cargo +1.100.0 uninstall --root /absolute/path/to/hive-install hive
+```
+
+Check that `hive` is gone from the selected root's `bin` directory. If `command -v hive` still prints a path, your shell may be finding another installation. Cargo removes the managed executable and its install entry. Hive workspaces, local settings, and backups have their own lifecycles and remain on disk.
