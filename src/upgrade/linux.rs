@@ -3,7 +3,7 @@ use std::env;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -123,9 +123,10 @@ pub(super) fn run() -> Result<Value, HiveError> {
     }
     let cargo = path_executable("cargo", &cwd)
         .ok_or_else(|| invalid("Cargo must be available on PATH."))?;
-    let build = tempfile::tempdir_in("/tmp")
-        .map_err(|error| io_error("create the private Cargo build directory", error))?;
+    let build = private_build_directory()?;
     let build_config = format!("build.build-dir={}", json!(build.path().join("build")));
+    let child_lock = rustix::io::fcntl_dupfd_cloexec(&lock, 3)
+        .map_err(|error| io_error("prepare the Cargo child lock", error.into()))?;
     write_marker(root, &marker, &before.pending)?;
 
     let channel = &before.pending.channel;
@@ -141,7 +142,7 @@ pub(super) fn run() -> Result<Value, HiveError> {
         .args(["--config", &build_config, "--bin", "hive", "hive"])
         .stdin(Stdio::null())
         .stdout(Stdio::from(io::stderr()));
-    let fd = lock.as_raw_fd();
+    let fd = child_lock.as_raw_fd();
     // The child inherits the same open file description and retains the flock
     // even if the Hive parent dies. Never explicitly unlock this description.
     unsafe {
@@ -152,7 +153,9 @@ pub(super) fn run() -> Result<Value, HiveError> {
             Ok(())
         });
     }
-    let mut child = match command.spawn() {
+    let spawned = command.spawn();
+    drop(child_lock);
+    let mut child = match spawned {
         Ok(child) => child,
         Err(error) => {
             return unchanged_failure(
@@ -339,6 +342,13 @@ fn path_executable(name: &str, cwd: &Path) -> Option<PathBuf> {
     })
 }
 
+fn private_build_directory() -> Result<tempfile::TempDir, HiveError> {
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .map_err(|error| io_error("create the private Cargo build directory", error))
+}
+
 fn regular_file(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = fs::OpenOptions::new()
@@ -467,6 +477,12 @@ fn io_error(action: &str, error: io::Error) -> HiveError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cargo_build_directory_has_no_group_or_other_access() {
+        let build = private_build_directory().unwrap();
+        assert_eq!(build.path().metadata().unwrap().mode() & 0o077, 0);
+    }
 
     #[test]
     fn cargo_tracking_accepts_literal_branch_and_refuses_ambiguous_channels() {
