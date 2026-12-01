@@ -85,6 +85,24 @@ test "$("$hive" --version)" = "hive 0.0.1-dev"
 sha256sum "$hive"
 ```
 
+## Upgrade a Cargo Git branch installation
+
+The reviewed local checkout installation above is pinned by the operator. For an installation tracking an explicit branch of the official Hive GitHub repository, put that installation's `bin` directory first on PATH and run this operator command from Ubuntu WSL2.
+
+```bash
+hive upgrade --use-standard-build
+```
+
+Hive takes the absolute install root from the running executable and checks it against PATH and both Cargo tracking files. This works for the default Cargo root and custom roots on the Linux filesystem. It requires a single tracked `hive` binary with default features, the release profile, an unrestricted package version and a native Linux target. Hive rejects local installs, copies outside the tracked location, pinned tags or revisions, implicit HEAD, and shadowed PATH selections. It also rejects branch names that Cargo tracking cannot represent unambiguously, such as names containing `+`. The installed Hive must already include the upgrade command. Agent mode denies the command for every role.
+
+The consent flag selects Cargo's `install --locked --git URL --branch BRANCH --root ROOT --profile release --target TARGET --bin hive hive` procedure. Hive uses private, fresh Cargo target and build directories and runs Cargo from a controlled working directory. The current Cargo configuration, environment and toolchain can affect the build. The check uses the tracked location and channel. It cannot verify which historical options produced the existing binary.
+
+`updated` reports a verified change of Git commit, including upgrades where the package version stays the same. `up_to_date` reports that Cargo kept the existing installation at the same commit. Both results include the branch, root and full commit. Use `hive --json upgrade --use-standard-build` for the JSON envelope. Cargo diagnostics go to stderr.
+
+Hive serializes its own upgrades per root. Avoid running other Cargo installs or uninstalls against that root during the upgrade. An ordinary build failure with unchanged files leaves the existing Hive usable. After an interruption, the next consented invocation checks the pending operation first. If the executable and tracking files are unchanged, it clears the marker and reports the interruption without running Cargo. If publication is uncertain, keep `ROOT/.hive-upgrade-pending.json` and check that Cargo has stopped. Inspect `ROOT/bin/hive`, `ROOT/.crates.toml` and `ROOT/.crates2.json` using the root, source, and branch in the error. If repair is needed, recover with Cargo for that same branch and root. Remove the marker only after verifying a consistent installation.
+
+The upgrade operates on the Cargo installation. Workspace records, Hive configuration, policy, and Dolt runtime are outside its scope.
+
 ## Initialize and register once
 
 The dry preflight checks the empty directory, filesystem, lock and the Git/Dolt versions. The init command registers the resulting canonical root for local runtime use.

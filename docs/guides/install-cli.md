@@ -70,6 +70,8 @@ cargo +1.100.0 install --locked --git https://github.com/mols3131d/hive-system.g
 
 A later run of the branch command can replace the installed binary when Cargo resolves a new source commit, even if the package version is unchanged. Cargo can skip reinstalling when it resolves the same commit and the install settings match. Check the recorded SHA after each run. Use `--force` only if you intend to force Cargo to reinstall and overwrite the existing executable.
 
+If the installed CLI includes the upgrade command, see [Upgrade a Cargo Git branch installation](wsl2.md#upgrade-a-cargo-git-branch-installation) for the operator procedure.
+
 To use the CLI with an authorized workspace and its required runtime tools, follow [Get started with Hive](getting-started.md).
 
 ## Remove a Cargo-managed installation
