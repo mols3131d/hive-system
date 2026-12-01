@@ -63,7 +63,7 @@ This example uses the assigned Overlord to publish the brief. Obtain a current r
   --request-id "$brief_request_id" --evidence-file "$brief_decision"
 ```
 
-After confirmation, hand the returned `data.result.artifact_id`, exact `area:AREA_UUID` scope, Issue ID, and work instructions to the Drone through the host. The Drone uses that assignment and sets `brief_id` to the confirmed Artifact ID. It reads the exact brief within the supplied direct Area scope.
+After confirmation, the assigned Queen or Overlord designates the brief and assigns the work through the host. Give the Drone the returned `data.result.artifact_id`, exact `area:AREA_UUID` scope, Issue ID, and work instructions. The Drone uses only the designated brief and must leave brief selection and requests to its Queen or Overlord. If any required handoff detail is missing, report the gap and pause work. Follow the same rule when [resolving Context as an operator](#resolve-context-as-an-operator). Set `brief_id` to the confirmed Artifact ID and read the brief within the supplied direct Area scope.
 
 ```sh
 "$hive" --json --agent --work-root "$work_root" \
