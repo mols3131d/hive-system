@@ -5,8 +5,6 @@ mod dolt;
 mod error;
 mod local_path;
 mod output;
-#[cfg(test)]
-mod session_scope;
 #[cfg(target_os = "linux")]
 mod workspace_backup;
 mod workspace_config;
@@ -48,6 +46,21 @@ fn main() -> ExitCode {
 fn dispatch(invocation: Invocation) -> ExitCode {
     let name = &invocation.command_name;
     let format = invocation.common.format.unwrap_or_default();
+    if let Some(role) = invocation.role
+        && !role.permits(&invocation.command)
+    {
+        #[cfg(target_os = "linux")]
+        let format = denied_format(&invocation, format);
+        return output::failure(
+            format,
+            Some(name),
+            None,
+            HiveError::new(
+                ErrorCode::Unauthorized,
+                "This operation is unavailable to the selected agent role.",
+            ),
+        );
+    }
     if let Command::Backup(command) = &invocation.command {
         let (format, result) = workspace_status::backup(&invocation.common, command);
         return match result {
@@ -217,28 +230,29 @@ fn dispatch(invocation: Invocation) -> ExitCode {
     finish_dolt(format, name, result)
 }
 
+#[cfg(target_os = "linux")]
+fn denied_format(invocation: &Invocation, mut format: cli::Format) -> cli::Format {
+    if matches!(
+        invocation.command,
+        Command::Config(_)
+            | Command::Workspace(
+                WorkspaceAction::Runtime(_) | WorkspaceAction::Doctor { target: None, .. }
+            )
+            | Command::Backup(cli::BackupCommand::Create { .. })
+    ) || dolt::configured::uses_registered_route(&invocation.command, &invocation.common)
+    {
+        // Only presentation preferences are consulted. Authorization failures
+        // never resolve a workspace, open a database, or publish local state.
+        let _ = workspace_config::record_output_preferences(&invocation.common, &mut format);
+    }
+    format
+}
+
 fn finish_dolt(
     format: cli::Format,
     name: &str,
     result: Result<dolt::DoltSuccess, Box<dolt::DoltFailure>>,
 ) -> ExitCode {
-    #[cfg(test)]
-    if session_scope::scope().is_some()
-        && let Err(failure) = result
-    {
-        let error = match failure.error.code {
-            ErrorCode::NotFound => {
-                HiveError::new(ErrorCode::NotFound, "No matching record or scope.")
-            }
-            ErrorCode::StaleCursor => HiveError::new(
-                ErrorCode::StaleCursor,
-                "The cursor is invalid for this read.",
-            ),
-            ErrorCode::Unauthorized => session_scope::denied(),
-            code => HiveError::new(code, "The bound Issue operation failed."),
-        };
-        return output::failure(format, Some(name), None, error);
-    }
     match result {
         Ok(report) => {
             let status = output::success(format, name, Some(&report.context), &report.data);
