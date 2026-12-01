@@ -5,6 +5,9 @@ use crate::error::{ErrorCode, HiveError};
 #[cfg(target_os = "linux")]
 mod linux;
 
+#[cfg(target_os = "linux")]
+pub(crate) use linux::cargo_supervisor;
+
 pub(crate) fn run(use_standard_build: bool) -> Result<Value, HiveError> {
     if !use_standard_build {
         return Err(HiveError::new(

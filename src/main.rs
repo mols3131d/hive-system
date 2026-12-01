@@ -25,6 +25,10 @@ use cli::{
 use error::{ErrorCode, HiveError};
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    if let Some(status) = upgrade::cargo_supervisor() {
+        return status;
+    }
     match cli::parse() {
         Ok(invocation) => dispatch(invocation),
         Err(ParseFailure::Display(output)) => match output.print() {

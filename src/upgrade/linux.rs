@@ -6,7 +6,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitCode, Stdio};
 
 use rustix::fs::{Access, FlockOperation, flock};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ use crate::error::{ErrorCode, HiveError};
 const OFFICIAL: &str = "https://github.com/mols3131d/hive-system";
 const OFFICIAL_GIT: &str = "https://github.com/mols3131d/hive-system.git";
 const MARKER: &str = ".hive-upgrade-pending.json";
+const SUPERVISOR: &str = "__hive_upgrade_cargo_supervisor";
 type Installs<T> = BTreeMap<String, T>;
 
 #[derive(Deserialize)]
@@ -130,8 +131,16 @@ pub(super) fn run() -> Result<Value, HiveError> {
     write_marker(root, &marker, &before.pending)?;
 
     let channel = &before.pending.channel;
-    let mut command = Command::new(cargo);
+    let fd = child_lock.as_raw_fd();
+    // Keep the supervisor outside the foreground process group so cancellation
+    // of Hive and Cargo cannot kill the process responsible for waiting on Cargo.
+    let mut command = Command::new("/proc/self/exe");
     command
+        .arg(SUPERVISOR)
+        .arg(fd.to_string())
+        .arg(unsafe { libc::getpgrp() }.to_string())
+        .arg(cargo)
+        .process_group(0)
         .current_dir(build.path())
         .args(["install", "--locked", "--git", &channel.source])
         .args(["--branch", &channel.branch, "--root"])
@@ -141,10 +150,9 @@ pub(super) fn run() -> Result<Value, HiveError> {
         .arg(build.path().join("target"))
         .args(["--config", &build_config, "--bin", "hive", "hive"])
         .stdin(Stdio::null())
-        .stdout(Stdio::from(io::stderr()));
-    let fd = child_lock.as_raw_fd();
-    // The child inherits the same open file description and retains the flock
-    // even if the Hive parent dies. Never explicitly unlock this description.
+        .stdout(Stdio::piped());
+    // Only the supervisor inherits the flock across exec. Hive keeps its own
+    // reference until verification finishes. Never explicitly unlock either.
     unsafe {
         command.pre_exec(move || {
             if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
@@ -155,29 +163,34 @@ pub(super) fn run() -> Result<Value, HiveError> {
     }
     let spawned = command.spawn();
     drop(child_lock);
-    let mut child = match spawned {
+    let child = match spawned {
         Ok(child) => child,
         Err(error) => {
             return unchanged_failure(
                 root,
                 &marker,
                 &before.pending,
-                format!("Could not start Cargo ({error})."),
+                format!("Could not start the Cargo supervisor ({error})."),
             );
         }
     };
-    let status = child.wait().map_err(|_| uncertain(root, &before.pending))?;
-    match status.code() {
-        None => return Err(uncertain(root, &before.pending)),
-        Some(code) if code != 0 => {
-            return unchanged_failure(
-                root,
-                &marker,
-                &before.pending,
-                format!("Cargo exited with status {code}."),
-            );
-        }
-        Some(_) => {}
+    let result = child
+        .wait_with_output()
+        .map_err(|_| uncertain(root, &before.pending))?;
+    let status = result
+        .status
+        .success()
+        .then(|| std::str::from_utf8(&result.stdout).ok())
+        .flatten()
+        .and_then(|text| text.trim().parse::<i32>().ok())
+        .ok_or_else(|| uncertain(root, &before.pending))?;
+    if status != 0 {
+        return unchanged_failure(
+            root,
+            &marker,
+            &before.pending,
+            format!("Cargo exited with status {status}."),
+        );
     }
 
     let after = inspect(root).map_err(|_| uncertain(root, &before.pending))?;
@@ -208,6 +221,61 @@ pub(super) fn run() -> Result<Value, HiveError> {
         "previous_commit": old.commit,
         "commit": new.commit,
     }))
+}
+
+// Private re-exec entry point. The inherited descriptor is the supervisor's
+// only reference to the installation lock. Mark it close-on-exec again before
+// starting Cargo, so compiler wrappers and their descendants cannot retain it.
+pub(crate) fn cargo_supervisor() -> Option<ExitCode> {
+    let mut args = env::args_os().skip(1);
+    if args.next().as_deref() != Some(std::ffi::OsStr::new(SUPERVISOR)) {
+        return None;
+    }
+    let run = || -> io::Result<()> {
+        let parent = fs::metadata(format!("/proc/{}/exe", unsafe { libc::getppid() }))?;
+        let current = fs::metadata("/proc/self/exe")?;
+        if (parent.dev(), parent.ino()) != (current.dev(), current.ino()) {
+            return Err(io::Error::other(
+                "the Cargo supervisor requires a Hive parent",
+            ));
+        }
+        let mut number = || {
+            args.next()
+                .and_then(|arg| arg.to_str()?.parse::<i32>().ok())
+                .ok_or_else(|| io::Error::other("invalid supervisor arguments"))
+        };
+        let fd = number()?;
+        let group = number()?;
+        if fd < 3 || group <= 0 || unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return Err(io::Error::other("invalid supervisor lock or process group"));
+        }
+        let cargo = args
+            .next()
+            .ok_or_else(|| io::Error::other("missing Cargo executable"))?;
+        let child = Command::new(cargo)
+            .args(args)
+            .process_group(group)
+            .stdout(Stdio::from(io::stderr()))
+            .spawn();
+        let code = match child {
+            Ok(mut child) => child
+                .wait()?
+                .code()
+                .ok_or_else(|| io::Error::other("Cargo was interrupted"))?,
+            Err(error) => {
+                eprintln!("Could not start Cargo ({error}).");
+                127
+            }
+        };
+        writeln!(io::stdout().lock(), "{code}")
+    };
+    Some(match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Cargo supervisor: {error}");
+            ExitCode::FAILURE
+        }
+    })
 }
 
 fn inspect(root: &Path) -> Result<Installed, HiveError> {
