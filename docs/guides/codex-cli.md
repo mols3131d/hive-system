@@ -8,7 +8,7 @@ On Ubuntu WSL2, prepare the [installed Hive CLI and owned runtime](wsl2.md) in t
 
 ## Install and discover the Skill
 
-Follow the [product Skill installation](../../agents-configs/README.md#install-the-skill) with `codexcli` as the only target and the CLI's reviewed source revision as the input. In a new Codex session started from that consumer directory, find `hive-workflow` in the Skill picker and verify that its path is `.agents/skills/hive-workflow/SKILL.md` under the consumer directory. Invoke `$hive-workflow` with a scoped inspection request.
+Follow the [product Skill installation](../../agents-configs/README.md#install-the-skill) with `codexcli` as the only target and the CLI's reviewed source revision as the input. In a new Codex session started from that consumer directory, find `hive-workflow` in the Skill picker and verify that its path is `.agents/skills/hive-workflow/SKILL.md` under the consumer directory. Invoke `$hive-workflow` with a scoped inspection request. Use the [role guide](getting-started.md#inspect-or-resume-work) for agent invocation markers and the Drone-to-Overlord reporting workflow.
 
 Record the Codex version, discovered Skill path and first observed scoped Hive invocation. Compare against an equivalent consumer without the projection. To reopen a saved session from the same consumer, run `codex resume SESSION_ID` and recheck the latest Hive scope, revision and Claim before continuing. If discovery, authentication or isolation is unavailable, use the [manual inspection workflow](getting-started.md#inspect-or-resume-work). See [harness verification](../development/agents/harness.md) for evidence levels.
 
@@ -23,7 +23,7 @@ test ! -e "$consumer/hive-reader.bash" && test ! -L "$consumer/hive-reader.bash"
   install -m 600 "$source_tree/scripts/consumers/codex/reader.bash" "$consumer/hive-reader.bash"
 ```
 
-After starting and verifying the selected runtime, source the helper in the operator's Bash shell. Use the [runbook's launch variables](wsl2.md#start-inspect-and-stop) and the separately selected policy checkout, Soul commit, actor and scope.
+After starting and verifying the selected runtime, source the helper in the operator's Bash shell. Use the [runbook's launch variables](wsl2.md#start-inspect-and-stop) and the separately selected policy checkout, asset commit, actor and scope. The commands below use the operator workflow. The assigned Queen or Overlord issues the prepared Context with the work assignment. A Drone uses the Context it receives. On `context resolve`, leaf `--role` or an exact Queen `--bot` selects Context content.
 
 ```bash
 source "$consumer/hive-reader.bash"
@@ -34,4 +34,4 @@ hive_read context resolve --policy-root "$policy_root" --asset-commit "$asset_co
 hive_read issue ready --area "$area"
 ```
 
-The binding lives in the operator's current shell. Each supported read supplies credentials to the selected Hive process and keeps its operation scope and evidence explicit. Rebind with fresh reader credentials after a runtime restart or target change. Use the [regular CLI workflow](getting-started.md#inspect-or-resume-work) for writes, including the explicit target, current operator decision, expected revision, request ID and Claim checks.
+The binding lives in the operator's current shell. Each supported read supplies credentials to the selected Hive process and keeps its operation scope and evidence explicit. Rebind with fresh reader credentials after a runtime restart or target change. Use the [role guide](getting-started.md#inspect-or-resume-work) for writes, including the explicit target, current operator decision, expected revision, request ID and Claim checks.
