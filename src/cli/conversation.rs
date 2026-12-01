@@ -125,6 +125,7 @@ pub(super) fn parse(
                 .map_err(|error| safe_parse_message(error.kind()))?;
             args.validate(&common)?;
             return Ok(Invocation {
+                role: super::role::resolve(&matches)?,
                 common,
                 command: Command::ConversationImport(args),
                 command_name: name.clone(),
@@ -136,6 +137,7 @@ pub(super) fn parse(
             return Err("Conversation list accepts only explicit workspace and Queen selection.");
         }
         Ok(Invocation {
+            role: super::role::resolve(&matches)?,
             common,
             command: Command::ConversationList(args),
             command_name: name.clone(),

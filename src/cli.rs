@@ -1,5 +1,6 @@
 mod conversation;
 mod project;
+mod role;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -16,8 +17,10 @@ use clap::{
 
 pub(crate) use conversation::{ConversationImportArgs, ConversationListArgs};
 pub(crate) use project::{ProjectRead, ProjectWrite};
+pub(crate) use role::AgentRole;
 
 pub(crate) struct Invocation {
+    pub(crate) role: Option<AgentRole>,
     pub(crate) common: CommonOptions,
     pub(crate) command: Command,
     pub(crate) command_name: String,
@@ -1100,7 +1103,9 @@ pub(crate) struct ValidateArgs {
 }
 
 fn command_tree() -> clap::Command {
-    let cli = CommonArgs::augment_args(Cli::command().mut_subcommands(add_leaf_options));
+    let cli = role::root_options(CommonArgs::augment_args(
+        Cli::command().mut_subcommands(add_leaf_options),
+    ));
     let cli = issue_commands(cli);
     let cli = bot_commands(cli);
     let cli = project::add_commands(cli);
@@ -1500,10 +1505,11 @@ pub(crate) fn parse_args(args: Vec<std::ffi::OsString>) -> Result<Invocation, Pa
             }
         };
         command.validate(&common)?;
-        Ok((common, command))
+        Ok((common, command, role::resolve(&matches)?))
     };
     match parsed() {
-        Ok((common, command)) => Ok(Invocation {
+        Ok((common, command, role)) => Ok(Invocation {
+            role,
             common,
             command,
             command_name,
@@ -1715,6 +1721,7 @@ fn parse_dolt_artifact(
             ));
         }
         Ok(Invocation {
+            role: role::resolve(&matches).map_err(invalid)?,
             common,
             command: Command::DoltArtifact(command),
             command_name: command_name.clone(),

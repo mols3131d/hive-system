@@ -158,6 +158,7 @@ pub(super) fn parse(
                 );
             }
             return Ok(Invocation {
+                role: super::role::resolve(&matches)?,
                 common,
                 command: Command::ProjectWrite(command),
                 command_name: name.clone(),
@@ -171,6 +172,7 @@ pub(super) fn parse(
             );
         }
         Ok(Invocation {
+            role: super::role::resolve(&matches)?,
             common,
             command: Command::ProjectRead(command),
             command_name: name.clone(),

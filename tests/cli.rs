@@ -3953,3 +3953,167 @@ fn malformed_commands_recover_only_actual_output_flags() {
     }
     sandbox.assert_empty();
 }
+
+#[test]
+fn agent_role_arguments_survive_dedicated_parsers_and_error_recovery() {
+    let sandbox = Sandbox::new();
+    for (tail, command) in [
+        (&["project", "list", "--json"][..], "project list"),
+        (&["artifact", "list", "--json"][..], "artifact list"),
+        (&["conversation", "list", "--json"][..], "conversation list"),
+        (&["issue", "list", "--all", "--json"][..], "issue list"),
+    ] {
+        for prefix in [
+            &["--agent-role", "queen"][..],
+            &["--agent", "--agent-role="][..],
+            &["--agent", "--agent-role", "drone"][..],
+            &["--agent", "--agent", "--agent"][..],
+            &["--agent", "--agent-role", "queen", "--agent-role", "queen"][..],
+            &[
+                "--agent",
+                "--agent-role",
+                "queen",
+                "--agent-role",
+                "overlord",
+            ][..],
+        ] {
+            let args: Vec<_> = prefix.iter().chain(tail).copied().collect();
+            assert_json_failure(&sandbox.run(&args), &args, command, "INVALID_ARGUMENT", 2);
+        }
+    }
+
+    let args = ["--agent", "conversation", "list", "--json"];
+    assert_json_failure(
+        &sandbox.run(&args),
+        &args,
+        "conversation list",
+        "UNAUTHORIZED",
+        6,
+    );
+    let args = ["--agent", "project", "list", "--bogus", "--json"];
+    assert_json_failure(
+        &sandbox.run(&args),
+        &args,
+        "project list",
+        "INVALID_ARGUMENT",
+        2,
+    );
+    for option in ["--help", "--version"] {
+        assert!(sandbox.run(&["--agent", option]).status.success());
+    }
+    for args in [
+        &["--json", "issue", "list", "--all", "--agent"][..],
+        &[
+            "--json",
+            "--agent",
+            "project",
+            "list",
+            "--agent-role",
+            "queen",
+        ][..],
+    ] {
+        let output = sandbox.run(args);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let failure: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(failure["error"]["code"], "INVALID_ARGUMENT");
+    }
+}
+
+#[test]
+fn agent_operation_denials_precede_target_or_data_access() {
+    let sandbox = Sandbox::new();
+    for (tail, command) in [
+        (
+            &["workspace", "stop", "--workspace", "unavailable"][..],
+            "workspace stop",
+        ),
+        (&["config", "show"][..], "config show"),
+        (
+            &[
+                "context",
+                "resolve",
+                "--role",
+                "queen",
+                "--policy-root",
+                "unavailable",
+            ][..],
+            "context resolve",
+        ),
+        (&["operation", "show"][..], "operation show"),
+    ] {
+        let args: Vec<_> = ["--json", "--agent"]
+            .into_iter()
+            .chain(tail.iter().copied())
+            .collect();
+        assert_json_failure(&sandbox.run(&args), &args, command, "UNAUTHORIZED", 6);
+    }
+    for (operation, options) in [
+        ("claim", &["--holder", "fixture"][..]),
+        (
+            "note",
+            &[
+                "--kind",
+                "progress",
+                "--claim",
+                "claim",
+                "--file",
+                "unavailable",
+            ][..],
+        ),
+        (
+            "submit",
+            &[
+                "--holder",
+                "fixture",
+                "--claim",
+                "claim",
+                "--stop-evidence",
+                "stop",
+                "--evidence",
+                "result",
+                "--file",
+                "unavailable",
+            ][..],
+        ),
+        (
+            "recover",
+            &[
+                "--holder",
+                "fixture",
+                "--claim",
+                "claim",
+                "--stop-evidence",
+                "stop",
+                "--reason",
+                "fixture",
+            ][..],
+        ),
+    ] {
+        let args = [
+            "--json",
+            "--agent",
+            "issue",
+            operation,
+            "issue",
+            "--actor",
+            "fixture",
+            "--if-match",
+            "issue=rev",
+            "--request-id",
+            "request",
+            "--evidence-file",
+            "unavailable",
+        ]
+        .into_iter()
+        .chain(options.iter().copied())
+        .collect::<Vec<_>>();
+        assert_json_failure(
+            &sandbox.run(&args),
+            &args,
+            &format!("issue {operation}"),
+            "UNAUTHORIZED",
+            6,
+        );
+    }
+    sandbox.assert_empty();
+}

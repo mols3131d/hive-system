@@ -18,13 +18,10 @@ use super::{IssueView, ReadSource, artifact, issue, issue_list};
 
 mod records;
 
-/// Fully specified existing invocations retain their previous connection
-/// model. A work root or an omitted selector opts into registered resolution.
-pub(crate) fn dispatch(
-    command: &Command,
-    common: &CommonOptions,
-    format: &mut Format,
-) -> Option<Result<DoltSuccess, Box<DoltFailure>>> {
+fn selection<'a>(
+    command: &'a Command,
+    common: &'a CommonOptions,
+) -> Option<(&'a crate::cli::DoltTargetArgs, Option<&'a str>, ScopeNeeds)> {
     use DoltArtifactCommand::{Create, List, Show, Update};
 
     let read = common.workspace.is_none();
@@ -153,9 +150,24 @@ pub(crate) fn dispatch(
             (target, area, needs, read)
         }
     };
-    if explicit && args.has_all() && common.work_root.is_none() {
-        return None;
-    }
+    (!(explicit && args.has_all() && common.work_root.is_none())).then_some((args, area, needs))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn uses_registered_route(command: &Command, common: &CommonOptions) -> bool {
+    selection(command, common).is_some()
+}
+
+/// Fully specified existing invocations retain their previous connection
+/// model. A work root or an omitted selector opts into registered resolution.
+pub(crate) fn dispatch(
+    command: &Command,
+    common: &CommonOptions,
+    format: &mut Format,
+) -> Option<Result<DoltSuccess, Box<DoltFailure>>> {
+    let (args, area, needs) = selection(command, common)?;
+    #[cfg(target_os = "linux")]
+    use DoltArtifactCommand::{Create, List, Show, Update};
 
     #[cfg(not(target_os = "linux"))]
     {
@@ -168,7 +180,7 @@ pub(crate) fn dispatch(
         {
             return Some(Err(error));
         }
-        let _ = (area, needs.area, needs.project, format);
+        let _ = (args, area, needs.area, needs.project, format);
         Some(Err(DoltFailure::without_context(HiveError::new(
             ErrorCode::NotImplemented,
             "Work-root configuration requires Linux.",
@@ -193,12 +205,6 @@ pub(crate) fn dispatch(
         let selected =
             resolve_records(common, area, needs).map_err(DoltFailure::without_context)?;
         let workspace = &selected.workspace;
-        #[cfg(test)]
-        if let Some(scope) = crate::session_scope::scope() {
-            scope
-                .check_workspace(workspace.workspace_id())
-                .map_err(DoltFailure::without_context)?;
-        }
         let source = ReadSource::Owned(workspace, target);
         let selected_area = selected.area.as_deref();
         let project = selected.project.as_deref();
@@ -346,7 +352,7 @@ pub(crate) fn dispatch(
         result.map_err(|mut failure| {
             if matches!(failure.error.code, ErrorCode::NotFound)
                 && failure.error.input.is_none()
-                && let Some((_, _, needs)) = record_inputs
+                && let Some((_, _, needs)) = records::inputs(command, common)
             {
                 let scope = if needs.area.is_some() {
                     selected.area_ref().map(|scope| ("area", scope.source))
