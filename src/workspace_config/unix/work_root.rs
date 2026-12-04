@@ -54,17 +54,10 @@ impl WorkRoot {
         let open = || {
             validate_path(path)?;
             let directory = ScopedDirectory::open_absolute(path)?;
-            let settings = directory.read_bounded(
-                &[
-                    OsStr::new(".local"),
-                    OsStr::new("hive"),
-                    OsStr::new("hive.yml"),
-                ],
-                MAX_FILE_BYTES,
-            )?;
+            let settings = legacy_settings(&directory)?;
             let attachment = if settings.is_none() {
                 store
-                    .map(|store| store.attachment(&directory.path))
+                    .map(|store| store.attachment(&directory))
                     .transpose()?
                     .flatten()
             } else {
@@ -134,16 +127,14 @@ impl WorkRoot {
             }
             if let Some(store) = &store
                 && ancestor.to_str().is_some()
-                && let Some(attachment) = store
-                    .attachment(ancestor)
+                && store
+                    .has_attachment(ancestor)
                     .map_err(|error| work_root_error(error, ancestor, source))?
             {
-                return Ok(Self {
-                    directory: ScopedDirectory::open_absolute(ancestor)?,
-                    source,
-                    settings: None,
-                    attachment: Some(attachment),
-                });
+                let root = Self::open(ancestor, source, Some(store))?;
+                if root.settings.is_some() || root.attachment.is_some() {
+                    return Ok(root);
+                }
             }
             if Some(ancestor) == git_root {
                 break;
@@ -208,18 +199,12 @@ impl WorkRoot {
     fn publish_unconfigured<T>(
         &self,
         store: Option<&Store>,
-        publish: impl FnOnce() -> Result<T, HiveError>,
+        publish: impl FnOnce(&ScopedDirectory) -> Result<T, HiveError>,
     ) -> Result<T, HiveError> {
         // The workspace lifecycle lock is already held. The directory inode
         // serializes both formats across workspace UUIDs and XDG locations.
         // Use a separate open description so dropping it releases the lock.
-        let locked = ScopedDirectory::open_absolute(&self.directory.path)?;
-        if !self.directory.same_directory(&locked)? {
-            return Err(HiveError::new(
-                ErrorCode::ConcurrentChange,
-                "The work root changed during setup.",
-            ));
-        }
+        let locked = reopen_work_root(&self.directory)?;
         // A data workspace can also be used as an unrelated work root. A
         // candidate may hold a shared initialization lock on that inode.
         // Bound the wait to avoid a cycle between two crossed selections.
@@ -249,9 +234,35 @@ impl WorkRoot {
                 }
             }
         }
+        reopen_work_root(&locked)?;
         self.check_unconfigured(store)?;
-        publish()
+        publish(&locked)
     }
+}
+
+fn reopen_work_root(root: &ScopedDirectory) -> Result<ScopedDirectory, HiveError> {
+    let changed = || {
+        HiveError::new(
+            ErrorCode::ConcurrentChange,
+            "The work root moved or was replaced during setup. Select the current work root and retry.",
+        )
+    };
+    let current = ScopedDirectory::open_absolute(&root.path).map_err(|_| changed())?;
+    if !root.same_directory(&current)? {
+        return Err(changed());
+    }
+    Ok(current)
+}
+
+fn legacy_settings(root: &ScopedDirectory) -> Result<Option<Vec<u8>>, HiveError> {
+    root.read_bounded(
+        &[
+            OsStr::new(".local"),
+            OsStr::new("hive"),
+            OsStr::new("hive.yml"),
+        ],
+        MAX_FILE_BYTES,
+    )
 }
 
 fn setup_required(root: &WorkRoot) -> HiveError {
@@ -747,7 +758,7 @@ pub(in crate::workspace_config) fn setup(
             target,
             |snapshot| effective.verify(snapshot),
             |commit| {
-                root.publish_unconfigured(store.as_ref(), || {
+                root.publish_unconfigured(store.as_ref(), |_| {
                     let report =
                         effective.report(&root, options, user.as_ref(), format, Some(&commit))?;
                     publish(&root, &effective)?;
@@ -847,7 +858,7 @@ fn setup_portable(context: &SetupContext<'_>, args: &ConfigSetupArgs) -> Result<
                 area_path,
             ))
         },
-        |(selection, commit, area_path)| context.root.publish_unconfigured(Some(&store), || {
+        |(selection, commit, area_path)| context.root.publish_unconfigured(Some(&store), |locked_root| {
             let current_binding = store.binding(&binding.workspace_id, true)?;
             if current_binding != binding {
                 return Err(HiveError::new(
@@ -886,7 +897,7 @@ fn setup_portable(context: &SetupContext<'_>, args: &ConfigSetupArgs) -> Result<
             )?;
             report["area_path"] = json!(area_path);
             report["sources"]["area_path"] = json!("dolt-commit");
-            store.attach(&context.root.directory.path, &selection)?;
+            store.attach(locked_root, &selection)?;
             Ok(report)
         }),
     )
@@ -999,6 +1010,15 @@ fn publish(root: &WorkRoot, effective: &Effective) -> Result<(), HiveError> {
 }
 
 fn publish_file(parent: &ScopedDirectory, name: &OsStr, data: &[u8]) -> Result<(), HiveError> {
+    publish_checked(parent, name, data, || Ok(()))
+}
+
+fn publish_checked(
+    parent: &ScopedDirectory,
+    name: &OsStr,
+    data: &[u8],
+    check: impl Fn() -> Result<(), HiveError>,
+) -> Result<(), HiveError> {
     let dir = PathBuf::from(format!(
         "/proc/self/fd/{}",
         parent.directory_file().as_raw_fd()
@@ -1014,7 +1034,8 @@ fn publish_file(parent: &ScopedDirectory, name: &OsStr, data: &[u8]) -> Result<(
             "The work-root settings directory changed during setup.",
         ));
     }
-    staged.persist_noclobber(dir.join(name)).map_err(|error| {
+    check()?;
+    let published = staged.persist_noclobber(dir.join(name)).map_err(|error| {
         if error.error.kind() == io::ErrorKind::AlreadyExists {
             HiveError::new(
                 ErrorCode::AlreadyExists,
@@ -1024,7 +1045,33 @@ fn publish_file(parent: &ScopedDirectory, name: &OsStr, data: &[u8]) -> Result<(
             io_error(error.error)
         }
     })?;
-    parent.directory_file().sync_all().map_err(|_| {
+    let synced = parent.directory_file().sync_all();
+    if let Err(error) = check() {
+        let remove_ours = || -> Result<(), HiveError> {
+            let own = published.metadata().map_err(io_error)?;
+            if let Some(found) = parent.open_regular(name)? {
+                let current = found.metadata().map_err(io_error)?;
+                if current.dev() == own.dev() && current.ino() == own.ino() {
+                    rustix::fs::unlinkat(
+                        parent.directory_file(),
+                        name,
+                        rustix::fs::AtFlags::empty(),
+                    )
+                    .map_err(|error| io_error(error.into()))?;
+                    parent.directory_file().sync_all().map_err(io_error)?;
+                }
+            }
+            Ok(())
+        };
+        return match remove_ours() {
+            Ok(()) => Err(error),
+            Err(_) => Err(HiveError::new(
+                ErrorCode::UnknownWriteOutcome,
+                "Could not confirm cleanup of the unpublished selection. Inspect the stored work-root configuration before retrying.",
+            )),
+        };
+    }
+    synced.map_err(|_| {
         HiveError::new(
             ErrorCode::UnknownWriteOutcome,
             "The configuration file may have been saved. Inspect the destination before retrying.",

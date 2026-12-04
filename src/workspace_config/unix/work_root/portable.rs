@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -10,8 +12,9 @@ use crate::cli::is_slug;
 use crate::dolt::is_uuid;
 
 use super::{
-    Candidate, ErrorCode, HiveError, ScopedDirectory, ensure_directory, invalid, json_path,
-    parse_strict_yaml, publish_file, read_explicit, require_version, untagged, validate_path,
+    Candidate, ErrorCode, HiveError, ScopedDirectory, ensure_directory, invalid, io_error,
+    json_path, legacy_settings, parse_strict_yaml, publish_checked, publish_file, read_explicit,
+    reopen_work_root, require_version, untagged, validate_path,
 };
 use crate::local_path::xdg_base;
 
@@ -43,19 +46,23 @@ impl Portable {
 
     pub(super) fn parse(bytes: &[u8]) -> Result<Self, HiveError> {
         let value: Self = parse_strict_yaml(bytes, "Portable work scope")?;
-        require_version(&value.version, 1, "Portable work scope version")?;
-        if !is_uuid(&value.workspace_id) {
+        value.validate()?;
+        Ok(value)
+    }
+
+    fn validate(&self) -> Result<(), HiveError> {
+        require_version(&self.version, 1, "Portable work scope version")?;
+        if !is_uuid(&self.workspace_id) {
             return Err(invalid(
                 "Portable work scope requires an exact workspace UUID.",
             ));
         }
         super::validate_scope_ids(
-            Some(&value.area_id),
-            Some(&value.project_id),
+            Some(&self.area_id),
+            Some(&self.project_id),
             ErrorCode::InvalidConfig,
             "portable",
-        )?;
-        Ok(value)
+        )
     }
 
     pub(super) fn read(path: &Path) -> Result<Self, HiveError> {
@@ -73,14 +80,10 @@ impl Portable {
 
     pub(super) fn export(&self, path: &Path) -> Result<(), HiveError> {
         let (parent, name) = file_parts(path)?;
-        self.publish(&ScopedDirectory::open_absolute(parent)?, name)
-    }
-
-    fn publish(&self, parent: &ScopedDirectory, name: &OsStr) -> Result<(), HiveError> {
         // JSON is a YAML subset; only the version and canonical IDs are emitted.
         let bytes = serde_json::to_vec_pretty(self)
             .map_err(|_| invalid("Could not encode the portable scope."))?;
-        publish_file(parent, name, &bytes)
+        publish_file(&ScopedDirectory::open_absolute(parent)?, name, &bytes)
     }
 }
 
@@ -148,6 +151,37 @@ impl Binding {
 }
 
 pub(super) struct Store(PathBuf);
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct RootIdentity {
+    device: u64,
+    inode: u64,
+    birth: Option<(u64, u32)>,
+}
+
+impl RootIdentity {
+    fn read(root: &ScopedDirectory) -> Result<Self, HiveError> {
+        let meta = root.directory_file().metadata().map_err(io_error)?;
+        let birth = meta
+            .created()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|time| (time.as_secs(), time.subsec_nanos()));
+        Ok(Self {
+            device: meta.dev(),
+            inode: meta.ino(),
+            birth,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Attachment {
+    work_root_identity: RootIdentity,
+    selection: Portable,
+}
 
 impl Store {
     pub(super) fn discover(home: Option<&Path>) -> Option<Self> {
@@ -219,31 +253,80 @@ impl Store {
         Ok(self.0.join(ATTACHMENTS).join(format!("{digest:x}.yml")))
     }
 
-    pub(super) fn attachment(&self, root: &Path) -> Result<Option<Portable>, HiveError> {
-        let path = self.attachment_path(root)?;
-        let (parent, name) = file_parts(&path)?;
-        self.read(parent, name)?
-            .as_deref()
-            .map(Portable::parse)
-            .transpose()
+    pub(super) fn has_attachment(&self, root: &Path) -> Result<bool, HiveError> {
+        Self::exists(&self.attachment_path(root)?)
     }
 
-    pub(super) fn attach(&self, root: &Path, selection: &Portable) -> Result<(), HiveError> {
+    pub(super) fn attachment(&self, root: &ScopedDirectory) -> Result<Option<Portable>, HiveError> {
+        let path = self.attachment_path(&root.path)?;
+        let (parent, name) = file_parts(&path)?;
+        let Some(bytes) = self.read(parent, name)? else {
+            return Ok(None);
+        };
+        let attachment: Attachment = parse_strict_yaml(&bytes, "Local work-root attachment")?;
+        reopen_work_root(root)?;
+        if attachment.work_root_identity != RootIdentity::read(root)? {
+            return Err(HiveError::new(
+                ErrorCode::ConcurrentChange,
+                format!(
+                    "The saved attachment belongs to a different directory identity. Move the stale local file aside before setting up this work root: {}.",
+                    path.display()
+                ),
+            ));
+        }
+        attachment.selection.validate()?;
+        Ok(Some(attachment.selection))
+    }
+
+    pub(super) fn attach(
+        &self,
+        root: &ScopedDirectory,
+        selection: &Portable,
+    ) -> Result<(), HiveError> {
+        self.attach_checked(root, selection, || {})
+    }
+
+    fn attach_checked(
+        &self,
+        root: &ScopedDirectory,
+        selection: &Portable,
+        observe_boundary: impl Fn(),
+    ) -> Result<(), HiveError> {
         let dir = ScopedDirectory::open_absolute(&self.0)?;
         let attachments = ensure_directory(&dir, OsStr::new(ATTACHMENTS))?;
-        let path = self.attachment_path(root)?;
+        let path = self.attachment_path(&root.path)?;
         let (_, name) = file_parts(&path)?;
-        selection.publish(&attachments, name)?;
-        dir.directory_file().sync_all().map_err(|_| HiveError::new(
-            ErrorCode::UnknownWriteOutcome,
-            "The work-root attachment may have been saved. Inspect it with hive config show --scope work-root.",
-        ))
+        let bytes = serde_json::to_vec_pretty(&json!({
+            "work_root_identity": RootIdentity::read(root)?,
+            "selection": selection,
+        }))
+        .map_err(|_| invalid("Could not encode the local work-root attachment."))?;
+        dir.directory_file().sync_all().map_err(io_error)?;
+        publish_checked(&attachments, name, &bytes, || {
+            observe_boundary();
+            let current = reopen_work_root(root)?;
+            if legacy_settings(&current)?.is_some() {
+                return Err(HiveError::new(
+                    ErrorCode::AlreadyExists,
+                    "A legacy selection exists at this work root.",
+                ));
+            }
+            Ok(())
+        })
     }
 
     fn read(&self, parent: &Path, name: &OsStr) -> Result<Option<Vec<u8>>, HiveError> {
-        match std::fs::symlink_metadata(parent.join(name)) {
-            Ok(_) => ScopedDirectory::open_absolute(parent)?.read(name),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        if Self::exists(&parent.join(name))? {
+            ScopedDirectory::open_absolute(parent)?.read(name)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn exists(path: &Path) -> Result<bool, HiveError> {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(_) => Err(HiveError::new(
                 ErrorCode::IoError,
                 "Could not inspect the local portable scope store.",
@@ -259,6 +342,95 @@ fn valid_alias(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace_config::unix::work_root::WorkRoot;
+    use std::{cell::Cell, fs};
+
+    fn synthetic_scope() -> Portable {
+        Portable::new(
+            "01900000-0000-4000-8000-000000000001".into(),
+            "01900000-0000-7000-8000-000000000002".into(),
+            "01900000-0000-7000-8000-000000000003".into(),
+        )
+    }
+
+    #[test]
+    fn attachment_publication_cleans_up_if_the_locked_root_is_replaced() {
+        for replace_at in [1, 2] {
+            let fixture = tempfile::tempdir().unwrap();
+            let path = fixture.path().join("work");
+            let moved = fixture.path().join("moved");
+            let store = Store(fixture.path().join("config"));
+            fs::create_dir(&path).unwrap();
+            fs::create_dir(&store.0).unwrap();
+            let root = WorkRoot::open(&path, "cli", Some(&store)).unwrap();
+            let check = Cell::new(0);
+            let result = root.publish_unconfigured(Some(&store), |locked| {
+                store.attach_checked(locked, &synthetic_scope(), || {
+                    check.set(check.get() + 1);
+                    if check.get() == replace_at {
+                        fs::rename(&path, &moved).unwrap();
+                        fs::create_dir(&path).unwrap();
+                        let replacement = ScopedDirectory::open_absolute(&path).unwrap();
+                        if replace_at == 2 {
+                            assert!(matches!(store.attachment(&replacement), Err(error)
+                                if matches!(error.code, ErrorCode::ConcurrentChange)));
+                        }
+                    }
+                })
+            });
+            assert!(
+                matches!(result, Err(error) if matches!(error.code, ErrorCode::ConcurrentChange))
+            );
+            assert_eq!(check.get(), replace_at);
+            assert_eq!(fs::read_dir(store.0.join(ATTACHMENTS)).unwrap().count(), 0);
+            let replacement = WorkRoot::open(&path, "cli", Some(&store)).unwrap();
+            assert!(replacement.attachment.is_none());
+            replacement
+                .publish_unconfigured(Some(&store), |locked| {
+                    store.attach(locked, &synthetic_scope())
+                })
+                .unwrap();
+            assert!(
+                WorkRoot::open(&path, "cli", Some(&store))
+                    .unwrap()
+                    .attachment
+                    .is_some()
+            );
+        }
+    }
+
+    #[test]
+    fn lookup_refuses_replacement_and_legacy_still_takes_precedence() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("work");
+        let moved = fixture.path().join("moved");
+        let store = Store(fixture.path().join("config"));
+        fs::create_dir(&path).unwrap();
+        fs::create_dir(&store.0).unwrap();
+        let root = WorkRoot::open(&path, "cli", Some(&store)).unwrap();
+        root.publish_unconfigured(Some(&store), |locked| {
+            store.attach(locked, &synthetic_scope())
+        })
+        .unwrap();
+        fs::rename(&path, &moved).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(
+            WorkRoot::open(&moved, "cli", Some(&store))
+                .unwrap()
+                .attachment
+                .is_none()
+        );
+        assert!(
+            matches!(WorkRoot::open(&path, "cli", Some(&store)), Err(error)
+            if matches!(error.code, ErrorCode::ConcurrentChange))
+        );
+        fs::create_dir_all(path.join(".local/hive")).unwrap();
+        fs::write(path.join(super::super::FILE), "version: 1\n").unwrap();
+        let legacy = WorkRoot::open(&path, "cli", Some(&store)).unwrap();
+        assert!(legacy.settings.is_some());
+        assert!(legacy.attachment.is_none());
+        assert!(store.has_attachment(&path).unwrap());
+    }
 
     #[test]
     fn portable_scope_accepts_only_the_version_and_canonical_ids() {
