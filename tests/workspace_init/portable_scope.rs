@@ -888,3 +888,6 @@ fn portable_scope_installed_worktree_and_inactive_restore() {
     assert_eq!(read_only(&b, &restored, &query), expected);
     assert!(!b_root.join(".local").exists());
 }
+
+#[path = "project_slug.rs"]
+mod project_slug;

@@ -7,6 +7,7 @@ const MAX_CANDIDATES: usize = 16;
 
 pub(crate) struct VerifiedScope {
     pub(crate) commit: String,
+    pub(crate) storage_schema_version: u32,
     pub(crate) inferred_area: Option<String>,
 }
 
@@ -75,6 +76,7 @@ pub(crate) fn verify_scope_at(
         .flatten();
     Ok(VerifiedScope {
         commit: snapshot.commit.clone(),
+        storage_schema_version: snapshot.storage_schema_version,
         inferred_area,
     })
 }

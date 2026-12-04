@@ -45,6 +45,8 @@ pub(super) enum Kind {
     ProjectCreate,
     #[serde(rename = "project.add-issue")]
     ProjectAddIssue,
+    #[serde(rename = "project.set-slug")]
+    ProjectSetSlug,
     #[serde(rename = "issue.add-dependency")]
     DependencyAdd,
     #[serde(rename = "issue.remove-dependency")]
@@ -70,6 +72,7 @@ impl Kind {
             Self::AreaCreate => area_create::KIND,
             Self::ProjectCreate => planning::CREATE,
             Self::ProjectAddIssue => planning::ADD_ISSUE,
+            Self::ProjectSetSlug => planning::SET_SLUG,
             Self::DependencyAdd => "issue.add-dependency",
             Self::DependencyRemove => "issue.remove-dependency",
             Self::BotRegister => bot_register::KIND,
@@ -89,6 +92,7 @@ impl Kind {
             Self::AreaCreate => "Area create",
             Self::ProjectCreate => "Project create",
             Self::ProjectAddIssue => "Project add-issue",
+            Self::ProjectSetSlug => "Project set-slug",
             Self::DependencyAdd | Self::DependencyRemove => "Issue dependency",
             Self::BotRegister => "Bot register",
             Self::BotRetire => "Bot retire",
@@ -169,6 +173,7 @@ impl Kind {
             ],
             Self::AreaCreate => &[("areas", "INSERT"), ("operation_receipts", "INSERT")],
             Self::ProjectCreate => &[("projects", "INSERT"), ("operation_receipts", "INSERT")],
+            Self::ProjectSetSlug => &[("projects", "UPDATE"), ("operation_receipts", "INSERT")],
             Self::ProjectAddIssue => &[
                 ("issues", "UPDATE"),
                 ("projects", "UPDATE"),
@@ -181,7 +186,10 @@ impl Kind {
     }
 
     fn is_project(self) -> bool {
-        matches!(self, Self::ProjectCreate | Self::ProjectAddIssue)
+        matches!(
+            self,
+            Self::ProjectCreate | Self::ProjectAddIssue | Self::ProjectSetSlug
+        )
     }
 }
 
@@ -410,9 +418,16 @@ impl Pending {
             {
                 Ok(Kind::AreaCreate)
             }
-            (4, Some(Kind::ProjectCreate), None, None, None, None, Some(_), None) => {
-                Ok(Kind::ProjectCreate)
-            }
+            (
+                4,
+                Some(kind @ (Kind::ProjectCreate | Kind::ProjectSetSlug)),
+                None,
+                None,
+                None,
+                None,
+                Some(_),
+                None,
+            ) => Ok(kind),
             (4, Some(Kind::ProjectAddIssue), Some(_), None, None, None, Some(_), None) => {
                 Ok(Kind::ProjectAddIssue)
             }
@@ -444,7 +459,9 @@ impl Pending {
         match kind {
             Kind::AreaCreate => self.area_id.as_deref(),
             Kind::ArtifactCreate | Kind::ArtifactUpdate => self.artifact_id.as_deref(),
-            Kind::ProjectCreate | Kind::ProjectAddIssue => self.project_id.as_deref(),
+            Kind::ProjectCreate | Kind::ProjectAddIssue | Kind::ProjectSetSlug => {
+                self.project_id.as_deref()
+            }
             Kind::BotRegister | Kind::BotRetire => self.bot_id.as_deref(),
             _ => self.issue_id.as_deref(),
         }
@@ -550,7 +567,7 @@ pub(super) fn execute<'a>(
                 "scope": match request.kind {
                     Kind::AreaCreate => json!({"area_id": result["area_id"], "parent_id": request.area_id}),
                     Kind::ArtifactCreate | Kind::ArtifactUpdate => json!({"area_id": request.area_id, "artifact_id": result["artifact_id"]}),
-                    Kind::ProjectCreate | Kind::ProjectAddIssue => json!({"project_id": result["project_id"], "area_id": request.area_id,
+                    Kind::ProjectCreate | Kind::ProjectAddIssue | Kind::ProjectSetSlug => json!({"project_id": result["project_id"], "area_id": request.area_id,
                            "issue_id": result["membership"]["issue_id"]}),
                     Kind::DependencyAdd | Kind::DependencyRemove => json!({
                         "area_id": request.area_id, "issue_id": result["issue_id"],
@@ -654,6 +671,7 @@ fn apply(
         kind @ (Kind::AreaCreate
         | Kind::ProjectCreate
         | Kind::ProjectAddIssue
+        | Kind::ProjectSetSlug
         | Kind::BotRegister
         | Kind::BotRetire) => (4, Some(kind)),
         kind @ Kind::Transition(_) => (4, Some(kind)),
@@ -664,7 +682,7 @@ fn apply(
         Kind::ArtifactCreate | Kind::ArtifactUpdate => {
             (area_scope, None, None, Some(staged.record_id), None, None)
         }
-        Kind::ProjectCreate | Kind::ProjectAddIssue => {
+        Kind::ProjectCreate | Kind::ProjectAddIssue | Kind::ProjectSetSlug => {
             (area_scope, None, None, None, Some(staged.record_id), None)
         }
         Kind::BotRegister | Kind::BotRetire => {
@@ -951,7 +969,7 @@ impl ScopedReceipt {
                 area_create::check_scope(snapshot, request, area, record, actor, receipt)
                     .map(Self::AreaCreate)
             }
-            Kind::ProjectCreate | Kind::ProjectAddIssue => {
+            Kind::ProjectCreate | Kind::ProjectAddIssue | Kind::ProjectSetSlug => {
                 if receipt.kind != kind.name() {
                     return Err(conflict(kind));
                 }

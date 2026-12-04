@@ -63,13 +63,20 @@ pub(crate) use issue::show as issue_show;
 pub(crate) use issue_list::{IssueView, list as issue_list};
 pub(crate) use project::read as project_read;
 pub(crate) use project::write as project_write;
+#[cfg(target_os = "linux")]
+pub(crate) use project::{project_selection_fields, resolve_project_slug, valid_project_slug};
 #[cfg(unix)]
 pub(crate) use scope::{ScopeRef, verify_scope};
 #[cfg(target_os = "linux")]
 pub(crate) use scope::{area_slug_path, resolve_area_path, verify_scope_at};
 
 pub(crate) const DOLT_VERSION: &str = "2.7.6";
+// Fresh workspaces still use the pinned bootstrap schema.
 pub(crate) const STORAGE_SCHEMA_VERSION: u32 = 1;
+pub(crate) const PROJECT_SLUG_SCHEMA_VERSION: u32 = 2;
+pub(crate) const PROJECT_SLUG_MIGRATION: &str =
+    include_str!("../assets/schema/dolt/0002_project_slug.sql");
+const PROJECT_SLUG_SCHEMA_DIGEST: &str = include_str!("../assets/schema/dolt/0002_projects.sha256");
 pub(crate) const INITIAL_SCHEMA: &[u8] = include_bytes!("../assets/schema/dolt/0001_initial.sql");
 const INITIAL_SCHEMA_MANIFEST: &str = include_str!("../assets/schema/dolt/0001_schema.sha256");
 const MAX_ROWS_PER_TABLE: usize = 100_000;
@@ -242,8 +249,12 @@ pub(crate) fn validate(args: &ValidateArgs) -> Result<DoltSuccess, Box<DoltFailu
 
 fn validate_selected(source: ReadSource<'_>) -> Result<DoltSuccess, Box<DoltFailure>> {
     source.read(|snapshot, workspace_id| {
-        let diagnostics = records::validate(&mut records::RecordReader::Online(snapshot))
-            .map_err(DoltFailure::without_context)?;
+        let storage_schema_version = snapshot.storage_schema_version;
+        let diagnostics = records::validate(
+            &mut records::RecordReader::Online(snapshot),
+            storage_schema_version,
+        )
+        .map_err(DoltFailure::without_context)?;
         let context = json!({
             "workspace_id": workspace_id,
             "db_commit": snapshot.commit,
@@ -258,7 +269,7 @@ fn validate_selected(source: ReadSource<'_>) -> Result<DoltSuccess, Box<DoltFail
         Ok(DoltSuccess {
             context,
             data: json!({
-                "storage_schema_version": STORAGE_SCHEMA_VERSION,
+                "storage_schema_version": snapshot.storage_schema_version,
                 "diagnostics": diagnostics.items,
             }),
         })
@@ -271,6 +282,7 @@ pub(crate) fn validate_restored_records(
     db: &std::path::Path,
     commit: &str,
     workspace_id: &str,
+    storage_schema_version: u32,
     read_soul_blob: impl FnMut(&str) -> Result<Vec<u8>, HiveError>,
 ) -> Result<std::collections::BTreeMap<String, String>, HiveError> {
     let mut reader = records::RecordReader::Offline {
@@ -278,7 +290,7 @@ pub(crate) fn validate_restored_records(
         db,
         commit,
     };
-    let diagnostics = records::validate(&mut reader)?;
+    let diagnostics = records::validate(&mut reader, storage_schema_version)?;
     if !diagnostics.items.is_empty() {
         return Err(HiveError::record_violations(
             diagnostics.items,
@@ -337,6 +349,7 @@ fn reader_credential(name: &'static str) -> Result<String, HiveError> {
 pub(crate) struct Snapshot {
     connection: Conn,
     commit: String,
+    pub(crate) storage_schema_version: u32,
     #[cfg(any(test, target_os = "linux"))]
     workspace_id: String,
 }
@@ -436,7 +449,7 @@ fn identity_report(snapshot: &Snapshot, workspace_id: String) -> Value {
         "workspace_id": workspace_id,
         "dolt_commit": snapshot.commit,
         "dolt_version": DOLT_VERSION,
-        "storage_schema_version": STORAGE_SCHEMA_VERSION,
+        "storage_schema_version": snapshot.storage_schema_version,
     })
 }
 
@@ -526,6 +539,7 @@ impl Snapshot {
         let mut snapshot = Snapshot {
             connection,
             commit,
+            storage_schema_version: STORAGE_SCHEMA_VERSION,
             #[cfg(any(test, target_os = "linux"))]
             workspace_id: workspace_id.to_owned(),
         };
@@ -562,20 +576,23 @@ impl Snapshot {
         let ledger: Vec<(u32, String)> = self.rows(
             "schema_migrations",
             "version, migration_digest",
-            "ORDER BY version LIMIT 2",
+            "ORDER BY version LIMIT 3",
         )?;
-        let expected_digest = format!("{:x}", Sha256::digest(INITIAL_SCHEMA));
-        if !matches!(ledger.as_slice(), [(STORAGE_SCHEMA_VERSION, digest)] if *digest == expected_digest)
-        {
-            return Err(incompatible_schema(
-                "The committed migration ledger must contain exactly the supported schema version and digest.",
-            ));
-        }
+        let version = ledger.last().map(|(version, _)| *version);
+        self.storage_schema_version = version
+            .filter(|version| {
+                supported_storage_schema(*version) && ledger == schema_ledger(*version)
+            })
+            .ok_or_else(|| {
+                incompatible_schema(
+                    "The committed migration ledger does not match a supported storage schema.",
+                )
+            })?;
         Ok(())
     }
 
     fn verify_table_definitions(&mut self) -> Result<(), HiveError> {
-        for (table, expected_digest) in initial_schema_tables() {
+        for (table, expected_digest) in schema_tables(self.storage_schema_version) {
             let definitions: Vec<(String, String)> = query_rows(
                 &mut self.connection,
                 format!("SHOW CREATE TABLE {table} AS OF '{}'", self.commit),
@@ -584,7 +601,8 @@ impl Snapshot {
                 if name == table && format!("{:x}", Sha256::digest(table_shape(sql))) == expected_digest)
             {
                 return Err(incompatible_schema(format!(
-                    "The committed definition of {table} differs from storage schema version {STORAGE_SCHEMA_VERSION}."
+                    "The committed definition of {table} differs from storage schema version {}.",
+                    self.storage_schema_version,
                 )));
             }
         }
@@ -651,6 +669,37 @@ pub(crate) fn initial_schema_tables() -> impl Iterator<Item = (&'static str, &'s
             .split_once("  ")
             .expect("schema manifest digest and table");
         (table, digest)
+    })
+}
+
+pub(crate) fn supported_storage_schema(version: u32) -> bool {
+    matches!(
+        version,
+        STORAGE_SCHEMA_VERSION | PROJECT_SLUG_SCHEMA_VERSION
+    )
+}
+
+pub(crate) fn schema_ledger(version: u32) -> Vec<(u32, String)> {
+    let mut ledger = vec![(
+        STORAGE_SCHEMA_VERSION,
+        format!("{:x}", Sha256::digest(INITIAL_SCHEMA)),
+    )];
+    if version == PROJECT_SLUG_SCHEMA_VERSION {
+        ledger.push((
+            PROJECT_SLUG_SCHEMA_VERSION,
+            format!("{:x}", Sha256::digest(PROJECT_SLUG_MIGRATION.as_bytes())),
+        ));
+    }
+    ledger
+}
+
+pub(crate) fn schema_tables(version: u32) -> impl Iterator<Item = (&'static str, &'static str)> {
+    initial_schema_tables().map(move |(table, digest)| {
+        if version == PROJECT_SLUG_SCHEMA_VERSION && table == "projects" {
+            (table, PROJECT_SLUG_SCHEMA_DIGEST.trim_end())
+        } else {
+            (table, digest)
+        }
     })
 }
 

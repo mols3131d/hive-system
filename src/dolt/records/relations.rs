@@ -9,10 +9,28 @@ pub(super) fn validate(
     snapshot: &mut RecordReader<'_>,
     area_ids: &HashSet<&str>,
     issue_ids: &HashSet<&str>,
+    storage_schema_version: u32,
     diagnostics: &mut Diagnostics,
 ) -> Result<(), HiveError> {
-    let projects = snapshot.records::<(String, String)>("projects", "id, status", "id")?;
-    for (id, status) in &projects {
+    let project_columns = if storage_schema_version == crate::dolt::PROJECT_SLUG_SCHEMA_VERSION {
+        "id, status, CAST(slug AS CHAR)"
+    } else {
+        "id, status, NULL"
+    };
+    let projects =
+        snapshot.records::<(String, String, Option<String>)>("projects", project_columns, "id")?;
+    for (id, status, slug) in &projects {
+        if slug
+            .as_deref()
+            .is_some_and(|slug| !crate::dolt::project::valid_project_slug(slug))
+        {
+            diagnostics.add(
+                "INVALID_PROJECT_SLUG",
+                "projects",
+                &[id],
+                "Use a lowercase kebab-case Project slug of up to 100 characters.",
+            );
+        }
         diagnostics.check_id("projects", id, &[]);
         // SQL CHECK comparisons can accept other spellings under a case-insensitive collation.
         if !matches!(status.as_str(), "active" | "completed" | "archived") {
@@ -37,7 +55,7 @@ pub(super) fn validate(
 
     let artifacts = artifacts::validate(snapshot, diagnostics)?;
     let artifact_ids = artifacts.iter().map(String::as_str).collect();
-    let project_ids = projects.iter().map(|(id, _)| id.as_str()).collect();
+    let project_ids = projects.iter().map(|(id, _, _)| id.as_str()).collect();
     let resource_ids = resources.iter().map(|(id,)| id.as_str()).collect();
     let label_ids = labels.iter().map(|(id, _)| id.as_str()).collect();
     for (table, columns, left_ids, right_ids) in [

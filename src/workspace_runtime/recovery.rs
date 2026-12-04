@@ -238,6 +238,7 @@ pub(super) fn recover(
     workspace_root: &ScopedDirectory,
     id: &str,
     root: &str,
+    storage_schema_version: u32,
     executable: &Path,
     check_selection: &dyn Fn() -> Result<(), HiveError>,
 ) -> Result<Value, HiveError> {
@@ -286,7 +287,7 @@ pub(super) fn recover(
         }
         // Execute the checked inode even if the supplied path is replaced.
         let binary = PathBuf::from(format!("/proc/self/fd/{}", engine.as_raw_fd()));
-        let outcome = inspect_copy(state, &store, id, &binary, &marker)?;
+        let outcome = inspect_copy(state, &store, id, storage_schema_version, &binary, &marker)?;
 
         check_selection()?;
         require_no_launch_intent(state)?;
@@ -388,6 +389,7 @@ fn inspect_copy(
     state: &ScopedDirectory,
     store: &Store,
     id: &str,
+    storage_schema_version: u32,
     executable: &Path,
     marker: &Pending,
 ) -> Result<&'static str, HiveError> {
@@ -467,6 +469,9 @@ fn inspect_copy(
                 port,
             };
             let mut snapshot = Snapshot::open_runtime(target, &user, &password)?;
+            if snapshot.storage_schema_version != storage_schema_version {
+                return Err(schema_mismatch());
+            }
             let outcome = marker.resolve(&mut snapshot)?;
             check()?;
             Ok(outcome)

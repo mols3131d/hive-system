@@ -487,7 +487,10 @@ pub(super) fn check_issue_reconciliation(
     Ok(())
 }
 
-pub(super) fn validate(snapshot: &mut RecordReader<'_>) -> Result<Diagnostics, HiveError> {
+pub(super) fn validate(
+    snapshot: &mut RecordReader<'_>,
+    storage_schema_version: u32,
+) -> Result<Diagnostics, HiveError> {
     let WorkGraph {
         areas,
         issues,
@@ -522,7 +525,13 @@ pub(super) fn validate(snapshot: &mut RecordReader<'_>) -> Result<Diagnostics, H
     }
     let area_ids = areas.iter().map(|area| area.id.as_str()).collect();
     let issue_ids = issues.iter().map(|issue| issue.id.as_str()).collect();
-    relations::validate(snapshot, &area_ids, &issue_ids, &mut diagnostics)?;
+    relations::validate(
+        snapshot,
+        &area_ids,
+        &issue_ids,
+        storage_schema_version,
+        &mut diagnostics,
+    )?;
     issue_updates::validate(snapshot, &issue_ids, &mut diagnostics)?;
     bots::validate(snapshot, &mut diagnostics)?;
     receipts::validate(snapshot, &mut diagnostics)?;

@@ -28,7 +28,7 @@ For Codex sessions, follow the [consumer setup and native discovery steps](codex
 
 From the intended project or linked worktree on Linux, select an already running, registered workspace. Starting the workspace and selecting a work scope are separate steps. [WSL2 runtime procedure](wsl2.md#start-inspect-and-stop)
 
-For readable setup, create a private `hive/scope-bindings.yml` under your absolute `XDG_CONFIG_HOME` or `~/.config`. Use the workspace UUID from `workspace status`, the canonical data root, and an exact Project UUID from `project list`. This example uses synthetic IDs and paths.
+For readable setup, create a private `hive/scope-bindings.yml` under your absolute `XDG_CONFIG_HOME` or `~/.config`. Use the workspace UUID from `workspace status`, the canonical data root, and the shared Project slug from `project list`. A Project without a slug can be selected by its exact UUID. To enable shared slugs and assign the first one to an existing Project, follow the [WSL2 procedure](wsl2.md#assign-a-shared-project-slug). This example uses a synthetic UUID and path.
 
 ```yaml
 version: 1
@@ -36,8 +36,6 @@ workspaces:
   - alias: example-work
     workspace_id: 01900000-0000-7000-8000-000000000001
     root: /home/example/hive-data/work
-    projects:
-      data-kit: 01900000-0000-7000-8000-000000000002
 ```
 
 ```sh
@@ -46,7 +44,7 @@ hive --json config show --scope work-root --verify-runtime
 hive --json issue ready
 ```
 
-To use the same selection in another worktree, export it to a new private file from the configured root. Apply it explicitly from the destination worktree. The destination needs a local binding for the exported workspace UUID and a verified active runtime. Workspace and Project aliases can differ.
+To use the same selection in another worktree, export it to a new private file from the configured root. Apply it explicitly from the destination worktree. The destination needs a local binding for the exported workspace UUID and a verified active runtime. Each device chooses its own Workspace alias. Use the same committed Project slug on both devices.
 
 ```sh
 hive config export --destination "$scope_file"

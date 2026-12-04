@@ -9,13 +9,15 @@ use time::OffsetDateTime;
 
 use crate::cli::{CommonOptions, ProjectWrite};
 use crate::dolt::{
-    DoltSuccess, DoltTarget, Snapshot, context_workflow as workflow, is_uuid, is_uuid_v7,
+    DoltSuccess, DoltTarget, PROJECT_SLUG_SCHEMA_VERSION, Snapshot, context_workflow as workflow,
+    is_uuid, is_uuid_v7,
     issue_writer::{
         self, Decision, Kind, Mutation, StagedMutation, WriteIdentity, digest, invalid,
         new_uuid_v7, valid_revision, valid_title,
     },
     read_error,
     scope::require_active_area,
+    valid_project_slug,
 };
 use crate::error::{ErrorCode, HiveError};
 
@@ -23,6 +25,7 @@ pub(in crate::dolt) use history::{ScopedProject, check_scope, verify_effect};
 
 pub(in crate::dolt) const CREATE: &str = "project.create";
 pub(in crate::dolt) const ADD_ISSUE: &str = "project.add-issue";
+pub(in crate::dolt) const SET_SLUG: &str = "project.set-slug";
 const ARCHIVED_AREA: &str = "Project membership requires active ancestry for the Issue's Area.";
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
@@ -46,6 +49,22 @@ impl Membership {
     }
 }
 
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct SlugAssignment {
+    project_id: String,
+    expected_project_revision: String,
+    slug: String,
+}
+
+impl SlugAssignment {
+    fn valid(&self) -> bool {
+        is_uuid_v7(&self.project_id)
+            && valid_revision(&self.expected_project_revision)
+            && valid_project_slug(&self.slug)
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Evidence {
@@ -57,6 +76,8 @@ struct Evidence {
     actor_ref: String,
     bot_id: Option<String>,
     membership: Option<Membership>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    slug_assignment: Option<SlugAssignment>,
     authorization_ref: String,
     evidence_id: String,
     revision: String,
@@ -104,6 +125,8 @@ struct ResultRow {
     project_id: String,
     project_revision: String,
     membership: Option<MemberResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    slug: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -117,6 +140,7 @@ struct MemberResult {
 enum Intent<'a> {
     Create(&'a str),
     AddIssue(Membership),
+    SetSlug(SlugAssignment),
 }
 
 impl Intent<'_> {
@@ -124,6 +148,7 @@ impl Intent<'_> {
         match self {
             Self::Create(_) => Kind::ProjectCreate,
             Self::AddIssue(_) => Kind::ProjectAddIssue,
+            Self::SetSlug(_) => Kind::ProjectSetSlug,
         }
     }
 
@@ -141,13 +166,29 @@ impl Intent<'_> {
                 scope.expected_project_revision,
                 scope.expected_issue_revision,
             ]),
+            Self::SetSlug(assignment) => json!([
+                1,
+                SET_SLUG,
+                workspace,
+                actor,
+                assignment.project_id,
+                assignment.expected_project_revision,
+                assignment.slug
+            ]),
         };
         digest(payload.to_string().as_bytes())
     }
 
+    fn slug_assignment(&self) -> Option<&SlugAssignment> {
+        match self {
+            Self::SetSlug(assignment) => Some(assignment),
+            _ => None,
+        }
+    }
+
     fn membership(&self) -> Option<&Membership> {
         match self {
-            Self::Create(_) => None,
+            Self::Create(_) | Self::SetSlug(_) => None,
             Self::AddIssue(scope) => Some(scope),
         }
     }
@@ -223,6 +264,19 @@ pub(in crate::dolt) fn write_resolved(
             }
             Intent::AddIssue(scope)
         }
+        ProjectWrite::SetSlug(args) => {
+            let assignment = SlugAssignment {
+                project_id: args.project_id.clone(),
+                expected_project_revision: args.if_match.clone(),
+                slug: args.slug.clone(),
+            };
+            if !assignment.valid() {
+                return Err(invalid(
+                    "Supply an exact Project UUIDv7, its expected revision UUIDv7, and a lowercase kebab-case slug of up to 100 characters.",
+                ));
+            }
+            Intent::SetSlug(assignment)
+        }
     };
     let workspace_id = workspace.workspace_id();
     let mutation = Planning {
@@ -245,7 +299,11 @@ impl Mutation for Planning<'_> {
             kind: self.intent.kind(),
             request_id: self.request,
             area_id: scope.map(|scope| scope.area_id.as_str()),
-            record_id: scope.map(|scope| scope.project_id.as_str()),
+            record_id: scope.map(|scope| scope.project_id.as_str()).or_else(|| {
+                self.intent
+                    .slug_assignment()
+                    .map(|assignment| assignment.project_id.as_str())
+            }),
             actor: self.actor,
             fingerprint: &self.fingerprint,
             authorization_ref: &self.decision.evidence.authorization_ref,
@@ -257,6 +315,7 @@ impl Mutation for Planning<'_> {
         if self.decision.decision == "allow"
             && evidence.operation == self.intent.kind().name()
             && evidence.membership.as_ref() == self.intent.membership()
+            && evidence.slug_assignment.as_ref() == self.intent.slug_assignment()
             && evidence.verifies(
                 self.workspace,
                 self.actor,
@@ -276,6 +335,14 @@ impl Mutation for Planning<'_> {
     }
 
     fn check_scope(&self, snapshot: &mut Snapshot) -> Result<(), HiveError> {
+        if self.intent.slug_assignment().is_some()
+            && snapshot.storage_schema_version != PROJECT_SLUG_SCHEMA_VERSION
+        {
+            return Err(HiveError::new(
+                ErrorCode::SchemaIncompatible,
+                "Project slug assignment requires storage schema 2. Stop the workspace and run hive workspace migrate-project-slugs.",
+            ));
+        }
         if let Some(scope) = self.intent.membership() {
             let owners: Vec<String> = snapshot.exec_rows(
                 |commit| format!(
@@ -305,6 +372,9 @@ impl Mutation for Planning<'_> {
     }
 
     fn guard(&self, db: &mut Transaction<'_>, _: &mut Snapshot) -> Result<(), HiveError> {
+        if let Some(assignment) = self.intent.slug_assignment() {
+            return guard_slug_assignment(db, assignment);
+        }
         let Some(scope) = self.intent.membership() else {
             return Ok(());
         };
@@ -378,6 +448,20 @@ impl Mutation for Planning<'_> {
                 .map_err(read_error)?;
                 (project_id, None)
             }
+            Intent::SetSlug(assignment) => {
+                db.exec_drop(
+                    "UPDATE projects SET slug = ?, revision = ?
+                     WHERE CAST(id AS BINARY) = ? AND CAST(revision AS BINARY) = ? AND slug IS NULL",
+                    (
+                        &assignment.slug, &project_revision, &assignment.project_id,
+                        &assignment.expected_project_revision,
+                    ),
+                ).map_err(read_error)?;
+                if db.affected_rows() != 1 {
+                    return Err(stale());
+                }
+                (assignment.project_id.clone(), None)
+            }
             Intent::AddIssue(scope) => {
                 let issue_revision = new_uuid_v7(now)?;
                 db.exec_drop(
@@ -421,12 +505,56 @@ impl Mutation for Planning<'_> {
             project_id,
             project_revision,
             membership,
+            slug: self
+                .intent
+                .slug_assignment()
+                .map(|assignment| assignment.slug.clone()),
         };
         Ok(StagedMutation {
             record_id: result.project_id.clone(),
             result: issue_writer::encode(&result, self.intent.kind())?,
         })
     }
+}
+
+fn guard_slug_assignment(
+    db: &mut Transaction<'_>,
+    assignment: &SlugAssignment,
+) -> Result<(), HiveError> {
+    let project: Option<(String, Option<String>)> = db
+        .exec_first(
+            "SELECT revision, slug FROM projects WHERE CAST(id AS BINARY) = ?",
+            (&assignment.project_id,),
+        )
+        .map_err(read_error)?;
+    let Some((revision, existing)) = project else {
+        return Err(HiveError::new(
+            ErrorCode::NotFound,
+            "The selected Project was not found.",
+        ));
+    };
+    if revision != assignment.expected_project_revision {
+        return Err(stale());
+    }
+    if existing.is_some() {
+        return Err(HiveError::new(
+            ErrorCode::AlreadyExists,
+            "The Project already has a committed slug. Inspect it with hive project show or replay the original request.",
+        ));
+    }
+    let taken: Option<u8> = db
+        .exec_first(
+            "SELECT 1 FROM projects WHERE slug = ? LIMIT 1",
+            (&assignment.slug,),
+        )
+        .map_err(read_error)?;
+    if taken.is_some() {
+        return Err(HiveError::new(
+            ErrorCode::AlreadyExists,
+            "Another Project in this workspace already uses the requested slug.",
+        ));
+    }
+    Ok(())
 }
 
 fn stale() -> HiveError {

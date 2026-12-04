@@ -13,8 +13,8 @@ use sha2::{Digest, Sha256};
 use crate::config_file::ScopedDirectory;
 use crate::config_git::with_asset_bundle;
 use crate::dolt::{
-    DOLT_VERSION, INITIAL_SCHEMA, STORAGE_SCHEMA_VERSION, conversation_archive, is_commit_hash,
-    is_uuid, validate_backup_souls,
+    DOLT_VERSION, conversation_archive, is_commit_hash, is_uuid, schema_ledger,
+    validate_backup_souls,
 };
 use crate::error::{ErrorCode, HiveError};
 use crate::workspace_config::Candidate;
@@ -110,7 +110,12 @@ pub(crate) fn create(
     let verify_source = || {
         check_stopped()?;
         verify_native_layout(state, db, native, noms)?;
-        verify_db(&installed, &source, workspace.workspace_id())
+        verify_db(
+            &installed,
+            &source,
+            workspace.workspace_id(),
+            workspace.storage_schema_version(),
+        )
     };
     let revision = verify_source()?;
     let bundle = Path::new(&process_fd(&payload_dir)).join("assets.bundle");
@@ -124,7 +129,12 @@ pub(crate) fn create(
             installed.dolt(&scratch, &["backup", "restore", &backup_url, "db"], None)?;
             let restored_db = scratch.join("db");
             installed.dolt(&restored_db, &["fsck", "--quiet"], None)?;
-            let restored = verify_db(&installed, &restored_db, workspace.workspace_id())?;
+            let restored = verify_db(
+                &installed,
+                &restored_db,
+                workspace.workspace_id(),
+                workspace.storage_schema_version(),
+            )?;
             if restored != revision {
                 return Err(unverified(
                     "The staged Dolt backup differs from the selected committed revision.",
@@ -167,7 +177,7 @@ pub(crate) fn create(
             let mut manifest = json!({
                 "format_version": if include_conversations { conversation_archive::FORMAT_VERSION } else { 1 },
                 "workspace_id": workspace.workspace_id(),
-                "storage_schema_version": STORAGE_SCHEMA_VERSION,
+                "storage_schema_version": workspace.storage_schema_version(),
                 "dolt_version": DOLT_VERSION,
                 "dolt_commit": revision,
                 "asset_git_commit": asset_revision,
@@ -383,14 +393,18 @@ fn native_filename(name: &str) -> bool {
         || is_commit_hash(name.strip_suffix(".darc").unwrap_or(name))
 }
 
-pub(crate) fn verify_db(
+pub(crate) struct StoreRevisions {
+    pub(crate) head: String,
+    pub(crate) committed: String,
+    pub(crate) staged: String,
+    pub(crate) working: String,
+}
+
+pub(crate) fn store_revisions(
     installed: &Installed<'_>,
     db: &Path,
-    workspace_id: &str,
-) -> Result<String, HiveError> {
-    let rejected =
-        || unverified("Could not verify the Dolt main revision, workspace identity or schema.");
-    let head = installed.query(
+) -> Result<StoreRevisions, HiveError> {
+    let rows = installed.query(
         db,
         concat!(
             "SELECT ACTIVE_BRANCH() AS branch, DOLT_HASHOF('HEAD') AS revision, ",
@@ -398,36 +412,39 @@ pub(crate) fn verify_db(
             "DOLT_HASHOF_DB('WORKING') AS work_root"
         ),
     )?;
-    let [row] = head.as_slice() else {
+    let rejected = || unverified("Could not verify the Dolt main revision or its roots.");
+    let [row] = rows.as_slice() else {
         return Err(rejected());
     };
-    let revision = row["revision"]
-        .as_str()
-        .filter(|value| is_commit_hash(value))
-        .ok_or_else(rejected)?;
-    let root = row["head_root"]
-        .as_str()
-        .filter(|value| is_commit_hash(value))
-        .ok_or_else(rejected)?;
-    let count =
-        |table: &str| installed.query(db, &format!("SELECT COUNT(*) AS count FROM {table}"));
-    let empty = [json!({"count": 0})];
+    let hash = |key: &str| {
+        row[key]
+            .as_str()
+            .filter(|hash| is_commit_hash(hash))
+            .map(str::to_owned)
+            .ok_or_else(rejected)
+    };
     if row["branch"] != "main" {
         return Err(rejected());
     }
-    if row["staged_root"] != root || row["work_root"] != root || count("dolt_status")? != empty {
-        return Err(HiveError::new(
-            ErrorCode::DirtyConflict,
-            "The Dolt database has staged or working changes.",
-        ));
-    }
+    Ok(StoreRevisions {
+        head: hash("revision")?,
+        committed: hash("head_root")?,
+        staged: hash("staged_root")?,
+        working: hash("work_root")?,
+    })
+}
+
+pub(crate) fn verify_maintenance_db(installed: &Installed<'_>, db: &Path) -> Result<(), HiveError> {
+    let count =
+        |table: &str| installed.query(db, &format!("SELECT COUNT(*) AS count FROM {table}"));
+    let empty = [json!({"count": 0})];
     if installed.query(db, "SELECT is_merging FROM dolt_merge_status")?
         != [json!({"is_merging": false})]
         || count("dolt_conflicts")? != empty
         || count("dolt_constraint_violations")? != empty
     {
         return Err(unverified(
-            "Dolt merges, conflicts and constraint violations require resolution before backup.",
+            "Dolt merges, conflicts and constraint violations require resolution before offline maintenance.",
         ));
     }
     if count("dolt_branches")? != [json!({"count": 1})]
@@ -439,29 +456,67 @@ pub(crate) fn verify_db(
             .is_empty()
     {
         return Err(unverified(
-            "Backup supports only an unstashed Dolt main branch without tags or remote refs.",
+            "Offline maintenance supports only an unstashed Dolt main branch without tags or remote refs.",
         ));
-    }
-    if installed.query(
-        db,
-        "SELECT singleton_id, workspace_id FROM workspace_meta LIMIT 2",
-    )? != [json!({"singleton_id": 1, "workspace_id": workspace_id})]
-        || installed.query(
-            db,
-            "SELECT version, migration_digest FROM schema_migrations LIMIT 2",
-        )? != [
-            json!({"version": STORAGE_SCHEMA_VERSION, "migration_digest": format!("{:x}", Sha256::digest(INITIAL_SCHEMA))}),
-        ]
-    {
-        return Err(rejected());
     }
     if count("issue_claims")? != empty {
         return Err(unverified(
-            "Active claims require resolution before backup.",
+            "Active claims require resolution before offline maintenance.",
         ));
     }
-    installed.verify_schema(db, revision)?;
-    Ok(revision.to_owned())
+    Ok(())
+}
+
+/// Compare an exact revision (also used for pinned working/staged inspection).
+pub(crate) fn verify_db_schema_at(
+    installed: &Installed<'_>,
+    db: &Path,
+    reference: &str,
+    workspace_id: &str,
+    storage_schema_version: u32,
+) -> Result<(), HiveError> {
+    if installed.query(
+        db,
+        &format!("SELECT singleton_id, workspace_id FROM workspace_meta AS OF '{reference}' LIMIT 2"),
+    )? != [json!({"singleton_id": 1, "workspace_id": workspace_id})]
+        || installed.query(
+            db,
+            &format!("SELECT version, migration_digest FROM schema_migrations AS OF '{reference}' ORDER BY version LIMIT 3"),
+        )? != schema_ledger(storage_schema_version).into_iter().map(|(version, digest)| {
+            json!({"version": version, "migration_digest": digest})
+        }).collect::<Vec<_>>()
+    {
+        return Err(unverified("Could not verify the Dolt workspace identity or migration ledger."));
+    }
+    installed.verify_schema(db, reference, storage_schema_version)
+}
+
+pub(crate) fn verify_db(
+    installed: &Installed<'_>,
+    db: &Path,
+    workspace_id: &str,
+    storage_schema_version: u32,
+) -> Result<String, HiveError> {
+    let revisions = store_revisions(installed, db)?;
+    if revisions.staged != revisions.committed
+        || revisions.working != revisions.committed
+        || installed.query(db, "SELECT COUNT(*) AS count FROM dolt_status")?
+            != [json!({"count": 0})]
+    {
+        return Err(HiveError::new(
+            ErrorCode::DirtyConflict,
+            "The Dolt database has staged or working changes.",
+        ));
+    }
+    verify_maintenance_db(installed, db)?;
+    verify_db_schema_at(
+        installed,
+        db,
+        &revisions.head,
+        workspace_id,
+        storage_schema_version,
+    )?;
+    Ok(revisions.head)
 }
 
 pub(crate) fn visit_payload(

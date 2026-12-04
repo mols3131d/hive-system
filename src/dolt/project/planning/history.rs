@@ -10,6 +10,7 @@ use super::*;
 pub(in crate::dolt) struct ScopedProject {
     result: ResultRow,
     membership: Option<Membership>,
+    slug_assignment: Option<SlugAssignment>,
 }
 
 pub(in crate::dolt) fn check_scope(
@@ -45,9 +46,21 @@ pub(in crate::dolt) fn check_scope(
     {
         return Err(workflow::unverified());
     }
-    match (kind, &evidence.membership, &result.membership) {
-        (Kind::ProjectCreate, None, None) if area.is_none() => {}
-        (Kind::ProjectAddIssue, Some(scope), Some(member))
+    match (
+        kind,
+        &evidence.membership,
+        &result.membership,
+        &evidence.slug_assignment,
+        &result.slug,
+    ) {
+        (Kind::ProjectCreate, None, None, None, None) if area.is_none() => {}
+        (Kind::ProjectSetSlug, None, None, Some(assignment), Some(slug))
+            if area.is_none()
+                && assignment.valid()
+                && assignment.project_id == result.project_id
+                && assignment.expected_project_revision != result.project_revision
+                && &assignment.slug == slug => {}
+        (Kind::ProjectAddIssue, Some(scope), Some(member), None, None)
             if scope.valid()
                 && area == Some(scope.area_id.as_str())
                 && scope.project_id == result.project_id
@@ -61,6 +74,7 @@ pub(in crate::dolt) fn check_scope(
     Ok(ScopedProject {
         result,
         membership: evidence.membership,
+        slug_assignment: evidence.slug_assignment,
     })
 }
 
@@ -73,7 +87,15 @@ pub(in crate::dolt) fn verify_effect(
     // The receipt introduction verifier validated both commit hashes.
     let base = &receipt.base_commit;
     let result = &scoped.result;
-    let expected = if let (Some(scope), Some(member)) = (scoped.membership, &result.membership) {
+    let expected = if let Some(assignment) = scoped.slug_assignment {
+        verify_slug_assignment(snapshot, base, introduced, result, &assignment)?;
+        if Intent::SetSlug(assignment).fingerprint(&snapshot.workspace_id, &receipt.actor_ref)
+            != receipt.fingerprint
+        {
+            return Err(workflow::unverified());
+        }
+        &[("operation_receipts", 1, 0, 0), ("projects", 0, 0, 1)][..]
+    } else if let (Some(scope), Some(member)) = (scoped.membership, &result.membership) {
         verify_membership(snapshot, base, introduced, result, &scope, member)?;
         if Intent::AddIssue(scope).fingerprint(&snapshot.workspace_id, &receipt.actor_ref)
             != receipt.fingerprint
@@ -91,12 +113,17 @@ pub(in crate::dolt) fn verify_effect(
             |_| format!("SELECT id FROM projects AS OF '{base}' WHERE id = ? LIMIT 1"),
             (&result.project_id,),
         )?;
+        let slug_guard = if has_slug_column_at(snapshot, introduced)? {
+            "AND slug IS NULL"
+        } else {
+            ""
+        };
         let rows: Vec<String> = snapshot.exec_rows(
             |_| {
                 format!(
                     "SELECT name FROM projects AS OF '{introduced}'
                  WHERE CAST(id AS BINARY) = ? AND CAST(revision AS BINARY) = ?
-                 AND CAST(status AS BINARY) = 'active' AND description IS NULL LIMIT 2"
+                 AND CAST(status AS BINARY) = 'active' AND description IS NULL {slug_guard} LIMIT 2"
                 )
             },
             (&result.project_id, &result.project_revision),
@@ -117,6 +144,59 @@ pub(in crate::dolt) fn verify_effect(
     Ok(json!(result))
 }
 
+fn verify_slug_assignment(
+    snapshot: &mut Snapshot,
+    base: &str,
+    introduced: &str,
+    result: &ResultRow,
+    assignment: &SlugAssignment,
+) -> Result<(), HiveError> {
+    let rows: Vec<bool> = snapshot.exec_rows(
+        |_| {
+            format!(
+                "SELECT b.slug IS NULL AND a.slug = ?
+                 AND CAST(b.revision AS BINARY) = ? AND CAST(a.revision AS BINARY) = ?
+                 AND CAST(b.name AS BINARY) = CAST(a.name AS BINARY)
+                 AND (CAST(b.description AS BINARY) <=> CAST(a.description AS BINARY))
+                 AND CAST(b.status AS BINARY) = CAST(a.status AS BINARY)
+             FROM projects AS OF '{base}' b JOIN projects AS OF '{introduced}' a
+                 ON CAST(b.id AS BINARY) = CAST(a.id AS BINARY)
+             WHERE CAST(b.id AS BINARY) = ? LIMIT 2"
+            )
+        },
+        (
+            &assignment.slug,
+            &assignment.expected_project_revision,
+            &result.project_revision,
+            &result.project_id,
+        ),
+    )?;
+    if rows == [true] {
+        Ok(())
+    } else {
+        Err(workflow::unverified())
+    }
+}
+
+fn has_slug_column_at(snapshot: &mut Snapshot, commit: &str) -> Result<bool, HiveError> {
+    if snapshot.storage_schema_version != PROJECT_SLUG_SCHEMA_VERSION {
+        return Ok(false);
+    }
+    // A pre-0002 receipt must remain verifiable without reading the new column.
+    let rows: Vec<bool> = snapshot.exec_rows(
+        |_| {
+            format!(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations AS OF '{commit}' WHERE version = ?)"
+            )
+        },
+        (PROJECT_SLUG_SCHEMA_VERSION,),
+    )?;
+    match rows.as_slice() {
+        [has_slug] => Ok(*has_slug),
+        _ => Err(workflow::unverified()),
+    }
+}
+
 fn verify_membership(
     snapshot: &mut Snapshot,
     base: &str,
@@ -131,6 +211,11 @@ fn verify_membership(
         base,
         ARCHIVED_AREA,
     )?;
+    let slug_guard = if has_slug_column_at(snapshot, introduced)? {
+        "AND (b.slug <=> a.slug)"
+    } else {
+        ""
+    };
     let project: Vec<bool> = snapshot.exec_rows(
         |_| {
             format!(
@@ -138,6 +223,7 @@ fn verify_membership(
                 AND CAST(b.name AS BINARY) = CAST(a.name AS BINARY)
                 AND (CAST(b.description AS BINARY) <=> CAST(a.description AS BINARY))
                 AND CAST(b.status AS BINARY) = 'active' AND CAST(a.status AS BINARY) = 'active'
+                {slug_guard}
              FROM projects AS OF '{base}' b JOIN projects AS OF '{introduced}' a
                 ON CAST(b.id AS BINARY) = CAST(a.id AS BINARY)
              WHERE CAST(b.id AS BINARY) = ? LIMIT 2"
