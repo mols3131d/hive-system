@@ -313,7 +313,23 @@ fn portable_scope_concurrent_setup_and_override() {
             thread::sleep(Duration::from_millis(20));
         };
         let legacy_path = root.join(".local/hive/hive.yml");
-        let unpublished = !legacy_path.exists() && tree(&config) == before;
+        // Keep the gate held across a sustained interval after observing both
+        // lifecycle locks. Acquiring those locks alone can briefly be true
+        // while an implementation with no work-root lock is about to publish.
+        let held_until = Instant::now() + Duration::from_millis(500);
+        let unpublished = loop {
+            if left.try_wait().unwrap().is_some()
+                || right.try_wait().unwrap().is_some()
+                || legacy_path.exists()
+                || tree(&config) != before
+            {
+                break false;
+            }
+            if Instant::now() >= held_until {
+                break true;
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
         drop(gate);
         let left = left.wait_with_output().unwrap();
         let right = right.wait_with_output().unwrap();
