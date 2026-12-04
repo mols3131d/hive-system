@@ -3,6 +3,7 @@ use std::io::{self, IsTerminal, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use rustix::fs::{Mode, mkdirat};
 use serde::Deserialize;
@@ -219,17 +220,33 @@ impl WorkRoot {
                 "The work root changed during setup.",
             ));
         }
+        // A data workspace can also be used as an unrelated work root. A
+        // candidate may hold a shared initialization lock on that inode.
+        // Bound the wait to avoid a cycle between two crossed selections.
+        let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             // SAFETY: The directory descriptor remains open through publication.
-            if unsafe { libc::flock(locked.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            if unsafe { libc::flock(locked.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
                 break;
             }
             let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(HiveError::new(
-                    ErrorCode::IoError,
-                    "Could not lock the canonical work root for setup.",
-                ));
+            match error.kind() {
+                io::ErrorKind::Interrupted if Instant::now() < deadline => continue,
+                io::ErrorKind::WouldBlock if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock => {
+                    return Err(HiveError::new(
+                        ErrorCode::LockBusy,
+                        "The canonical work root is busy. Retry setup after the other operation finishes.",
+                    ));
+                }
+                _ => {
+                    return Err(HiveError::new(
+                        ErrorCode::IoError,
+                        "Could not lock the canonical work root for setup.",
+                    ));
+                }
             }
         }
         self.check_unconfigured(store)?;
