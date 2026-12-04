@@ -134,13 +134,8 @@ impl Binding {
         Ok(candidate)
     }
 
-    pub(super) fn project(&self, selector: &str) -> Result<String, HiveError> {
-        self.projects.get(selector).cloned().ok_or_else(|| {
-            HiveError::new(
-                ErrorCode::NotFound,
-                "Unknown Project alias. Check the selected workspace's projects in hive/scope-bindings.yml or use its exact UUID.",
-            ).with_input("project", "cli")
-        })
+    pub(super) fn legacy_project_id(&self, selector: &str) -> Option<&str> {
+        self.projects.get(selector).map(String::as_str)
     }
 
     pub(super) fn project_alias(&self, id: &str) -> Option<&str> {

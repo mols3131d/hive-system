@@ -24,6 +24,8 @@ pub(crate) enum ProjectWrite {
     Create(ProjectCreateArgs),
     /// Add an Issue directly to an active Project.
     AddIssue(ProjectAddIssueArgs),
+    /// Assign a shared slug to an existing Project without a slug.
+    SetSlug(ProjectSetSlugArgs),
 }
 
 #[derive(Args)]
@@ -51,6 +53,21 @@ pub(crate) struct ProjectAddIssueArgs {
 }
 
 #[derive(Args)]
+pub(crate) struct ProjectSetSlugArgs {
+    /// Exact Project UUIDv7.
+    #[arg(value_name = "PROJECT-ID")]
+    pub(crate) project_id: String,
+    /// Workspace-wide lowercase slug.
+    #[arg(long)]
+    pub(crate) slug: String,
+    /// Expected Project revision UUIDv7.
+    #[arg(long)]
+    pub(crate) if_match: String,
+    #[command(flatten)]
+    pub(crate) request: ProjectRequestArgs,
+}
+
+#[derive(Args)]
 pub(crate) struct ProjectRequestArgs {
     #[arg(long)]
     pub(crate) actor: String,
@@ -68,6 +85,7 @@ impl ProjectWrite {
         match self {
             Self::Create(args) => &args.request,
             Self::AddIssue(args) => &args.request,
+            Self::SetSlug(args) => &args.request,
         }
     }
 }
@@ -126,7 +144,7 @@ pub(super) fn parse(
                 args,
                 error.kind(),
                 "project",
-                &["create", "add-issue"],
+                &["create", "add-issue", "set-slug"],
             )
             .or_else(|| recover_unknown_long(&cli, args, &partial, &error, "project"))
             .unwrap_or(partial);
@@ -134,7 +152,10 @@ pub(super) fn parse(
         }
     };
     let (name, leaf) = matched_leaf(&cli, &matches)?;
-    let writes = matches!(name.as_str(), "project create" | "project add-issue");
+    let writes = matches!(
+        name.as_str(),
+        "project create" | "project add-issue" | "project set-slug"
+    );
     if !(writes || matches!(name.as_str(), "project list" | "project show")) {
         return None;
     }

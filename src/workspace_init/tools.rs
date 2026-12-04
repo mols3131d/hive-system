@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::dolt::{
-    DOLT_VERSION, INITIAL_SCHEMA, STORAGE_SCHEMA_VERSION, initial_schema_tables, is_commit_hash,
+    DOLT_VERSION, INITIAL_SCHEMA, STORAGE_SCHEMA_VERSION, is_commit_hash, schema_tables,
     table_shape,
 };
 use crate::error::{ErrorCode, HiveError};
@@ -166,29 +166,46 @@ impl<'a> Installed<'a> {
                 return Err(unverified_db());
             }
         }
-        self.verify_schema(db, commit)?;
+        self.verify_schema(db, commit, STORAGE_SCHEMA_VERSION)?;
         restrict_db_modes(db)?;
         Ok(commit.to_owned())
     }
 
-    pub(crate) fn verify_schema(&self, db: &Path, commit: &str) -> Result<(), HiveError> {
+    pub(crate) fn verify_schema(
+        &self,
+        db: &Path,
+        commit: &str,
+        storage_schema_version: u32,
+    ) -> Result<(), HiveError> {
         let tables = self.query(db, &format!("SHOW FULL TABLES AS OF '{commit}'"))?;
-        if tables.len() != initial_schema_tables().count() {
+        if tables.len() != schema_tables(storage_schema_version).count() {
             return Err(unverified_db());
         }
-        for (table, digest) in initial_schema_tables() {
-            let rows = self.query(db, &format!("SHOW CREATE TABLE {table} AS OF '{commit}'"))?;
-            if !matches!(rows.as_slice(), [row] if row["Table"] == table
-                && row["Create Table"].as_str().is_some_and(|sql|
-                    format!("{:x}", Sha256::digest(table_shape(sql))) == digest))
-            {
-                return Err(HiveError::new(
-                    ErrorCode::SchemaIncompatible,
-                    format!(
-                        "The initial committed definition of {table} differs from the pinned schema."
-                    ),
-                ));
-            }
+        for (table, digest) in schema_tables(storage_schema_version) {
+            self.verify_table_shape(db, commit, table, digest)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn verify_table_shape(
+        &self,
+        db: &Path,
+        reference: &str,
+        table: &str,
+        digest: &str,
+    ) -> Result<(), HiveError> {
+        let rows = self.query(
+            db,
+            &format!("SHOW CREATE TABLE {table} AS OF '{reference}'"),
+        )?;
+        if !matches!(rows.as_slice(), [row] if row["Table"] == table
+            && row["Create Table"].as_str().is_some_and(|sql|
+                format!("{:x}", Sha256::digest(table_shape(sql))) == digest))
+        {
+            return Err(HiveError::new(
+                ErrorCode::SchemaIncompatible,
+                format!("The definition of {table} differs from the pinned storage schema."),
+            ));
         }
         Ok(())
     }

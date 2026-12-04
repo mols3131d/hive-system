@@ -187,6 +187,25 @@ python3 -c 'import json, sys; r = json.load(sys.stdin); sys.exit(0 if r["ok"] an
 
 If status or stop cannot establish process identity or confirm exit, preserve the runtime records and follow the existing recovery contract. Hive verifies process, store and listener ownership before it sends a stop signal. [Owned runtime and recovery](../architecture/dolt-workspace-contract.md#workspace-start-stop-and-recovery)
 
+## Assign a shared Project slug
+
+Use the [storage migration](../architecture/dolt-workspace-contract.md#project-slug-storage-migration) on a registered, stopped workspace to enable shared slugs. The assignment itself uses the running, verified workspace and the existing Project write approval path.
+
+1. Run `hive --json project list --workspace "$workspace"` and identify the intended Project by its UUID. Display names can repeat.
+2. Use `hive --json project show "$project_id" --workspace "$workspace"` to confirm the record, current revision and empty slug. Obtain a current request-bound approval for that UUID, revision and intended slug.
+3. Assign the slug and verify the same Project UUID with `project show`. Then select that slug from any running, registered copy of the same Workspace with `config setup`.
+
+```sh
+hive --json project set-slug "$project_id" --workspace "$workspace" \
+  --slug user-guide-documentation --if-match "$revision" \
+  --actor "$actor" --request-id "$request_id" --evidence-file "$decision"
+hive --json project show "$project_id" --workspace "$workspace"
+```
+
+The decision uses operation `project.set-slug`, with `membership` set to null and `slug_assignment` containing `project_id`, `expected_project_revision` and `slug`. The request fingerprint is the SHA-256 of the compact UTF-8 JSON array `[1,"project.set-slug",workspace_id,actor,project_id,expected_project_revision,slug]` with the exact requested values. The same approved request can be replayed. An assigned slug stays reserved to that Project.
+
+Fixtures use different XDG state, data and work-root paths and verify that setup resolves the same Project UUID without a local Project alias. The restored copy first exercises the existing inactive checks. Only the fixture then provides an active registration after stopping the source.
+
 ## Back up and restore separately
 
 With the registered workspace stopped, ensure Dolt main and the Soul Git repository are clean, editors are quiescent, and there are no active Claims or pending requests. Use new paths outside the workspace and its local state.

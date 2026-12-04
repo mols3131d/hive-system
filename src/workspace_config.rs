@@ -18,9 +18,7 @@ mod unix {
     use crate::config_file::{
         self, OutputFields, ScopedDirectory, parse_strict_yaml, present, untagged,
     };
-    use crate::dolt::{
-        DoltTarget, STORAGE_SCHEMA_VERSION, ScopeRef, is_uuid, is_uuid_v7, verify_scope,
-    };
+    use crate::dolt::{DoltTarget, ScopeRef, is_uuid, is_uuid_v7, verify_scope};
     use crate::error::{ErrorCode, HiveError};
     use crate::local_path::{absolute_env, current_dir, json_path, resolve_path, xdg_base};
 
@@ -106,6 +104,26 @@ mod unix {
         pub(crate) fn policy_revision(&self) -> &str {
             &self.descriptor.policy_revision
         }
+
+        pub(crate) fn storage_schema_version(&self) -> u32 {
+            self.descriptor
+                .schema_version
+                .as_u64()
+                .expect("validated storage schema") as u32
+        }
+
+        #[cfg(target_os = "linux")]
+        pub(crate) fn descriptor_with_schema(&self, storage_schema_version: u32) -> String {
+            let mut result = format!(
+                "version: 2\nworkspace_id: {}\nschema_version: {storage_schema_version}\npolicy_revision: {}\n",
+                self.workspace_id(),
+                self.policy_revision(),
+            );
+            if let Some(layout) = &self.descriptor.bootstrap_layout {
+                result.push_str(&format!("bootstrap_layout: {layout}\n"));
+            }
+            result
+        }
     }
 
     pub(crate) fn read_explicit(path: &Path) -> Result<Candidate, HiveError> {
@@ -166,7 +184,7 @@ mod unix {
             "workspace_root": json_path(&candidate.root.path)?,
             "workspace_id": descriptor.workspace_id,
             "policy_revision": descriptor.policy_revision,
-            "storage_schema_version": STORAGE_SCHEMA_VERSION,
+            "storage_schema_version": candidate.storage_schema_version(),
             "descriptor": json_path(&candidate.root.path.join(MARKER))?,
             "output_format": format.as_str(),
             "sources": {"workspace": workspace_source, "output_format": output_source},
@@ -216,6 +234,12 @@ mod unix {
                 effective_area,
                 effective_project,
             )?;
+            if verified.storage_schema_version != candidate.storage_schema_version() {
+                return Err(HiveError::new(
+                    ErrorCode::SchemaIncompatible,
+                    "The workspace descriptor and committed Dolt storage schema differ.",
+                ));
+            }
             report["dolt_commit"] = json!(verified.commit);
             report["verification"]["committed_identity"] = json!("verified");
             report["verification"]["scope_membership"] = json!("verified");
@@ -654,11 +678,22 @@ mod unix {
     fn parse_descriptor(bytes: &[u8]) -> Result<Descriptor, HiveError> {
         let descriptor: Descriptor = parse_strict_yaml(bytes, "Workspace descriptor")?;
         require_version(&descriptor.version, 2, "Workspace descriptor version")?;
-        require_version(
-            &descriptor.schema_version,
-            STORAGE_SCHEMA_VERSION,
-            "Workspace descriptor schema version",
-        )?;
+        if !descriptor.schema_version.is_i64() && !descriptor.schema_version.is_u64() {
+            return Err(invalid(
+                "Workspace descriptor schema version must be an integer.",
+            ));
+        }
+        if !descriptor
+            .schema_version
+            .as_u64()
+            .and_then(|version| u32::try_from(version).ok())
+            .is_some_and(crate::dolt::supported_storage_schema)
+        {
+            return Err(HiveError::new(
+                ErrorCode::SchemaIncompatible,
+                "Workspace descriptor schema version is unsupported.",
+            ));
+        }
         if !is_uuid(&descriptor.workspace_id) {
             return Err(invalid(
                 "Workspace descriptor identity must be a canonical lowercase UUID.",
@@ -807,11 +842,13 @@ pub(crate) const INIT_PENDING: &std::ffi::CStr = c".hive-init-publication-incomp
 pub(crate) const BOOTSTRAP_LAYOUT: &str = "dolt-native-v1";
 
 #[cfg(target_os = "linux")]
-pub(crate) fn bootstrap_descriptor(workspace_id: &str, policy_revision: &str) -> String {
-    use crate::dolt::STORAGE_SCHEMA_VERSION;
-
+pub(crate) fn bootstrap_descriptor(
+    workspace_id: &str,
+    policy_revision: &str,
+    storage_schema_version: u32,
+) -> String {
     format!(
-        "version: 2\nworkspace_id: {workspace_id}\nschema_version: {STORAGE_SCHEMA_VERSION}\npolicy_revision: {policy_revision}\nbootstrap_layout: {BOOTSTRAP_LAYOUT}\n"
+        "version: 2\nworkspace_id: {workspace_id}\nschema_version: {storage_schema_version}\npolicy_revision: {policy_revision}\nbootstrap_layout: {BOOTSTRAP_LAYOUT}\n"
     )
 }
 

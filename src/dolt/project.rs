@@ -4,7 +4,9 @@ use sha2::{Digest, Sha256};
 use crate::cli::{CommonOptions, ProjectRead, ProjectWrite};
 use crate::error::{ErrorCode, HiveError};
 
-use super::{DoltFailure, DoltSuccess, ReadSource, Snapshot, is_uuid_v7};
+use super::{
+    DoltFailure, DoltSuccess, PROJECT_SLUG_SCHEMA_VERSION, ReadSource, Snapshot, is_uuid_v7,
+};
 
 #[cfg(target_os = "linux")]
 pub(super) mod planning;
@@ -29,6 +31,83 @@ pub(crate) fn write(
 const MAX_PAGE_SIZE: u64 = 100;
 const MEMBER_LIMIT: usize = 25;
 const SORT: &str = "CAST(id AS BINARY) ASC";
+
+pub(crate) fn valid_project_slug(slug: &str) -> bool {
+    slug.len() <= 100 && crate::cli::is_slug(slug) && !super::is_uuid(slug)
+}
+
+fn slug_column(snapshot: &Snapshot) -> &'static str {
+    if snapshot.storage_schema_version == PROJECT_SLUG_SCHEMA_VERSION {
+        "slug"
+    } else {
+        "NULL"
+    }
+}
+
+fn validate_slug(slug: Option<&str>) -> Result<(), HiveError> {
+    if slug.is_some_and(|slug| !valid_project_slug(slug)) {
+        return Err(HiveError::new(
+            ErrorCode::InvalidRecord,
+            "The selected Project has an invalid committed slug.",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn resolve_project_slug(
+    snapshot: &mut Snapshot,
+    slug: &str,
+) -> Result<Option<String>, HiveError> {
+    if snapshot.storage_schema_version != PROJECT_SLUG_SCHEMA_VERSION {
+        return Ok(None);
+    }
+    let rows: Vec<String> = snapshot.exec_rows(
+        |commit| format!("SELECT id FROM projects AS OF '{commit}' WHERE slug = ? LIMIT 2"),
+        (slug,),
+    )?;
+    match rows.as_slice() {
+        [] => Ok(None),
+        [id] if is_uuid_v7(id) => Ok(Some(id.clone())),
+        [_] => Err(HiveError::new(
+            ErrorCode::InvalidRecord,
+            "The committed Project slug refers to an invalid UUID.",
+        )),
+        _ => Err(HiveError::new(
+            ErrorCode::AmbiguousScope,
+            "The committed Project slug maps to more than one record.",
+        )),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn project_selection_fields(
+    snapshot: &mut Snapshot,
+    id: &str,
+    report: &mut Value,
+) -> Result<(), HiveError> {
+    if snapshot.storage_schema_version != PROJECT_SLUG_SCHEMA_VERSION {
+        return Ok(());
+    }
+    let rows: Vec<(String, Option<String>)> = snapshot.exec_rows(
+        |commit| format!(
+            "SELECT name, slug FROM projects AS OF '{commit}' WHERE CAST(id AS BINARY) = ? LIMIT 1"
+        ),
+        (id,),
+    )?;
+    let [(name, slug)] = rows.as_slice() else {
+        return Err(HiveError::new(
+            ErrorCode::NotFound,
+            "The selected Project does not exist at the verified Dolt commit.",
+        ));
+    };
+    validate_slug(slug.as_deref())?;
+    report["project_name"] = json!(name);
+    report["project_slug"] = json!(slug);
+    report["sources"]["project_name"] = json!("dolt-commit");
+    report["sources"]["project_slug"] = json!("dolt-commit");
+    Ok(())
+}
 
 enum Query<'a> {
     List {
@@ -136,19 +215,28 @@ fn list(
         .map(|cursor| cursor_offset(cursor, binding))
         .transpose()?
         .unwrap_or(0);
-    let rows: Vec<(String, String, String, String)> = snapshot.exec_rows(
+    let slug = slug_column(snapshot);
+    let rows: Vec<(String, String, String, String, Option<String>)> = snapshot.exec_rows(
         |commit| format!(
-            "SELECT id, name, status, revision FROM projects AS OF '{commit}'              WHERE (? IS NULL OR CAST(status AS BINARY) = ?) ORDER BY {SORT} LIMIT ? OFFSET ?"
+            "SELECT id, name, status, revision, {slug} FROM projects AS OF '{commit}'              WHERE (? IS NULL OR CAST(status AS BINARY) = ?) ORDER BY {SORT} LIMIT ? OFFSET ?"
         ),
         (status, status, limit + 1, offset),
     )?;
-    for (id, _, status, _) in &rows {
+    for (id, _, status, _, slug) in &rows {
         validate_summary(id, status)?;
+        validate_slug(slug.as_deref())?;
     }
+    let include_slug = snapshot.storage_schema_version == PROJECT_SLUG_SCHEMA_VERSION;
     let truncated = rows.len() as u64 > limit;
-    let items: Vec<_> = rows.into_iter().take(limit as usize)
-        .map(|(id, name, status, revision)| {
-            json!({"id": id, "name": name, "status": status, "revision": revision})
+    let items: Vec<_> = rows
+        .into_iter()
+        .take(limit as usize)
+        .map(|(id, name, status, revision, slug)| {
+            let mut item = json!({"id": id, "name": name, "status": status, "revision": revision});
+            if include_slug {
+                item["slug"] = json!(slug);
+            }
+            item
         })
         .collect();
     Ok(json!({
@@ -159,21 +247,32 @@ fn list(
     }))
 }
 
+type ProjectShowRow = (
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    Option<String>,
+);
+
 fn show(snapshot: &mut Snapshot, id: &str) -> Result<Value, HiveError> {
-    let projects: Vec<(String, String, Option<String>, String, String)> = snapshot.exec_rows(
+    let slug = slug_column(snapshot);
+    let rows: Vec<ProjectShowRow> = snapshot.exec_rows(
         |commit| format!(
-            "SELECT id, name, description, status, revision FROM projects AS OF '{commit}'              WHERE CAST(id AS BINARY) = ? LIMIT 1"
+            "SELECT id, name, description, status, revision, {slug} FROM projects AS OF '{commit}'              WHERE CAST(id AS BINARY) = ? LIMIT 1"
         ),
         (id,),
     )?;
-    let (id, name, description, status, revision) =
-        projects.into_iter().next().ok_or_else(|| {
+    let (id, name, description, status, revision, slug) =
+        rows.into_iter().next().ok_or_else(|| {
             HiveError::new(
                 ErrorCode::NotFound,
                 "The requested Project was not found at the selected Dolt commit.",
             )
         })?;
     validate_summary(&id, &status)?;
+    validate_slug(slug.as_deref())?;
 
     // Follow direct membership across Areas. Only select Issue IDs, including
     // the exact joined ID to detect broken relationships in the snapshot.
@@ -198,8 +297,12 @@ fn show(snapshot: &mut Snapshot, id: &str) -> Result<Value, HiveError> {
         .take(MEMBER_LIMIT)
         .map(|(id, _)| id)
         .collect();
+    let mut project = json!({"id": id, "name": name, "description": description, "status": status, "revision": revision});
+    if snapshot.storage_schema_version == PROJECT_SLUG_SCHEMA_VERSION {
+        project["slug"] = json!(slug);
+    }
     Ok(json!({
-        "project": {"id": id, "name": name, "description": description, "status": status, "revision": revision},
+        "project": project,
         "issues": {"items": items, "truncated": truncated},
     }))
 }

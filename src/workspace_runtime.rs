@@ -43,8 +43,15 @@ pub(super) fn run(
     with_registered(
         options,
         format,
-        !matches!(command, WorkspaceCommand::Start { .. }),
+        !matches!(
+            command,
+            WorkspaceCommand::Start { .. } | WorkspaceCommand::MigrateProjectSlugs
+        ),
         |workspace, state, check_selection| {
+            if matches!(command, WorkspaceCommand::MigrateProjectSlugs) {
+                return migration::run(workspace, state, check_selection);
+            }
+            migration::require_idle(state)?;
             let id = workspace.workspace_id();
             let root = json_path(&workspace.root.path)?;
             if let WorkspaceCommand::Recover { dolt_bin } = command {
@@ -53,6 +60,7 @@ pub(super) fn run(
                     &workspace.root,
                     id,
                     root,
+                    workspace.storage_schema_version(),
                     dolt_bin,
                     check_selection,
                 );
@@ -77,8 +85,7 @@ pub(super) fn run(
                         state,
                         &store.db,
                         &store.noms,
-                        id,
-                        root,
+                        workspace,
                         dolt_bin,
                         parse_port(port)?,
                     )
@@ -89,7 +96,9 @@ pub(super) fn run(
                     check_server(&server, id, root)?;
                     stop(state, &store, &server, check_selection)
                 }
-                WorkspaceCommand::Recover { .. } | WorkspaceCommand::Status(_) => unreachable!(),
+                WorkspaceCommand::Recover { .. }
+                | WorkspaceCommand::Status(_)
+                | WorkspaceCommand::MigrateProjectSlugs => unreachable!(),
             }
         },
     )
@@ -125,6 +134,7 @@ fn with_registered<T>(
         if !same_file(&held, &regular(&state, "lock")?)?
             || workspace.root.file_identity()? != selected.root.file_identity()?
             || selected.workspace_id() != id
+            || selected.policy_revision() != workspace.policy_revision()
             || find_state(id, &workspace.root.path)?
                 .ok_or_else(|| unverified("The workspace state directory disappeared."))?
                 .file_identity()?
@@ -160,44 +170,15 @@ pub(super) fn backup(
             let store = recovery::Store::open(&workspace.root)?;
             let (db, native, noms) = (&store.db, &store.dolt, &store.noms);
             let check_stopped = || {
+                migration::require_idle(state)?;
                 check_selection()?;
-                for dir in [&workspace.root, state, db, native, noms] {
-                    require_current_directory(dir)?;
-                }
+                check_stopped_store(workspace, state, &store, false)?;
                 let selected = read_explicit(&workspace.root.path)?;
-                if selected.workspace_id() != workspace.workspace_id()
-                    || selected.policy_revision() != workspace.policy_revision()
-                    || state.contains(c"pending-request.json")?
-                    || state.contains(c"starting")?
-                    || state.contains(c"server.json")?
-                    || native.contains(c"sql-server.info")?
-                {
+                if selected.storage_schema_version() != workspace.storage_schema_version() {
                     return Err(unverified(
-                        "Backup requires a stopped and unchanged workspace with no pending request.",
+                        "The workspace storage schema changed before backup.",
                     ));
                 }
-                for entry in fs::read_dir(at(state, "")).map_err(io_error)? {
-                    let entry = entry.map_err(io_error)?;
-                    match entry.file_name().to_str() {
-                        Some("lock" | "active-root.json") => {}
-                        // Recovery clears the marker durably before removing this proof.
-                        // A leftover proof cannot authorize recovery without that marker.
-                        Some(recovery::PROOF) => {
-                            let proof = regular(state, recovery::PROOF).map_err(|_| {
-                                unverified("The retained recovery proof is unsafe.")
-                            })?;
-                            require_private_file(&proof)?;
-                        }
-                        _ => {
-                            return Err(unverified(
-                                "Unrecognized workspace runtime state requires inspection.",
-                            ));
-                        }
-                    }
-                }
-                // Dolt takes its native lock when opening the store. Probe it
-                // before running offline commands, which acquire it independently.
-                lock_file(regular(noms, "LOCK")?, libc::LOCK_EX)?;
                 Ok(())
             };
             check_stopped()?;
@@ -214,15 +195,56 @@ pub(super) fn backup(
     )
 }
 
+fn check_stopped_store(
+    workspace: &Candidate,
+    state: &ScopedDirectory,
+    store: &recovery::Store,
+    allow_migration: bool,
+) -> Result<(), HiveError> {
+    for dir in [&workspace.root, state, &store.db, &store.dolt, &store.noms] {
+        require_current_directory(dir)?;
+    }
+    if state.contains(c"pending-request.json")?
+        || state.contains(c"starting")?
+        || state.contains(c"server.json")?
+        || store.dolt.contains(c"sql-server.info")?
+    {
+        return Err(unverified(
+            "Offline maintenance requires a stopped workspace with no pending request.",
+        ));
+    }
+    for entry in fs::read_dir(at(state, "")).map_err(io_error)? {
+        match entry.map_err(io_error)?.file_name().to_str() {
+            Some("lock" | "active-root.json") => {}
+            Some(recovery::PROOF) => {
+                require_private_file(&regular(state, recovery::PROOF)?)?;
+            }
+            Some(migration::NAME) if allow_migration => {
+                require_private_file(&regular(state, migration::NAME)?)?;
+            }
+            _ => {
+                return Err(unverified(
+                    "Unrecognized workspace runtime state requires inspection.",
+                ));
+            }
+        }
+    }
+    // Offline Dolt commands acquire the store lock themselves. Refuse a running
+    // external process before entering maintenance under Hive's lifecycle lock.
+    lock_file(regular(&store.noms, "LOCK")?, libc::LOCK_EX)?;
+    Ok(())
+}
+
 fn start(
     state: &ScopedDirectory,
     db: &ScopedDirectory,
     noms: &ScopedDirectory,
-    id: &str,
-    root: &str,
+    workspace: &Candidate,
     executable: &Path,
     port: NonZeroU16,
 ) -> Result<Value, HiveError> {
+    let id = workspace.workspace_id();
+    let root = json_path(&workspace.root.path)?;
     if !executable.is_absolute() || port.get() < 1024 {
         return Err(HiveError::new(
             ErrorCode::InvalidArgument,
@@ -336,6 +358,9 @@ fn start(
         };
         wait_for_listener(&handle, &proc, port)?;
         let identity = verify(&server, state, &run, noms, &handle)?;
+        if identity["storage_schema_version"] != workspace.storage_schema_version() {
+            return Err(schema_mismatch());
+        }
         let bytes = serde_json::to_vec(&server)
             .map_err(|_| unavailable("Could not encode the server record."))?;
         write_new(&run, "server.json", &bytes)?;
@@ -618,6 +643,7 @@ fn with_selected_runtime<T>(
     }
     let lock = lock_file(regular(&state, "lock")?, lock_mode)?;
     let check_selection = || -> Result<bool, HiveError> {
+        migration::require_idle(&state)?;
         let selected = read_explicit(&workspace.root.path)?;
         let lock_now = regular(&state, "lock")?.metadata().map_err(io_error)?;
         let held = lock.metadata().map_err(io_error)?;
@@ -625,6 +651,7 @@ fn with_selected_runtime<T>(
             || workspace.root.file_identity()? != selected.root.file_identity()?
             || id != selected.workspace_id()
             || workspace.policy_revision() != selected.policy_revision()
+            || workspace.storage_schema_version() != selected.storage_schema_version()
             || find_state(id, &workspace.root.path)?
                 .ok_or_else(|| unverified("The workspace state directory disappeared."))?
                 .file_identity()?
@@ -687,10 +714,14 @@ fn with_selected_runtime<T>(
                 }
                 check_process()
             };
+            if snapshot.storage_schema_version != workspace.storage_schema_version() {
+                return Err(schema_mismatch());
+            }
             let runtime = WriterRuntime {
                 state: &state,
                 run: &run,
                 server: &server,
+                storage_schema_version: workspace.storage_schema_version(),
                 check: &check,
             };
             runtime.check()?;
@@ -703,6 +734,7 @@ pub(crate) struct WriterRuntime<'a> {
     state: &'a ScopedDirectory,
     run: &'a ScopedDirectory,
     server: &'a Server,
+    storage_schema_version: u32,
     check: &'a dyn Fn() -> Result<(), HiveError>,
 }
 
@@ -744,10 +776,22 @@ impl WriterRuntime<'_> {
             &password,
         )?;
         self.check()?;
+        if snapshot.storage_schema_version != self.storage_schema_version {
+            return Err(schema_mismatch());
+        }
         Ok(snapshot)
     }
 }
 
+fn schema_mismatch() -> HiveError {
+    HiveError::new(
+        ErrorCode::SchemaIncompatible,
+        "The workspace descriptor and committed Dolt storage schema differ.",
+    )
+}
+
+#[path = "workspace_runtime/migration.rs"]
+mod migration;
 #[path = "workspace_runtime/pending.rs"]
 mod pending;
 #[path = "workspace_runtime/recovery.rs"]

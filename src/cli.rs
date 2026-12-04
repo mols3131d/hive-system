@@ -625,6 +625,8 @@ pub(crate) enum WorkspaceCommand {
     },
     /// Gracefully stop the owned Dolt process for an explicitly selected workspace.
     Stop,
+    /// Upgrade a stopped workspace to support shared Project slugs.
+    MigrateProjectSlugs,
     /// Resolve one pending request after a verified workspace stop.
     Recover {
         #[arg(long, value_name = "PATH")]
@@ -1898,7 +1900,7 @@ fn recover_unknown_long(
     );
     let positional_write = matches!(
         (domain, action),
-        ("project", "add-issue")
+        ("project", "add-issue" | "set-slug")
             | (
                 "issue",
                 "add-dependency"
@@ -1921,7 +1923,13 @@ fn recover_unknown_long(
             (domain, action),
             (
                 "workspace",
-                "init" | "doctor" | "status" | "start" | "stop" | "recover"
+                "init"
+                    | "doctor"
+                    | "status"
+                    | "start"
+                    | "stop"
+                    | "recover"
+                    | "migrate-project-slugs"
             ) | ("artifact", "create")
                 | ("backup", "create" | "restore")
                 | ("conversation", "import")
@@ -2737,11 +2745,12 @@ impl Command {
             Self::Workspace(WorkspaceAction::Runtime(
                 WorkspaceCommand::Start { .. }
                 | WorkspaceCommand::Stop
-                | WorkspaceCommand::Recover { .. },
+                | WorkspaceCommand::Recover { .. }
+                | WorkspaceCommand::MigrateProjectSlugs,
             )) => {
                 if common.workspace.is_none() || common.project.is_some() {
                     return Err(
-                        "Workspace start, stop, and recover require an explicit --workspace and do not accept --project.",
+                        "Workspace maintenance and runtime commands require an explicit --workspace and do not accept --project.",
                     );
                 }
                 Ok(())

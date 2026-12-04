@@ -41,7 +41,7 @@ mod linux {
     use crate::config_file::ScopedDirectory;
     use crate::config_git::{ASSET_BACKUP_REF, is_full_lowercase_oid, verify_checkout_tree};
     use crate::dolt::{
-        DOLT_VERSION, STORAGE_SCHEMA_VERSION, conversation_archive, is_commit_hash, is_uuid,
+        DOLT_VERSION, conversation_archive, is_commit_hash, is_uuid, supported_storage_schema,
         validate_restored_records,
     };
     use crate::error::{ErrorCode, HiveError};
@@ -148,6 +148,7 @@ mod linux {
             &db,
             &manifest.workspace_id,
             &manifest.dolt_commit,
+            manifest.storage_schema_version,
         )?;
 
         let links = restore_assets(
@@ -161,6 +162,7 @@ mod linux {
             &db,
             &manifest.dolt_commit,
             &manifest.workspace_id,
+            manifest.storage_schema_version,
             |path| installed.read_committed_soul(&assets, &manifest.asset_git_commit, path),
         )?;
         if let Some(conversations) = conversations {
@@ -170,7 +172,12 @@ mod linux {
         let mut descriptor = private_file(&payload.join(MARKER))?;
         descriptor
             .write_all(
-                bootstrap_descriptor(&manifest.workspace_id, &manifest.policy_revision).as_bytes(),
+                bootstrap_descriptor(
+                    &manifest.workspace_id,
+                    &manifest.policy_revision,
+                    manifest.storage_schema_version,
+                )
+                .as_bytes(),
             )
             .map_err(io_error)?;
         sync_tree_with_links(&payload_dir, Path::new(""), &links)?;
@@ -180,7 +187,7 @@ mod linux {
         Ok(json!({
             "workspace_root": target_json,
             "workspace_id": manifest.workspace_id,
-            "storage_schema_version": STORAGE_SCHEMA_VERSION,
+            "storage_schema_version": manifest.storage_schema_version,
             "policy_revision": manifest.policy_revision,
             "dolt_version": DOLT_VERSION,
             "db_commit": manifest.dolt_commit,
@@ -318,11 +325,12 @@ mod linux {
         db: &Path,
         workspace_id: &str,
         expected: &str,
+        storage_schema_version: u32,
     ) -> Result<(), HiveError> {
         // Pinned Dolt fsck walks the commit DAG and verifies each historical
         // root and its referenced objects as well as the store's chunks.
         installed.dolt(db, &["fsck", "--quiet"], None)?;
-        let revision = verify_db(installed, db, workspace_id)?;
+        let revision = verify_db(installed, db, workspace_id, storage_schema_version)?;
         if revision != expected {
             return Err(unverified(
                 "The restored Dolt revision differs from the manifest.",
@@ -418,7 +426,7 @@ mod linux {
             .conversations
             .as_ref()
             .is_some_and(|section| !section.get().starts_with('{'))
-            || manifest.storage_schema_version != STORAGE_SCHEMA_VERSION
+            || !supported_storage_schema(manifest.storage_schema_version)
             || manifest.dolt_version != DOLT_VERSION
             || manifest.consistency_state != "verified_stopped_committed"
             || !is_uuid(&manifest.workspace_id)

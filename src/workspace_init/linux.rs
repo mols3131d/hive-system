@@ -211,7 +211,11 @@ pub(super) fn run(target: &Path, register_runtime: bool) -> Result<Value, HiveEr
             asset_tree_digest,
             registration,
         };
-        let descriptor = workspace_config::bootstrap_descriptor(&workspace_id, POLICY_REVISION);
+        let descriptor = workspace_config::bootstrap_descriptor(
+            &workspace_id,
+            POLICY_REVISION,
+            STORAGE_SCHEMA_VERSION,
+        );
         let mut marker = OpenOptions::new()
             .write(true)
             .read(true)

@@ -11,7 +11,10 @@ use serde_json::{Value, json};
 
 use crate::cli::{ConfigExportArgs, ConfigSetupArgs, DoltTargetArgs};
 use crate::config_file::MAX_FILE_BYTES;
-use crate::dolt::{Snapshot, area_slug_path, resolve_area_path, verify_scope_at};
+use crate::dolt::{
+    PROJECT_SLUG_SCHEMA_VERSION, Snapshot, area_slug_path, project_selection_fields,
+    resolve_area_path, resolve_project_slug, valid_project_slug, verify_scope_at,
+};
 use crate::workspace_status::{
     RuntimeTarget, with_exclusive_owned_snapshot, with_owned_snapshot, with_owned_target,
 };
@@ -641,6 +644,9 @@ pub(in crate::workspace_config) fn show(
                 let commit = effective.verify(snapshot)?;
                 let mut report =
                     effective.report(&root, options, user.as_ref(), format, Some(&commit))?;
+                if let Some(project) = effective.project_ref() {
+                    project_selection_fields(snapshot, project.id, &mut report)?;
+                }
                 if effective.binding.is_some() {
                     report["area_path"] = json!(area_slug_path(
                         snapshot,
@@ -663,6 +669,9 @@ pub(in crate::workspace_config) fn show(
                 let commit = effective.verify(snapshot)?;
                 let mut report =
                     effective.report(&root, options, user.as_ref(), format, Some(&commit))?;
+                if let Some(project) = effective.project_ref() {
+                    project_selection_fields(snapshot, project.id, &mut report)?;
+                }
                 if effective.binding.is_some() {
                     report["area_path"] = json!(area_slug_path(
                         snapshot,
@@ -778,6 +787,40 @@ struct SetupContext<'a> {
     home: Option<&'a Path>,
 }
 
+fn resolve_setup_project(
+    snapshot: &mut Snapshot,
+    binding: &Binding,
+    selector: &str,
+) -> Result<String, HiveError> {
+    if is_uuid_v7(selector) {
+        return Ok(selector.to_owned());
+    }
+    if !valid_project_slug(selector) {
+        return Err(HiveError::new(
+            ErrorCode::InvalidArgument,
+            "Supply a lowercase kebab-case Project slug or its exact UUIDv7.",
+        ));
+    }
+    let shared = resolve_project_slug(snapshot, selector)?;
+    let local = binding.legacy_project_id(selector);
+    if let (Some(shared), Some(local)) = (shared.as_deref(), local)
+        && shared != local
+    {
+        return Err(HiveError::new(
+            ErrorCode::AmbiguousScope,
+            "The committed Project slug and legacy local alias refer to different Projects. Use the exact UUID or remove the conflicting local alias.",
+        ));
+    }
+    shared.or_else(|| local.map(str::to_owned)).ok_or_else(|| {
+        let message = if snapshot.storage_schema_version == PROJECT_SLUG_SCHEMA_VERSION {
+            "Unknown Project slug or legacy alias. Use hive project list to find the committed slug or exact UUID."
+        } else {
+            "Unknown Project alias. Check the selected workspace's projects in hive/scope-bindings.yml or use its exact UUID."
+        };
+        HiveError::new(ErrorCode::NotFound, message)
+    })
+}
+
 fn setup_portable(context: &SetupContext<'_>, args: &ConfigSetupArgs) -> Result<Value, HiveError> {
     let store = Store::required(context.home)?;
     let file = args
@@ -800,27 +843,17 @@ fn setup_portable(context: &SetupContext<'_>, args: &ConfigSetupArgs) -> Result<
     let workspace = binding.candidate()?;
     check_separation(context.root, &workspace)?;
     let target = RuntimeTarget::registered(&args.dolt_target)?;
-    let project = match &file {
-        Some(scope) => scope.project_id.clone(),
-        None => {
-            let selector = context
-                .options
-                .project
-                .as_ref()
-                .ok_or_else(|| {
-                    HiveError::new(
-                        ErrorCode::InvalidArgument,
-                        "Supply --project ALIAS or an exact Project UUID.",
-                    )
-                })?
-                .as_str();
-            if is_uuid_v7(selector) {
-                selector.to_owned()
-            } else {
-                binding.project(selector)?
-            }
-        }
-    };
+    let project_selector = file
+        .as_ref()
+        .map(|scope| scope.project_id.as_str())
+        .or(context.options.project.as_ref().map(|value| value.as_str()))
+        .ok_or_else(|| {
+            HiveError::new(
+                ErrorCode::InvalidArgument,
+                "Supply --project with a Project slug or exact UUID.",
+            )
+            .with_input("project", "cli")
+        })?;
     let area = file
         .as_ref()
         .map(|scope| scope.area_id.as_str())
@@ -846,19 +879,24 @@ fn setup_portable(context: &SetupContext<'_>, args: &ConfigSetupArgs) -> Result<
                 id: &area,
                 source: scope_source,
             };
+            let project = resolve_setup_project(snapshot, &binding, project_selector)
+                .map_err(|error| error.with_input("project", scope_source))?;
             let project_ref = ScopeRef {
                 id: &project,
                 source: scope_source,
             };
             let commit = verify_scope_at(snapshot, None, Some(area_ref), Some(project_ref))?.commit;
             let area_path = area_slug_path(snapshot, &area)?;
+            let mut project_fields = json!({});
+            project_selection_fields(snapshot, &project, &mut project_fields)?;
             Ok((
                 Portable::new(binding.workspace_id.clone(), area, project),
                 commit,
                 area_path,
+                project_fields,
             ))
         },
-        |(selection, commit, area_path)| context.root.publish_unconfigured(Some(&store), |locked_root| {
+        |(selection, commit, area_path, project_fields)| context.root.publish_unconfigured(Some(&store), |locked_root| {
             let current_binding = store.binding(&binding.workspace_id, true)?;
             if current_binding != binding {
                 return Err(HiveError::new(
@@ -871,6 +909,7 @@ fn setup_portable(context: &SetupContext<'_>, args: &ConfigSetupArgs) -> Result<
             let current_workspace = current_binding.candidate()?;
             if !workspace.root.same_directory(&current_workspace.root)?
                 || workspace.policy_revision() != current_workspace.policy_revision()
+                || workspace.storage_schema_version() != current_workspace.storage_schema_version()
             {
                 return Err(HiveError::new(
                     ErrorCode::ConcurrentChange,
@@ -897,6 +936,14 @@ fn setup_portable(context: &SetupContext<'_>, args: &ConfigSetupArgs) -> Result<
             )?;
             report["area_path"] = json!(area_path);
             report["sources"]["area_path"] = json!("dolt-commit");
+            if let Some(fields) = project_fields.as_object() {
+                for key in ["project_name", "project_slug"] {
+                    if let Some(value) = fields.get(key) {
+                        report[key] = value.clone();
+                        report["sources"][key] = json!("dolt-commit");
+                    }
+                }
+            }
             store.attach(locked_root, &selection)?;
             Ok(report)
         }),

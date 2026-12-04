@@ -27,7 +27,14 @@ impl WriterRuntime<'_> {
 }
 
 pub(super) fn read_pending(dir: &ScopedDirectory) -> Result<Option<PendingEntry>, HiveError> {
-    let Some(file) = dir.open_regular(OsStr::new(NAME))? else {
+    read_record(dir, NAME)
+}
+
+pub(super) fn read_record(
+    dir: &ScopedDirectory,
+    name: &str,
+) -> Result<Option<PendingEntry>, HiveError> {
+    let Some(file) = dir.open_regular(OsStr::new(name))? else {
         return Ok(None);
     };
     require_private_file(&file)?;
@@ -43,6 +50,14 @@ pub(super) fn read_pending(dir: &ScopedDirectory) -> Result<Option<PendingEntry>
 }
 
 fn publish(dir: &ScopedDirectory, bytes: &[u8]) -> Result<PendingEntry, HiveError> {
+    publish_record(dir, NAME, bytes)
+}
+
+pub(super) fn publish_record(
+    dir: &ScopedDirectory,
+    name: &str,
+    bytes: &[u8],
+) -> Result<PendingEntry, HiveError> {
     if bytes.len() > MAX_BYTES {
         return Err(unverified("The pending marker exceeds its size limit."));
     }
@@ -61,12 +76,13 @@ fn publish(dir: &ScopedDirectory, bytes: &[u8]) -> Result<PendingEntry, HiveErro
         dir.directory_file(),
         staged_name,
         dir.directory_file(),
-        NAME,
+        name,
         rustix::fs::RenameFlags::NOREPLACE,
     )
     .map_err(|error| io_error(error.into()))?;
     sync(dir)?;
-    let entry = read_pending(dir)?.ok_or_else(|| unverified("The pending marker disappeared."))?;
+    let entry =
+        read_record(dir, name)?.ok_or_else(|| unverified("The pending marker disappeared."))?;
     if !same_file(staged.as_file(), &entry.file)? || entry.bytes != bytes {
         return Err(unverified("The pending marker changed during publication."));
     }
@@ -74,14 +90,22 @@ fn publish(dir: &ScopedDirectory, bytes: &[u8]) -> Result<PendingEntry, HiveErro
 }
 
 pub(super) fn clear(dir: &ScopedDirectory, entry: PendingEntry) -> Result<(), HiveError> {
+    clear_record(dir, NAME, entry)
+}
+
+pub(super) fn clear_record(
+    dir: &ScopedDirectory,
+    name: &str,
+    entry: PendingEntry,
+) -> Result<(), HiveError> {
     let current =
-        read_pending(dir)?.ok_or_else(|| unverified("The pending marker disappeared."))?;
+        read_record(dir, name)?.ok_or_else(|| unverified("The pending marker disappeared."))?;
     if !same_file(&entry.file, &current.file)? || entry.bytes != current.bytes {
         return Err(unverified(
             "The pending marker changed during confirmation.",
         ));
     }
-    fs::remove_file(at(dir, NAME)).map_err(io_error)?;
+    fs::remove_file(at(dir, name)).map_err(io_error)?;
     sync(dir)
 }
 

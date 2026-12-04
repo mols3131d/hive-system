@@ -134,8 +134,7 @@ mod unix {
     use crate::cli::{CommonOptions, DoltTargetArgs, Format};
     use crate::config_file::ScopedDirectory;
     use crate::dolt::{
-        DoltTarget, STORAGE_SCHEMA_VERSION, committed_identity, inspect_workspace_db,
-        is_database_name, is_uuid,
+        DoltTarget, committed_identity, inspect_workspace_db, is_database_name, is_uuid,
     };
     use crate::error::{ErrorCode, HiveError};
     use crate::local_path::{absolute_env, json_path};
@@ -205,6 +204,10 @@ mod unix {
         };
 
         let pending = read_state(state, "pending-request.json")?.is_some();
+        let migration = state
+            .map(|state| state.contains(c"project-slug-migration.json"))
+            .transpose()?
+            .unwrap_or(false);
         let mut committed = None;
         let mut working_set = None;
         if let Some(target) = target {
@@ -229,6 +232,14 @@ mod unix {
                 committed = Some(committed_identity(target)?);
             }
         }
+        if let Some(identity) = &committed
+            && identity["storage_schema_version"] != workspace.storage_schema_version()
+        {
+            return Err(HiveError::new(
+                ErrorCode::SchemaIncompatible,
+                "The workspace descriptor and committed Dolt storage schema differ.",
+            ));
+        }
         // Recheck process identity after the optional connection. The SQL result
         // establishes committed identity at the endpoint, independently of this PID.
         let process = if committed.is_some()
@@ -244,9 +255,9 @@ mod unix {
             "workspace_id": workspace_id,
             "workspace_source": selection.workspace_source,
             "policy_revision": workspace.policy_revision(),
-            "storage_schema_version": STORAGE_SCHEMA_VERSION,
+            "storage_schema_version": workspace.storage_schema_version(),
             "active_root": if registration.is_some() { "matched" } else { "unregistered" },
-            "state": if pending { "recovery_required" } else { "unknown" },
+            "state": if migration { "schema_migration_required" } else if pending { "recovery_required" } else { "unknown" },
             "pending_request": if pending { "recorded" } else { "unrecorded" },
             "runtime": {
                 "process": process,

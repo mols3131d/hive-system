@@ -10,6 +10,12 @@ The system-owned initial migration implements the 24 reviewed tables on Dolt 2.7
 
 The validator checks the committed column, key, foreign key and CHECK definitions against SHA-256 fingerprints generated from the migration with the Dolt 2.7.6 renderer. It omits the trailing table-default `utf8mb4` collation token since the migration inherits that setting. The charset, column-level collation overrides and constraint names and definitions are part of the fingerprint. [Schema shape manifest](../../assets/schema/dolt/0001_schema.sha256).
 
+## Shared Project slugs
+
+Storage schema 2 adds nullable `projects.slug` and a workspace-wide unique key. The pinned initial migration stays byte-for-byte unchanged. The v2 migration ledger contains the exact digests of 0001 and 0002 in order. All unchanged table definitions retain their v1 fingerprints. [Migration 0002](../../assets/schema/dolt/0002_project_slug.sql), [Project schema fingerprint](../../assets/schema/dolt/0002_projects.sha256)
+
+The slug is an ASCII lowercase kebab-case label of up to 100 bytes. Binary comparison makes equality independent of the table's inherited collation. Existing rows keep their UUID, display name, revision, relationships, and history during migration. They start with a NULL slug. The guarded first assignment binds the approved slug, Project UUID and expected revision and records a normal operation receipt. The unique key reserves each assigned slug across all Project statuses. [Workspace setup and legacy aliases](dolt-workspace-contract.md#local-bindings-and-portable-selections)
+
 ## Relational conventions
 
 One database per workspace. Do not partition by Area, Project or repository. Use immutable application-generated UUIDs (UUIDv7 candidate; CHAR(36) initially) as PKs; paths, names and display numbers are not identities. The recommended baseline uses immutable workspace-wide display issue numbers; allocate through a counter under the authoritative lock, not MAX+1 or independent clones. Use UTC timestamps and explicit schema migrations. No automatic deletion cascades on business records. Prefer archive/close to delete. Stable IDs survive moves. A human or session holder reference is not a registered Bot ID or credential.
