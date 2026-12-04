@@ -203,6 +203,38 @@ impl WorkRoot {
         }
         Ok(())
     }
+
+    fn publish_unconfigured<T>(
+        &self,
+        store: Option<&Store>,
+        publish: impl FnOnce() -> Result<T, HiveError>,
+    ) -> Result<T, HiveError> {
+        // The workspace lifecycle lock is already held. The directory inode
+        // serializes both formats across workspace UUIDs and XDG locations.
+        // Use a separate open description so dropping it releases the lock.
+        let locked = ScopedDirectory::open_absolute(&self.directory.path)?;
+        if !self.directory.same_directory(&locked)? {
+            return Err(HiveError::new(
+                ErrorCode::ConcurrentChange,
+                "The work root changed during setup.",
+            ));
+        }
+        loop {
+            // SAFETY: The directory descriptor remains open through publication.
+            if unsafe { libc::flock(locked.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                break;
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(HiveError::new(
+                    ErrorCode::IoError,
+                    "Could not lock the canonical work root for setup.",
+                ));
+            }
+        }
+        self.check_unconfigured(store)?;
+        publish()
+    }
 }
 
 fn setup_required(root: &WorkRoot) -> HiveError {
@@ -484,10 +516,24 @@ impl Effective {
         commit: Option<&str>,
     ) -> Result<Value, HiveError> {
         let format_source = output_source(options, user);
+        let attached = root.attachment.is_some() || self.binding.is_some();
+        let config_path = if attached {
+            Store::required(absolute_env("HOME").as_deref())?
+                .attachment_path(&root.directory.path)?
+        } else {
+            root.directory.path.join(FILE)
+        };
+        let workspace_root_source = if self.workspace_source == "cli" {
+            "cli"
+        } else if self.binding.is_some() {
+            "scope-binding"
+        } else {
+            self.workspace_source
+        };
         let mut report = json!({
             "scope": "work-root",
             "work_root": json_path(&root.directory.path)?,
-            "work_root_config": json_path(&root.directory.path.join(FILE))?,
+            "work_root_config": json_path(&config_path)?,
             "workspace_root": json_path(&self.workspace.root.path)?,
             "workspace_id": self.workspace.workspace_id(),
             "policy_revision": self.workspace.policy_revision(),
@@ -497,6 +543,8 @@ impl Effective {
             "output_format": format.as_str(),
             "sources": {
                 "work_root": root.source, "workspace": self.workspace_source,
+                "work_root_config": if attached { "xdg-attachment" } else { "legacy-work-root" },
+                "workspace_root": workspace_root_source,
                 "workspace_id": "descriptor", "area": self.area_source, "project": self.project_source,
                 "output_format": format_source
             },
@@ -509,9 +557,6 @@ impl Effective {
             report["dolt_commit"] = json!(commit);
         }
         if let Some(binding) = &self.binding {
-            let store = Store::required(absolute_env("HOME").as_deref())?;
-            report["work_root_config"] =
-                json!(json_path(&store.attachment_path(&root.directory.path)?)?);
             report["workspace_alias"] = json!(binding.alias);
             report["project_alias"] = json!(
                 self.project
@@ -520,11 +565,6 @@ impl Effective {
             );
             report["sources"]["workspace_alias"] = json!("scope-binding");
             report["sources"]["project_alias"] = json!("scope-binding");
-            report["sources"]["workspace_root"] = json!(if self.workspace_source == "cli" {
-                "cli"
-            } else {
-                "scope-binding"
-            });
             report["verification"]["scope_binding"] = json!("descriptor-matched");
         }
         if let Some(user) = user.filter(|_| matches!(format_source, "global" | "user")) {
@@ -690,11 +730,12 @@ pub(in crate::workspace_config) fn setup(
             target,
             |snapshot| effective.verify(snapshot),
             |commit| {
-                root.check_unconfigured(store.as_ref())?;
-                let report =
-                    effective.report(&root, options, user.as_ref(), format, Some(&commit))?;
-                publish(&root, &effective)?;
-                Ok(report)
+                root.publish_unconfigured(store.as_ref(), || {
+                    let report =
+                        effective.report(&root, options, user.as_ref(), format, Some(&commit))?;
+                    publish(&root, &effective)?;
+                    Ok(report)
+                })
             },
         )
     })();
@@ -789,8 +830,7 @@ fn setup_portable(context: &SetupContext<'_>, args: &ConfigSetupArgs) -> Result<
                 area_path,
             ))
         },
-        |(selection, commit, area_path)| {
-            context.root.check_unconfigured(Some(&store))?;
+        |(selection, commit, area_path)| context.root.publish_unconfigured(Some(&store), || {
             let current_binding = store.binding(&binding.workspace_id, true)?;
             if current_binding != binding {
                 return Err(HiveError::new(
@@ -831,7 +871,7 @@ fn setup_portable(context: &SetupContext<'_>, args: &ConfigSetupArgs) -> Result<
             report["sources"]["area_path"] = json!("dolt-commit");
             store.attach(&context.root.directory.path, &selection)?;
             Ok(report)
-        },
+        }),
     )
     .map_err(|mut error| {
         error.add_hint(&workspace_inspection(&workspace.root.path));

@@ -176,6 +176,226 @@ fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, String> {
 
 #[test]
 #[ignore = "requires pinned Dolt, native Git, local TCP and Linux pidfds"]
+fn portable_scope_concurrent_setup_and_override() {
+    let device = Device::new("kit");
+    let pair = |name| {
+        let workspace = device.fixture.dir(name);
+        let init = device.hive(
+            &device.repo,
+            &[
+                "workspace",
+                "init",
+                "--register-runtime",
+                "--target",
+                path(&workspace),
+            ],
+            0,
+        );
+        let id = init["data"]["workspace_id"].as_str().unwrap().to_owned();
+        device.sql(&workspace, &format!(
+            "INSERT INTO areas (id, slug, name, revision) VALUES ('{AREA}', 'fixture', 'Fixture', '{REV}');
+             INSERT INTO projects (id, name, status, revision) VALUES ('{PROJECT}', 'Fixture', 'active', '{REV}');
+             CALL DOLT_COMMIT('-am', 'Seed fixture', '--author', 'Synthetic <fixture@example.invalid>');"
+        ));
+        (workspace, id)
+    };
+    let (first, first_id) = pair("first-data");
+    let (second, second_id) = pair("second-data");
+    let (first_listener, second_listener) = (
+        std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap(),
+        std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap(),
+    );
+    let first_port = first_listener.local_addr().unwrap().port().to_string();
+    let second_port = second_listener.local_addr().unwrap().port().to_string();
+    drop((first_listener, second_listener));
+    let start = |root: &Path, port: &str| {
+        device.hive(
+            &device.repo,
+            &[
+                "workspace",
+                "start",
+                "--workspace",
+                path(root),
+                "--dolt-bin",
+                path(&device.dolt),
+                "--port",
+                port,
+            ],
+            0,
+        );
+    };
+    let stop = |root: &Path| {
+        device.hive(
+            &device.repo,
+            &["workspace", "stop", "--workspace", path(root)],
+            0,
+        );
+    };
+    start(&first, &first_port);
+    let second_start = std::panic::catch_unwind(|| start(&second, &second_port));
+    if let Err(panic) = second_start {
+        stop(&first);
+        std::panic::resume_unwind(panic);
+    }
+    let result = std::panic::catch_unwind(|| {
+        device.bindings(&second, &second_id, "second", "kit");
+        let root = device.worktree("race");
+        let other = device.worktree("unrelated");
+        let legacy = [
+            "config",
+            "setup",
+            "--workspace",
+            path(&first),
+            "--workspace-id",
+            &first_id,
+            "--database",
+            "db",
+            "--port",
+            &first_port,
+            "--area",
+            AREA,
+            "--project",
+            PROJECT,
+        ];
+        let attachment = [
+            "config",
+            "setup",
+            "--workspace-slug",
+            "second",
+            "--area",
+            "fixture",
+            "--project",
+            "kit",
+        ];
+        let config = device.fixture.0.join("config");
+        let gate = fs::File::open(&root).unwrap();
+        // SAFETY: The file descriptor is held until both setup calls reach publication.
+        assert_eq!(unsafe { libc::flock(gate.as_raw_fd(), libc::LOCK_EX) }, 0);
+        device.hive(&other, &attachment, 0);
+        let before = tree(&config);
+        let spawn = |args: &[&str]| {
+            device
+                .command(&device.binary, &root)
+                .arg("--json")
+                .args(args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let mut left = spawn(&legacy);
+        let mut right = spawn(&attachment);
+        let lifecycle_busy = |id: &str| {
+            let file = fs::File::open(
+                device
+                    .fixture
+                    .0
+                    .join("state/hive/v2/workspaces")
+                    .join(id)
+                    .join("lock"),
+            )
+            .unwrap();
+            // SAFETY: The file descriptor is live and any successful probe unlocks on drop.
+            (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }) != 0
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let both_waited = loop {
+            if left.try_wait().unwrap().is_some() || right.try_wait().unwrap().is_some() {
+                break false;
+            }
+            if lifecycle_busy(&first_id) && lifecycle_busy(&second_id) {
+                break true;
+            }
+            if Instant::now() >= deadline {
+                break false;
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        let legacy_path = root.join(".local/hive/hive.yml");
+        let unpublished = !legacy_path.exists() && tree(&config) == before;
+        drop(gate);
+        let left = left.wait_with_output().unwrap();
+        let right = right.wait_with_output().unwrap();
+        assert!(
+            both_waited && unpublished,
+            "Both formats must wait behind the canonical root lock."
+        );
+        let (winner, loser, id) = if left.status.success() {
+            assert!(legacy_path.is_file());
+            assert_eq!(tree(&config), before);
+            (left, right, &first_id)
+        } else {
+            assert!(!legacy_path.exists());
+            assert_eq!(
+                fs::read_dir(config.join("hive/work-roots"))
+                    .unwrap()
+                    .count(),
+                2
+            );
+            (right, left, &second_id)
+        };
+        let win = response(winner, 0);
+        let loss = response(loser, 5);
+        assert_eq!(loss["error"]["code"], "ALREADY_EXISTS");
+        let show = ["config", "show", "--scope", "work-root", "--verify-runtime"];
+        let won = device.hive(&root, &show, 0);
+        assert_eq!(won["data"]["workspace_id"], *id);
+        assert_eq!(
+            won["data"]["work_root_config"],
+            win["data"]["work_root_config"]
+        );
+        println!("race winner={win}\nrace refusal={loss}");
+
+        let normal = device.hive(&other, &show, 0);
+        let stored = normal["data"]["work_root_config"].as_str().unwrap();
+        let stored_bytes = fs::read(stored).unwrap();
+        assert_eq!(
+            normal["data"]["sources"]["work_root_config"],
+            "xdg-attachment"
+        );
+        assert_eq!(normal["data"]["sources"]["workspace_root"], "scope-binding");
+        assert_eq!(
+            normal["data"]["verification"]["scope_binding"],
+            "descriptor-matched"
+        );
+        let overrides = [
+            &show[..],
+            &[
+                "--workspace",
+                path(&first),
+                "--area",
+                AREA,
+                "--project",
+                PROJECT,
+            ],
+        ]
+        .concat();
+        let overridden = device.hive(&other, &overrides, 0);
+        let data = &overridden["data"];
+        assert_eq!(data["work_root_config"], stored);
+        assert_eq!(data["workspace_root"], path(&first));
+        assert_eq!(data["workspace_id"], first_id);
+        assert_eq!(data["runtime_target"]["workspace_id"], first_id);
+        assert_eq!(data["verification"]["scope_membership"], "verified");
+        assert!(data["verification"].get("scope_binding").is_none());
+        for field in ["workspace", "workspace_root", "area", "project"] {
+            assert_eq!(data["sources"][field], "cli");
+        }
+        assert_eq!(data["sources"]["work_root_config"], "xdg-attachment");
+        assert_eq!(fs::read(stored).unwrap(), stored_bytes);
+        assert!(!other.join(".local").exists());
+        println!("ordinary attachment={normal}\noverridden attachment={overridden}");
+    });
+    stop(&second);
+    stop(&first);
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, native Git, local TCP and Linux pidfds"]
 fn portable_scope_installed_worktree_and_inactive_restore() {
     let a = Device::new("kit-a");
     let b = Device::new("kit-b");
