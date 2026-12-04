@@ -244,7 +244,7 @@ fn reopen_work_root(root: &ScopedDirectory) -> Result<ScopedDirectory, HiveError
     let changed = || {
         HiveError::new(
             ErrorCode::ConcurrentChange,
-            "The work root moved or was replaced during setup. Select the current work root and retry.",
+            "The work root moved or was replaced during setup.",
         )
     };
     let current = ScopedDirectory::open_absolute(&root.path).map_err(|_| changed())?;
@@ -1035,7 +1035,7 @@ fn publish_checked(
         ));
     }
     check()?;
-    let published = staged.persist_noclobber(dir.join(name)).map_err(|error| {
+    staged.persist_noclobber(dir.join(name)).map_err(|error| {
         if error.error.kind() == io::ErrorKind::AlreadyExists {
             HiveError::new(
                 ErrorCode::AlreadyExists,
@@ -1045,39 +1045,21 @@ fn publish_checked(
             io_error(error.error)
         }
     })?;
-    let synced = parent.directory_file().sync_all();
-    if let Err(error) = check() {
-        let remove_ours = || -> Result<(), HiveError> {
-            let own = published.metadata().map_err(io_error)?;
-            if let Some(found) = parent.open_regular(name)? {
-                let current = found.metadata().map_err(io_error)?;
-                if current.dev() == own.dev() && current.ino() == own.ino() {
-                    rustix::fs::unlinkat(
-                        parent.directory_file(),
-                        name,
-                        rustix::fs::AtFlags::empty(),
-                    )
-                    .map_err(|error| io_error(error.into()))?;
-                    parent.directory_file().sync_all().map_err(io_error)?;
-                }
-            }
-            Ok(())
-        };
-        return match remove_ours() {
-            Ok(()) => Err(error),
-            Err(_) => Err(HiveError::new(
-                ErrorCode::UnknownWriteOutcome,
-                "Could not confirm cleanup of the unpublished selection. Inspect the stored work-root configuration before retrying.",
-            )),
-        };
-    }
-    synced.map_err(|_| {
+    parent.directory_file().sync_all().map_err(|_| {
         HiveError::new(
             ErrorCode::UnknownWriteOutcome,
             "The configuration file may have been saved. Inspect the destination before retrying.",
         )
     })?;
-    Ok(())
+    // A path can acquire a new valid attachment while this caller still holds
+    // the old directory inode. Leave the name alone after publication.
+    check().map_err(|mut error| {
+        if matches!(error.code, ErrorCode::IoError) {
+            error.code = ErrorCode::UnknownWriteOutcome;
+        }
+        error.add_hint("Publication already occurred. After setup exits, inspect the attachment at the current work root. Move it aside only if lookup reports it stale.");
+        error
+    })
 }
 
 fn ensure_directory(parent: &ScopedDirectory, name: &OsStr) -> Result<ScopedDirectory, HiveError> {

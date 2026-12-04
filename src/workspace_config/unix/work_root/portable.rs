@@ -354,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn attachment_publication_cleans_up_if_the_locked_root_is_replaced() {
+    fn replacement_before_publication_leaves_no_file_and_later_replacement_leaves_stale_file() {
         for replace_at in [1, 2] {
             let fixture = tempfile::tempdir().unwrap();
             let path = fixture.path().join("work");
@@ -378,10 +378,23 @@ mod tests {
                     }
                 })
             });
-            assert!(
-                matches!(result, Err(error) if matches!(error.code, ErrorCode::ConcurrentChange))
-            );
+            let error = result.unwrap_err();
+            assert!(matches!(error.code, ErrorCode::ConcurrentChange));
             assert_eq!(check.get(), replace_at);
+            if replace_at == 2 {
+                assert!(error.to_string().contains("Publication already occurred"));
+                assert!(
+                    matches!(WorkRoot::open(&path, "cli", Some(&store)), Err(error)
+                    if matches!(error.code, ErrorCode::ConcurrentChange))
+                );
+                fs::rename(
+                    store.attachment_path(&path).unwrap(),
+                    fixture.path().join("stale.yml"),
+                )
+                .unwrap();
+            } else {
+                assert!(!error.to_string().contains("Publication already occurred"));
+            }
             assert_eq!(fs::read_dir(store.0.join(ATTACHMENTS)).unwrap().count(), 0);
             let replacement = WorkRoot::open(&path, "cli", Some(&store)).unwrap();
             assert!(replacement.attachment.is_none());
@@ -397,6 +410,51 @@ mod tests {
                     .is_some()
             );
         }
+    }
+
+    #[test]
+    fn earlier_setup_failure_preserves_the_replacement_attachment() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("work");
+        let store = Store(fixture.path().join("config"));
+        fs::create_dir(&path).unwrap();
+        fs::create_dir(&store.0).unwrap();
+        let root = WorkRoot::open(&path, "cli", Some(&store)).unwrap();
+        let checks = Cell::new(0);
+        let mut replacement_scope = synthetic_scope();
+        replacement_scope.project_id = "01900000-0000-7000-8000-000000000004".into();
+        let result = root.publish_unconfigured(Some(&store), |locked| {
+            store.attach_checked(locked, &synthetic_scope(), || {
+                checks.set(checks.get() + 1);
+                if checks.get() == 2 {
+                    fs::rename(&path, fixture.path().join("moved")).unwrap();
+                    fs::create_dir(&path).unwrap();
+                    assert!(
+                        matches!(WorkRoot::open(&path, "cli", Some(&store)), Err(error)
+                        if matches!(error.code, ErrorCode::ConcurrentChange))
+                    );
+                    // Simulate management of the stale entry and publication by
+                    // the newly locked directory before the old call returns.
+                    fs::rename(
+                        store.attachment_path(&path).unwrap(),
+                        fixture.path().join("stale.yml"),
+                    )
+                    .unwrap();
+                    let replacement = WorkRoot::open(&path, "cli", Some(&store)).unwrap();
+                    replacement
+                        .publish_unconfigured(Some(&store), |locked| {
+                            store.attach(locked, &replacement_scope)
+                        })
+                        .unwrap();
+                }
+            })
+        });
+        assert!(matches!(result, Err(error) if matches!(error.code, ErrorCode::ConcurrentChange)));
+        let attachment = WorkRoot::open(&path, "cli", Some(&store))
+            .unwrap()
+            .attachment
+            .unwrap();
+        assert_eq!(attachment.project_id, replacement_scope.project_id);
     }
 
     #[test]
