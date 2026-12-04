@@ -26,7 +26,37 @@ For Codex sessions, follow the [consumer setup and native discovery steps](codex
 
 ## Select a work root
 
-From the intended project or linked worktree on Linux, use the verified running workspace's explicit endpoint to set up your first work scope. Starting the workspace and selecting a work scope are separate steps. [WSL2 runtime procedure](wsl2.md#start-inspect-and-stop)
+From the intended project or linked worktree on Linux, select an already running, registered workspace. Starting the workspace and selecting a work scope are separate steps. [WSL2 runtime procedure](wsl2.md#start-inspect-and-stop)
+
+For readable setup, create a private `hive/scope-bindings.yml` under your absolute `XDG_CONFIG_HOME` or `~/.config`. Use the workspace UUID from `workspace status`, the canonical data root, and an exact Project UUID from `project list`. This example uses synthetic IDs and paths.
+
+```yaml
+version: 1
+workspaces:
+  - alias: example-work
+    workspace_id: 01900000-0000-7000-8000-000000000001
+    root: /home/example/hive-data/work
+    projects:
+      data-kit: 01900000-0000-7000-8000-000000000002
+```
+
+```sh
+hive config setup --workspace-slug example-work --area team/dogfooding --project data-kit
+hive --json config show --scope work-root --verify-runtime
+hive --json issue ready
+```
+
+To use the same selection in another worktree, export it to a new private file from the configured root. Apply it explicitly from the destination worktree. The destination needs a local binding for the exported workspace UUID and a verified active runtime. Workspace and Project aliases can differ.
+
+```sh
+hive config export --destination "$scope_file"
+cd "$destination_worktree"
+hive config setup --from-file "$scope_file"
+```
+
+The file carries the selected UUIDs. To move data, use the separate [backup and inactive restore procedure](wsl2.md#back-up-and-restore-separately). Existing inactive restores require separate authority handling before a runtime can start.
+
+Existing path-based setup remains available with the full endpoint. Existing settings remain usable in the original worktree.
 
 ```sh
 hive config setup --work-root "$work_root" --workspace "$workspace" \

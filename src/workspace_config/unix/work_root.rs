@@ -3,14 +3,15 @@ use std::io::{self, IsTerminal, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use rustix::fs::{Mode, mkdirat};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::cli::{ConfigSetupArgs, DoltTargetArgs};
+use crate::cli::{ConfigExportArgs, ConfigSetupArgs, DoltTargetArgs};
 use crate::config_file::MAX_FILE_BYTES;
-use crate::dolt::{Snapshot, verify_scope_at};
+use crate::dolt::{Snapshot, area_slug_path, resolve_area_path, verify_scope_at};
 use crate::workspace_status::{
     RuntimeTarget, with_exclusive_owned_snapshot, with_owned_snapshot, with_owned_target,
 };
@@ -22,6 +23,9 @@ use super::{
     untagged, validate_path,
 };
 use crate::workspace_config::ScopeNeeds;
+
+mod portable;
+use portable::{Binding, Portable, Store};
 
 const FILE: &str = ".local/hive/hive.yml";
 const VERSION: u32 = 1;
@@ -42,25 +46,28 @@ struct WorkRoot {
     directory: ScopedDirectory,
     source: &'static str,
     settings: Option<Vec<u8>>,
+    attachment: Option<Portable>,
 }
 
 impl WorkRoot {
-    fn open(path: &Path, source: &'static str) -> Result<Self, HiveError> {
+    fn open(path: &Path, source: &'static str, store: Option<&Store>) -> Result<Self, HiveError> {
         let open = || {
             validate_path(path)?;
             let directory = ScopedDirectory::open_absolute(path)?;
-            let settings = directory.read_bounded(
-                &[
-                    OsStr::new(".local"),
-                    OsStr::new("hive"),
-                    OsStr::new("hive.yml"),
-                ],
-                MAX_FILE_BYTES,
-            )?;
+            let settings = legacy_settings(&directory)?;
+            let attachment = if settings.is_none() {
+                store
+                    .map(|store| store.attachment(&directory))
+                    .transpose()?
+                    .flatten()
+            } else {
+                None
+            };
             Ok(Self {
                 directory,
                 source,
                 settings,
+                attachment,
             })
         };
         open().map_err(|error| work_root_error(error, path, source))
@@ -68,9 +75,10 @@ impl WorkRoot {
 
     fn discover(explicit: Option<&Path>, home: Option<&Path>) -> Result<Self, HiveError> {
         let cwd = current_dir()?;
+        let store = Store::discover(home);
         if let Some(path) = explicit {
             validate_path(path)?;
-            let root = Self::open(&resolve_path(path, &cwd, home)?, "cli")?;
+            let root = Self::open(&resolve_path(path, &cwd, home)?, "cli", store.as_ref())?;
             if !cwd.starts_with(&root.directory.path) {
                 return Err(work_root_error(
                     invalid("The selected work root must contain the invocation directory."),
@@ -100,7 +108,7 @@ impl WorkRoot {
             // Probe the full name for existence only. A candidate is always
             // opened with the descriptor-relative, no-follow checks.
             match std::fs::symlink_metadata(ancestor.join(FILE)) {
-                Ok(_) => return Self::open(ancestor, source),
+                Ok(_) => return Self::open(ancestor, source, store.as_ref()),
                 Err(error)
                     if matches!(
                         error.kind(),
@@ -117,6 +125,17 @@ impl WorkRoot {
                     ));
                 }
             }
+            if let Some(store) = &store
+                && ancestor.to_str().is_some()
+                && store
+                    .has_attachment(ancestor)
+                    .map_err(|error| work_root_error(error, ancestor, source))?
+            {
+                let root = Self::open(ancestor, source, Some(store))?;
+                if root.settings.is_some() || root.attachment.is_some() {
+                    return Ok(root);
+                }
+            }
             if Some(ancestor) == git_root {
                 break;
             }
@@ -129,6 +148,7 @@ impl WorkRoot {
             directory: ScopedDirectory::open_absolute(fallback)?,
             source,
             settings: None,
+            attachment: None,
         })
     }
 
@@ -158,11 +178,96 @@ impl WorkRoot {
         )?;
         Ok(config)
     }
+
+    fn check_unconfigured(&self, store: Option<&Store>) -> Result<(), HiveError> {
+        let current = Self::open(&self.directory.path, self.source, store)?;
+        if !self.directory.same_directory(&current.directory)? {
+            return Err(HiveError::new(
+                ErrorCode::ConcurrentChange,
+                "The work root changed during setup.",
+            ));
+        }
+        if current.settings.is_some() || current.attachment.is_some() {
+            return Err(HiveError::new(
+                ErrorCode::AlreadyExists,
+                "This work root already has settings. Inspect them with hive config show --scope work-root.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn publish_unconfigured<T>(
+        &self,
+        store: Option<&Store>,
+        publish: impl FnOnce(&ScopedDirectory) -> Result<T, HiveError>,
+    ) -> Result<T, HiveError> {
+        // The workspace lifecycle lock is already held. The directory inode
+        // serializes both formats across workspace UUIDs and XDG locations.
+        // Use a separate open description so dropping it releases the lock.
+        let locked = reopen_work_root(&self.directory)?;
+        // A data workspace can also be used as an unrelated work root. A
+        // candidate may hold a shared initialization lock on that inode.
+        // Bound the wait to avoid a cycle between two crossed selections.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            // SAFETY: The directory descriptor remains open through publication.
+            if unsafe { libc::flock(locked.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                break;
+            }
+            let error = io::Error::last_os_error();
+            match error.kind() {
+                io::ErrorKind::Interrupted if Instant::now() < deadline => continue,
+                io::ErrorKind::WouldBlock if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock => {
+                    return Err(HiveError::new(
+                        ErrorCode::LockBusy,
+                        "The canonical work root is busy. Retry setup after the other operation finishes.",
+                    ));
+                }
+                _ => {
+                    return Err(HiveError::new(
+                        ErrorCode::IoError,
+                        "Could not lock the canonical work root for setup.",
+                    ));
+                }
+            }
+        }
+        reopen_work_root(&locked)?;
+        self.check_unconfigured(store)?;
+        publish(&locked)
+    }
+}
+
+fn reopen_work_root(root: &ScopedDirectory) -> Result<ScopedDirectory, HiveError> {
+    let changed = || {
+        HiveError::new(
+            ErrorCode::ConcurrentChange,
+            "The work root moved or was replaced during setup.",
+        )
+    };
+    let current = ScopedDirectory::open_absolute(&root.path).map_err(|_| changed())?;
+    if !root.same_directory(&current)? {
+        return Err(changed());
+    }
+    Ok(current)
+}
+
+fn legacy_settings(root: &ScopedDirectory) -> Result<Option<Vec<u8>>, HiveError> {
+    root.read_bounded(
+        &[
+            OsStr::new(".local"),
+            OsStr::new("hive"),
+            OsStr::new("hive.yml"),
+        ],
+        MAX_FILE_BYTES,
+    )
 }
 
 fn setup_required(root: &WorkRoot) -> HiveError {
     invalid(format!(
-        "Work-root setup is required in {}. Run hive config setup with --workspace PATH --area UUID --project UUID --workspace-id UUID --database NAME --port PORT. Use --work-root PATH to select the root explicitly.",
+        "Work-root setup is required in {}. Run hive config setup --help for workspace alias, portable file and legacy path options. Use --work-root PATH to select the root explicitly.",
         root.directory.path.display(),
     ))
     .with_input("work_root", root.source)
@@ -237,6 +342,7 @@ pub(crate) struct Effective {
     area_source: &'static str,
     pub(crate) project: Option<String>,
     project_source: &'static str,
+    binding: Option<Binding>,
 }
 
 impl Effective {
@@ -246,9 +352,30 @@ impl Effective {
         area: Option<&str>,
         needs: ScopeNeeds,
     ) -> Result<Self, HiveError> {
-        let saved = root
-            .saved()
-            .map_err(|error| work_root_error(error, &root.directory.path, root.source))?;
+        let (saved_path, saved_id, saved_area, saved_project, binding) =
+            if let Some(scope) = &root.attachment {
+                let binding = Store::required(absolute_env("HOME").as_deref())?
+                    .binding(&scope.workspace_id, true)
+                    .map_err(|error| work_root_error(error, &root.directory.path, root.source))?;
+                (
+                    binding.root.clone(),
+                    scope.workspace_id.clone(),
+                    scope.area_id.clone(),
+                    scope.project_id.clone(),
+                    Some(binding),
+                )
+            } else {
+                let saved = root
+                    .saved()
+                    .map_err(|error| work_root_error(error, &root.directory.path, root.source))?;
+                (
+                    saved.workspace,
+                    saved.workspace_id,
+                    saved.area_id,
+                    saved.project_id,
+                    None,
+                )
+            };
         let workspace_source = if options.workspace.is_some() {
             "cli"
         } else {
@@ -257,7 +384,7 @@ impl Effective {
         let workspace_path = options
             .workspace
             .as_deref()
-            .unwrap_or_else(|| Path::new(&saved.workspace));
+            .unwrap_or_else(|| Path::new(&saved_path));
         let selection_error = |mut error: HiveError| {
             error.add_hint(&workspace_inspection(workspace_path));
             work_root_error(
@@ -268,12 +395,15 @@ impl Effective {
         };
         let workspace = read_explicit(workspace_path).map_err(selection_error)?;
         check_separation(root, &workspace).map_err(selection_error)?;
-        let same_workspace = workspace.root.path == Path::new(&saved.workspace);
-        if same_workspace && workspace.workspace_id() != saved.workspace_id {
+        let same_workspace = workspace.root.path == Path::new(&saved_path);
+        if same_workspace && workspace.workspace_id() != saved_id {
             return Err(selection_error(HiveError::new(
                 ErrorCode::AuthorityUnverified,
                 "The saved workspace ID differs from the selected descriptor.",
             )));
+        }
+        if same_workspace && let Some(binding) = &binding {
+            binding.verify(&workspace).map_err(selection_error)?;
         }
         if options.workspace.is_none() && !same_workspace {
             return Err(selection_error(invalid(
@@ -298,8 +428,8 @@ impl Effective {
             }
         };
         let project = options.project.as_ref().map(|id| id.as_str());
-        let (area, area_source) = scope(needs.area, area, saved.area_id, "area")?;
-        let (project, project_source) = scope(needs.project, project, saved.project_id, "project")?;
+        let (area, area_source) = scope(needs.area, area, saved_area, "area")?;
+        let (project, project_source) = scope(needs.project, project, saved_project, "project")?;
         let selected = Self {
             workspace,
             workspace_source,
@@ -309,6 +439,7 @@ impl Effective {
             area_source,
             project,
             project_source,
+            binding: binding.filter(|_| same_workspace),
         };
         validate_scope_ids(
             selected.area.as_deref(),
@@ -396,6 +527,14 @@ impl Effective {
             .map(|verified| verified.commit)
     }
 
+    fn portable(&self) -> Portable {
+        Portable::new(
+            self.workspace.workspace_id().to_owned(),
+            self.area.clone().expect("complete work-root Area"),
+            self.project.clone().expect("complete work-root Project"),
+        )
+    }
+
     fn report(
         &self,
         root: &WorkRoot,
@@ -405,10 +544,24 @@ impl Effective {
         commit: Option<&str>,
     ) -> Result<Value, HiveError> {
         let format_source = output_source(options, user);
+        let attached = root.attachment.is_some() || self.binding.is_some();
+        let config_path = if attached {
+            Store::required(absolute_env("HOME").as_deref())?
+                .attachment_path(&root.directory.path)?
+        } else {
+            root.directory.path.join(FILE)
+        };
+        let workspace_root_source = if self.workspace_source == "cli" {
+            "cli"
+        } else if self.binding.is_some() {
+            "scope-binding"
+        } else {
+            self.workspace_source
+        };
         let mut report = json!({
             "scope": "work-root",
             "work_root": json_path(&root.directory.path)?,
-            "work_root_config": json_path(&root.directory.path.join(FILE))?,
+            "work_root_config": json_path(&config_path)?,
             "workspace_root": json_path(&self.workspace.root.path)?,
             "workspace_id": self.workspace.workspace_id(),
             "policy_revision": self.workspace.policy_revision(),
@@ -418,6 +571,8 @@ impl Effective {
             "output_format": format.as_str(),
             "sources": {
                 "work_root": root.source, "workspace": self.workspace_source,
+                "work_root_config": if attached { "xdg-attachment" } else { "legacy-work-root" },
+                "workspace_root": workspace_root_source,
                 "workspace_id": "descriptor", "area": self.area_source, "project": self.project_source,
                 "output_format": format_source
             },
@@ -428,6 +583,17 @@ impl Effective {
         });
         if let Some(commit) = commit {
             report["dolt_commit"] = json!(commit);
+        }
+        if let Some(binding) = &self.binding {
+            report["workspace_alias"] = json!(binding.alias);
+            report["project_alias"] = json!(
+                self.project
+                    .as_deref()
+                    .and_then(|id| binding.project_alias(id))
+            );
+            report["sources"]["workspace_alias"] = json!("scope-binding");
+            report["sources"]["project_alias"] = json!("scope-binding");
+            report["verification"]["scope_binding"] = json!("descriptor-matched");
         }
         if let Some(user) = user.filter(|_| matches!(format_source, "global" | "user")) {
             report["user_config"] = json!(json_path(&user.path)?);
@@ -475,6 +641,13 @@ pub(in crate::workspace_config) fn show(
                 let commit = effective.verify(snapshot)?;
                 let mut report =
                     effective.report(&root, options, user.as_ref(), format, Some(&commit))?;
+                if effective.binding.is_some() {
+                    report["area_path"] = json!(area_slug_path(
+                        snapshot,
+                        effective.area_ref().expect("work-root Area").id
+                    )?);
+                    report["sources"]["area_path"] = json!("dolt-commit");
+                }
                 report["runtime_target"] = json!({
                     "workspace_id": endpoint.workspace_id,
                     "database": endpoint.database,
@@ -484,17 +657,23 @@ pub(in crate::workspace_config) fn show(
                 Ok(report)
             });
         }
-        let commit = if args.dolt_target.has_any() {
+        if args.dolt_target.has_any() {
             let target = DoltTarget::parse(&args.dolt_target)?;
-            Some(with_owned_snapshot(
-                &effective.workspace,
-                target,
-                |snapshot| effective.verify(snapshot),
-            )?)
-        } else {
-            None
-        };
-        effective.report(&root, options, user.as_ref(), format, commit.as_deref())
+            return with_owned_snapshot(&effective.workspace, target, |snapshot| {
+                let commit = effective.verify(snapshot)?;
+                let mut report =
+                    effective.report(&root, options, user.as_ref(), format, Some(&commit))?;
+                if effective.binding.is_some() {
+                    report["area_path"] = json!(area_slug_path(
+                        snapshot,
+                        effective.area_ref().expect("work-root Area").id
+                    )?);
+                    report["sources"]["area_path"] = json!("dolt-commit");
+                }
+                Ok(report)
+            });
+        }
+        effective.report(&root, options, user.as_ref(), format, None)
     })();
     (format, result)
 }
@@ -508,11 +687,17 @@ pub(in crate::workspace_config) fn setup(
         let home = absolute_env("HOME");
         let user = output_preferences(options, home.as_deref(), &mut format)?;
         let root = WorkRoot::discover(options.work_root.as_deref(), home.as_deref())?;
-        if root.settings.is_some() {
-            return Err(HiveError::new(
-                ErrorCode::AlreadyExists,
-                "This work root already has settings. Inspect them with hive config show --scope work-root.",
-            ));
+        let store = Store::discover(home.as_deref());
+        root.check_unconfigured(store.as_ref())?;
+        if args.workspace_slug.is_some() || args.from_file.is_some() {
+            let context = SetupContext {
+                root: &root,
+                options,
+                user: user.as_ref(),
+                format,
+                home: home.as_deref(),
+            };
+            return setup_portable(&context, args);
         }
         let project = options.project.as_ref().map(|project| project.as_str());
         let (workspace, area, project) =
@@ -566,15 +751,195 @@ pub(in crate::workspace_config) fn setup(
             area_source: "cli",
             project: Some(project),
             project_source: "cli",
+            binding: None,
         };
         with_exclusive_owned_snapshot(
             &effective.workspace,
             target,
             |snapshot| effective.verify(snapshot),
             |commit| {
-                let report =
-                    effective.report(&root, options, user.as_ref(), format, Some(&commit))?;
-                publish(&root, &effective)?;
+                root.publish_unconfigured(store.as_ref(), |_| {
+                    let report =
+                        effective.report(&root, options, user.as_ref(), format, Some(&commit))?;
+                    publish(&root, &effective)?;
+                    Ok(report)
+                })
+            },
+        )
+    })();
+    (format, result)
+}
+
+struct SetupContext<'a> {
+    root: &'a WorkRoot,
+    options: &'a CommonOptions,
+    user: Option<&'a UserSource>,
+    format: Format,
+    home: Option<&'a Path>,
+}
+
+fn setup_portable(context: &SetupContext<'_>, args: &ConfigSetupArgs) -> Result<Value, HiveError> {
+    let store = Store::required(context.home)?;
+    let file = args
+        .from_file
+        .as_ref()
+        .map(|path| {
+            let full = resolve_path(path, &current_dir()?, context.home)?;
+            Portable::read(&full).map_err(|error| error.with_input("from_file", "cli"))
+        })
+        .transpose()?;
+    let binding = match &file {
+        Some(scope) => store.binding(&scope.workspace_id, true)?,
+        None => store.binding(
+            args.workspace_slug
+                .as_deref()
+                .expect("portable setup selector"),
+            false,
+        )?,
+    };
+    let workspace = binding.candidate()?;
+    check_separation(context.root, &workspace)?;
+    let target = RuntimeTarget::registered(&args.dolt_target)?;
+    let project = match &file {
+        Some(scope) => scope.project_id.clone(),
+        None => {
+            let selector = context
+                .options
+                .project
+                .as_ref()
+                .ok_or_else(|| {
+                    HiveError::new(
+                        ErrorCode::InvalidArgument,
+                        "Supply --project ALIAS or an exact Project UUID.",
+                    )
+                })?
+                .as_str();
+            if is_uuid_v7(selector) {
+                selector.to_owned()
+            } else {
+                binding.project(selector)?
+            }
+        }
+    };
+    let area = file
+        .as_ref()
+        .map(|scope| scope.area_id.as_str())
+        .or(args.area.as_deref())
+        .ok_or_else(|| {
+            HiveError::new(
+                ErrorCode::InvalidArgument,
+                "Supply --area with a root-relative slug path or exact Area UUID.",
+            )
+        })?;
+    let scope_source = if file.is_some() { "portable" } else { "cli" };
+    with_exclusive_owned_snapshot(
+        &workspace,
+        target,
+        |snapshot| {
+            let area = if is_uuid_v7(area) {
+                area.to_owned()
+            } else {
+                resolve_area_path(snapshot, area)
+                    .map_err(|error| error.with_input("area", scope_source))?
+            };
+            let area_ref = ScopeRef {
+                id: &area,
+                source: scope_source,
+            };
+            let project_ref = ScopeRef {
+                id: &project,
+                source: scope_source,
+            };
+            let commit = verify_scope_at(snapshot, None, Some(area_ref), Some(project_ref))?.commit;
+            let area_path = area_slug_path(snapshot, &area)?;
+            Ok((
+                Portable::new(binding.workspace_id.clone(), area, project),
+                commit,
+                area_path,
+            ))
+        },
+        |(selection, commit, area_path)| context.root.publish_unconfigured(Some(&store), |locked_root| {
+            let current_binding = store.binding(&binding.workspace_id, true)?;
+            if current_binding != binding {
+                return Err(HiveError::new(
+                    ErrorCode::ConcurrentChange,
+                    "The local scope binding changed during setup. Inspect hive/scope-bindings.yml before retrying.",
+                ));
+            }
+            // Build the response before saving so an inspection error cannot
+            // leave a selection behind.
+            let current_workspace = current_binding.candidate()?;
+            if !workspace.root.same_directory(&current_workspace.root)?
+                || workspace.policy_revision() != current_workspace.policy_revision()
+            {
+                return Err(HiveError::new(
+                    ErrorCode::ConcurrentChange,
+                    "The selected data workspace changed during setup.",
+                ));
+            }
+            let effective = Effective {
+                workspace: current_workspace,
+                workspace_source: "scope-binding",
+                work_root: Some(context.root.directory.path.clone()),
+                saved_workspace: true,
+                area: Some(selection.area_id.clone()),
+                area_source: scope_source,
+                project: Some(selection.project_id.clone()),
+                project_source: scope_source,
+                binding: Some(current_binding),
+            };
+            let mut report = effective.report(
+                context.root,
+                context.options,
+                context.user,
+                context.format,
+                Some(&commit),
+            )?;
+            report["area_path"] = json!(area_path);
+            report["sources"]["area_path"] = json!("dolt-commit");
+            store.attach(locked_root, &selection)?;
+            Ok(report)
+        }),
+    )
+    .map_err(|mut error| {
+        error.add_hint(&workspace_inspection(&workspace.root.path));
+        error
+    })
+}
+
+pub(in crate::workspace_config) fn export(
+    options: &CommonOptions,
+    args: &ConfigExportArgs,
+) -> (Format, Result<Value, HiveError>) {
+    let mut format = options.format.unwrap_or_default();
+    let result = (|| {
+        let home = absolute_env("HOME");
+        output_preferences(options, home.as_deref(), &mut format)?;
+        let root = WorkRoot::discover(options.work_root.as_deref(), home.as_deref())?;
+        let effective = Effective::select(
+            &root,
+            options,
+            None,
+            ScopeNeeds {
+                area: Some("--area"),
+                project: Some("--project"),
+            },
+        )?;
+        let path = resolve_path(&args.destination, &current_dir()?, home.as_deref())?;
+        let assertions = DoltTargetArgs::default();
+        let target = RuntimeTarget::registered(&assertions)?;
+        with_exclusive_owned_snapshot(
+            &effective.workspace,
+            target,
+            |snapshot| effective.verify(snapshot),
+            |commit| {
+                let scope = effective.portable();
+                let report = json!({
+                    "destination": json_path(&path)?,
+                    "dolt_commit": commit,
+                    "selection": scope,
+                });
+                scope.export(&path)?;
                 Ok(report)
             },
         )
@@ -635,39 +1000,66 @@ fn publish(root: &WorkRoot, effective: &Effective) -> Result<(), HiveError> {
     }
     let local = ensure_directory(&root.directory, OsStr::new(".local"))?;
     let hive = ensure_directory(&local, OsStr::new("hive"))?;
-    let dir = PathBuf::from(format!(
-        "/proc/self/fd/{}",
-        hive.directory_file().as_raw_fd()
-    ));
-    let mut staged = tempfile::NamedTempFile::new_in(&dir).map_err(io_error)?;
-    staged.write_all(data.as_bytes()).map_err(io_error)?;
-    staged.as_file().sync_all().map_err(io_error)?;
-
-    let current = ScopedDirectory::open_absolute(&hive.path)?;
-    if !hive.same_directory(&current)? {
-        return Err(HiveError::new(
-            ErrorCode::ConcurrentChange,
-            "The work-root settings directory changed during setup.",
-        ));
-    }
-    staged
-        .persist_noclobber(dir.join("hive.yml"))
-        .map_err(|error| {
-            if error.error.kind() == io::ErrorKind::AlreadyExists {
-                HiveError::new(
-                    ErrorCode::AlreadyExists,
-                    "This work root already has settings.",
-                )
-            } else {
-                io_error(error.error)
-            }
-        })?;
-    for directory in [&hive, &local, &root.directory] {
+    publish_file(&hive, OsStr::new("hive.yml"), data.as_bytes())?;
+    for directory in [&local, &root.directory] {
         directory.directory_file().sync_all().map_err(|_| {
             HiveError::new(ErrorCode::UnknownWriteOutcome, "The work-root settings may have been saved. Inspect them with hive config show --scope work-root.")
         })?;
     }
     Ok(())
+}
+
+fn publish_file(parent: &ScopedDirectory, name: &OsStr, data: &[u8]) -> Result<(), HiveError> {
+    publish_checked(parent, name, data, || Ok(()))
+}
+
+fn publish_checked(
+    parent: &ScopedDirectory,
+    name: &OsStr,
+    data: &[u8],
+    check: impl Fn() -> Result<(), HiveError>,
+) -> Result<(), HiveError> {
+    let dir = PathBuf::from(format!(
+        "/proc/self/fd/{}",
+        parent.directory_file().as_raw_fd()
+    ));
+    let mut staged = tempfile::NamedTempFile::new_in(&dir).map_err(io_error)?;
+    staged.write_all(data).map_err(io_error)?;
+    staged.as_file().sync_all().map_err(io_error)?;
+
+    let current = ScopedDirectory::open_absolute(&parent.path)?;
+    if !parent.same_directory(&current)? {
+        return Err(HiveError::new(
+            ErrorCode::ConcurrentChange,
+            "The work-root settings directory changed during setup.",
+        ));
+    }
+    check()?;
+    staged.persist_noclobber(dir.join(name)).map_err(|error| {
+        if error.error.kind() == io::ErrorKind::AlreadyExists {
+            HiveError::new(
+                ErrorCode::AlreadyExists,
+                "The destination already exists. Existing settings or files are preserved.",
+            )
+        } else {
+            io_error(error.error)
+        }
+    })?;
+    parent.directory_file().sync_all().map_err(|_| {
+        HiveError::new(
+            ErrorCode::UnknownWriteOutcome,
+            "The configuration file may have been saved. Inspect the destination before retrying.",
+        )
+    })?;
+    // A path can acquire a new valid attachment while this caller still holds
+    // the old directory inode. Leave the name alone after publication.
+    check().map_err(|mut error| {
+        if matches!(error.code, ErrorCode::IoError) {
+            error.code = ErrorCode::UnknownWriteOutcome;
+        }
+        error.add_hint("Publication already occurred. After setup exits, inspect the attachment at the current work root. Move it aside only if lookup reports it stale.");
+        error
+    })
 }
 
 fn ensure_directory(parent: &ScopedDirectory, name: &OsStr) -> Result<ScopedDirectory, HiveError> {
@@ -737,6 +1129,7 @@ pub(crate) fn resolve_records(
             area_source: "cli",
             project: selected_project.map(str::to_owned),
             project_source: "cli",
+            binding: None,
         });
     }
     let root = WorkRoot::discover(options.work_root.as_deref(), home.as_deref())?;

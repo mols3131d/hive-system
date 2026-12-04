@@ -291,6 +291,14 @@ pub(crate) enum ConfigCommand {
     Show(ConfigShowArgs),
     /// Validate and save the first scope for a work root.
     Setup(ConfigSetupArgs),
+    /// Export the current verified work-root selection to a new file.
+    Export(ConfigExportArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct ConfigExportArgs {
+    #[arg(long, value_name = "PATH")]
+    pub(crate) destination: PathBuf,
 }
 
 #[derive(Args)]
@@ -320,9 +328,15 @@ pub(crate) struct ConfigShowArgs {
 
 #[derive(Args)]
 pub(crate) struct ConfigSetupArgs {
-    /// Select an exact Area UUIDv7.
-    #[arg(long, value_name = "UUID")]
+    /// Select an exact Area UUIDv7 or root-relative slug path.
+    #[arg(long, value_name = "UUID-OR-SLUG-PATH")]
     pub(crate) area: Option<String>,
+    /// Select an active workspace from the local scope bindings.
+    #[arg(long, conflicts_with_all = ["workspace", "from_file"])]
+    pub(crate) workspace_slug: Option<String>,
+    /// Apply a pathless selection using the local binding for its workspace UUID.
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["workspace", "area", "project"])]
+    pub(crate) from_file: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) dolt_target: DoltTargetArgs,
 }
@@ -2610,6 +2624,18 @@ impl Command {
             return Err("This command does not accept --work-root.");
         }
         match self {
+            Self::Config(ConfigCommand::Export(_))
+                if common.workspace.is_some() || common.project.is_some() =>
+            {
+                Err("Config export uses the saved selection without overrides.")
+            }
+            Self::Config(ConfigCommand::Setup(args))
+                if (args.workspace_slug.is_some() && common.workspace.is_some())
+                    || (args.from_file.is_some()
+                        && (common.workspace.is_some() || common.project.is_some())) =>
+            {
+                Err("Select one workspace or apply a portable selection without overrides.")
+            }
             Self::Config(ConfigCommand::Show(args))
                 if matches!(args.target.scope, ConfigScope::WorkRoot) =>
             {
