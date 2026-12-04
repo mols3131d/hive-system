@@ -79,6 +79,97 @@ pub(crate) fn verify_scope_at(
     })
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn resolve_area_path(snapshot: &mut Snapshot, path: &str) -> Result<String, HiveError> {
+    let segments = path.split('/').collect::<Vec<_>>();
+    if segments.len() > super::MAX_ROWS_PER_TABLE
+        || segments
+            .iter()
+            .any(|slug| slug.len() > 100 || !is_slug(slug))
+    {
+        return Err(HiveError::new(
+            ErrorCode::InvalidArgument,
+            "Supply a root-relative Area slug path such as team/dogfooding.",
+        ));
+    }
+    let mut parent = None;
+    for slug in segments {
+        let rows: Vec<(String, bool)> = snapshot.exec_rows(
+            |commit| {
+                format!(
+                    "SELECT id, archived_at IS NOT NULL FROM areas AS OF '{commit}'
+                     WHERE CAST(parent_id AS BINARY) <=> ? AND CAST(slug AS BINARY) = ? LIMIT 2"
+                )
+            },
+            (parent.as_deref(), slug),
+        )?;
+        match rows.as_slice() {
+            [(id, false)] if is_uuid_v7(id) => parent = Some(id.clone()),
+            [] => {
+                return Err(HiveError::new(
+                    ErrorCode::NotFound,
+                    "The Area slug path does not exist. Use hive area tree to find its full path.",
+                ));
+            }
+            [(_, true)] => {
+                return Err(HiveError::new(
+                    ErrorCode::InvalidTransition,
+                    "The Area slug path includes an archived Area.",
+                ));
+            }
+            [_] => {
+                return Err(HiveError::new(
+                    ErrorCode::InvalidRecord,
+                    "The Area UUID is invalid.",
+                ));
+            }
+            _ => {
+                return Err(HiveError::new(
+                    ErrorCode::AmbiguousScope,
+                    "The Area slug is duplicated under its parent. Inspect the workspace with hive validate --all.",
+                ));
+            }
+        }
+    }
+    Ok(parent.expect("validated nonempty slug path"))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn area_slug_path(snapshot: &mut Snapshot, id: &str) -> Result<String, HiveError> {
+    let mut slugs = Vec::new();
+    let mut current = Some(id.to_owned());
+    let mut visited = std::collections::HashSet::new();
+    while let Some(id) = current {
+        if !is_uuid_v7(&id)
+            || visited.len() == super::MAX_ROWS_PER_TABLE
+            || !visited.insert(id.clone())
+        {
+            return Err(HiveError::new(
+                ErrorCode::InvalidRecord,
+                "The Area ancestry is invalid.",
+            ));
+        }
+        let rows: Vec<(Option<String>, String)> = snapshot.exec_rows(
+            |commit| format!("SELECT parent_id, slug FROM areas AS OF '{commit}' WHERE CAST(id AS BINARY) = ?"),
+            (&id,),
+        )?;
+        let (parent, slug) = rows
+            .into_iter()
+            .next()
+            .filter(|(_, slug)| is_slug(slug))
+            .ok_or_else(|| {
+                HiveError::new(
+                    ErrorCode::InvalidRecord,
+                    "The Area ancestry is missing or invalid.",
+                )
+            })?;
+        slugs.push(slug);
+        current = parent;
+    }
+    slugs.reverse();
+    Ok(slugs.join("/"))
+}
+
 fn linked_area(
     snapshot: &mut Snapshot,
     resource: &str,

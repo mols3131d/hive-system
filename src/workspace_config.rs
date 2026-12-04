@@ -721,7 +721,9 @@ pub(crate) use unix::verify_bootstrap_layout;
 #[cfg(target_os = "linux")]
 pub(crate) use unix::work_root::{record_output_preferences, resolve_records};
 
-use crate::cli::{CommonOptions, ConfigScope, ConfigSetupArgs, ConfigShowArgs, Format};
+use crate::cli::{
+    CommonOptions, ConfigExportArgs, ConfigScope, ConfigSetupArgs, ConfigShowArgs, Format,
+};
 use crate::error::HiveError;
 use serde_json::Value;
 
@@ -769,6 +771,22 @@ pub(crate) fn setup(
 ) -> (Format, Result<Value, HiveError>) {
     #[cfg(target_os = "linux")]
     return unix::work_root::setup(options, args);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = args;
+        (
+            options.format.unwrap_or_default(),
+            Err(work_root_unavailable()),
+        )
+    }
+}
+
+pub(crate) fn export(
+    options: &CommonOptions,
+    args: &ConfigExportArgs,
+) -> (Format, Result<Value, HiveError>) {
+    #[cfg(target_os = "linux")]
+    return unix::work_root::export(options, args);
     #[cfg(not(target_os = "linux"))]
     {
         let _ = args;

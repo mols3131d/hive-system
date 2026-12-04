@@ -13,6 +13,8 @@ use serde_json::Value;
 
 #[path = "workspace_init/conversation_backup.rs"]
 mod conversation_backup;
+#[path = "workspace_init/portable_scope.rs"]
+mod portable_scope;
 
 struct Fixture(PathBuf);
 

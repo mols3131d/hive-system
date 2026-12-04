@@ -112,6 +112,7 @@ fn dispatch(invocation: Invocation) -> ExitCode {
         let (format, result) = match command {
             ConfigCommand::Show(args) => workspace_config::show(&invocation.common, args),
             ConfigCommand::Setup(args) => workspace_config::setup(&invocation.common, args),
+            ConfigCommand::Export(args) => workspace_config::export(&invocation.common, args),
         };
         return match result {
             Ok(data) => output::success(format, name, None, &data),

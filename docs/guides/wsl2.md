@@ -199,3 +199,15 @@ restored="$root/restored"
 ```
 
 Compare the restore's `workspace_id`, `db_commit` and `asset_commit` with the source backup manifest's `workspace_id`, `dolt_commit` and `asset_git_commit`. Restore reports `active_root: inactive` and preserves the original registration. Default backup and restore omit conversations. Carrying conversations requires `--include-conversations` at both stages and a format-2 manifest. Keep backups private and use the [backup and restore reference](../development/README.md#create-a-local-workspace-backup) for integrity checks, existing targets, and conversation options.
+
+## Verify portable work scope on disposable workspaces
+
+From a reviewed clean checkout, use the installed binary and pinned Dolt 2.7.6. Run the synthetic fixture below. It creates two independent sets of HOME/XDG directories and Git worktrees on the local Linux filesystem.
+
+```sh
+HIVE_RUNTIME_TEST_BIN="$root/install/bin/hive" HIVE_DOLT_BIN="$dolt" \
+  cargo test --locked --test workspace_init portable_scope_installed_worktree_and_inactive_restore \
+  -- --ignored --nocapture
+```
+
+The first environment exercises readable setup, legacy reuse, ordinary nested access, a request-bound Artifact write and replay, and export/apply against an active registered root. The second restores to a different root, matches exact committed rows and Dolt and Git history, and checks that the CLI refuses apply, start and write for the inactive copy. The fixture reads committed data through Dolt's detached commit database and verifies its read-only enforcement. This procedure demonstrates scope and restore continuity. Installed runtime reads and write resumption on the destination require a separately authorized active workspace.

@@ -111,7 +111,11 @@ output:
 
 ### Work-root selection
 
-On Linux, `hive config setup` saves an explicitly confirmed workspace, Area and Project in `<work-root>/.local/hive/hive.yml`. This file is local to the selected work root. The data workspace is a separate directory with its own `hive-workspace.yml` descriptor. Setup verifies the supplied endpoint against the registered workspace and verifies that the exact Area and Project IDs exist at the same committed Dolt snapshot. One Project can span Areas through its Issues.
+On Linux, `hive config setup` saves an explicitly confirmed workspace, Area and Project. The data workspace is a separate directory with its own `hive-workspace.yml` descriptor. Every setup verifies the current owned Dolt launch and both scope IDs at the same committed snapshot before saving. One Project can span Areas through its Issues.
+
+#### Legacy path-based settings
+
+Setup with `--workspace PATH` uses the original format and requires the complete endpoint assertions. The file is `<work-root>/.local/hive/hive.yml`.
 
 | Local field | Meaning |
 | --- | --- |
@@ -121,13 +125,21 @@ On Linux, `hive config setup` saves an explicitly confirmed workspace, Area and 
 | `workspace_id` | Descriptor UUID checked when reusing the selection. |
 | `area_id`, `project_id` | Exact lowercase UUIDv7 selections. |
 
-Keep this file out of version control. Setup creates private directories as needed, writes a private file atomically, and refuses to overwrite a selection. This operation leaves the data workspace and Git configuration alone.
+Keep this file out of version control. Setup creates private directories as needed and writes a private file atomically. This operation leaves the data workspace and Git configuration alone.
 
-With `--work-root`, Hive uses the specified directory if it contains the invocation directory. Without it, Hive looks for the nearest saved selection above or at the invocation directory. Discovery skips directories without a settings file and checks the selected settings path without following symlinks. Git searches stay within the nearest worktree, including linked worktrees. If no selection exists, Git uses that worktree root for setup guidance. Outside Git, the default for initial setup is the current directory. Use `--work-root` to establish a separate nested work root when an ancestor already has a selection.
+#### Local bindings and portable selections
+
+With `--workspace-slug`, setup reads `$XDG_CONFIG_HOME/hive/scope-bindings.yml` (or `$HOME/.config/hive/scope-bindings.yml`). The operator defines local aliases and absolute canonical data roots in this file. Each workspace UUID, alias and root must be unique in the file. Project aliases map one-to-one to Project UUIDs within each workspace. Workspace and Project aliases use lowercase kebab-case and cannot be UUIDs. An Area selector is either its UUIDv7 or its full slug path from a root Area. For example, `team/dogfooding` identifies a child of `team`. A single segment selects a root Area. A duplicate slug under the same parent is ambiguous. Project display names do not participate in resolution.
+
+The local store holds one private, no-clobber attachment per canonical work root under `hive/work-roots/`. Its filename is derived from the canonical root path. The attachment and an exported selection carry only an integer `version: 1`, `workspace_id`, `area_id`, and `project_id`. The work-root v1 file takes precedence and blocks setup at that root. Local bindings, credentials, runtime state, workflow evidence and aliases stay outside the export.
+
+`hive config export --destination PATH` exports the saved selection after verifying it through the current registered launch. `hive config setup --from-file PATH` uses only the workspace UUID to select the destination's local binding and verifies that binding, its active registered root and both scope IDs before attaching. Destination aliases can differ. Both commands refuse to overwrite their destinations. Ordinary work-root commands continue to accept exact canonical override inputs. Product setup and apply require an existing active registration and a running verified launch. A restored inactive workspace cannot be attached or promoted through these commands.
+
+With `--work-root`, Hive uses the specified directory if it contains the invocation directory. Without it, Hive looks for the nearest saved selection above or at the invocation directory. Discovery skips directories without a selection and checks the selected settings path without following symlinks. Git searches stay within the nearest worktree, including linked worktrees. If no selection exists, Git uses that worktree root for setup guidance. Outside Git, the default for initial setup is the current directory. Use `--work-root` to establish a separate nested work root when an ancestor already has a selection.
 
 Workspace precedence is explicit workspace, saved selection for that root, then the global default as a setup candidate. Setup requires the workspace to be supplied or confirmed. Area and Project come from explicit selectors or the saved selection for the same workspace. An explicit different workspace requires both scope selectors. CLI output selection takes precedence over the chosen global file and then the built-in default. A missing selection guides the operator to setup. Malformed settings, symlinks, cross-root copies, and descriptor mismatches fail without picking another root.
 
-`config show --scope work-root` reports active selectors, their sources, and the descriptor's policy revision. An offline report verifies the descriptor and leaves committed scope membership unverified. Use `--verify-runtime` for an owned snapshot check that reports the current workspace UUID, database and loopback port. Supplied endpoint fields act as assertions. The previous complete explicit endpoint also remains available for verification.
+`config show --scope work-root` reports canonical selectors, their sources, and the descriptor's policy revision. For an attachment it also reports the local workspace alias and the Project alias when present. An offline report verifies the descriptor and leaves committed scope membership unverified. Use `--verify-runtime` for an owned snapshot check that reports the current workspace UUID, database and loopback port, and the committed Area slug path for an attachment. Supplied endpoint fields act as assertions. The previous complete explicit endpoint also remains available for verification.
 
 The files carry selection and presentation preferences. Roles, actors, credentials, endpoints and grants are excluded. The current Codex reader helper supplies process-scoped connection input. Verified host assignment enforcement belongs to [#132](https://github.com/mols3131d/hive-system/issues/132). A future verified host binding must constrain both saved and effective selections. Shared runtime argument resolution is tracked in [#131](https://github.com/mols3131d/hive-system/issues/131).
 
