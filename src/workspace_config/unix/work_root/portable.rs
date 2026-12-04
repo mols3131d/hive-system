@@ -3,6 +3,7 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::cli::is_slug;
@@ -10,7 +11,7 @@ use crate::dolt::is_uuid;
 
 use super::{
     Candidate, ErrorCode, HiveError, ScopedDirectory, ensure_directory, invalid, json_path,
-    parse_strict_yaml, publish_file, read_explicit, untagged, validate_path,
+    parse_strict_yaml, publish_file, read_explicit, require_version, untagged, validate_path,
 };
 use crate::local_path::xdg_base;
 
@@ -21,7 +22,7 @@ const ATTACHMENTS: &str = "work-roots";
 #[serde(deny_unknown_fields)]
 pub(super) struct Portable {
     #[serde(deserialize_with = "untagged")]
-    version: u32,
+    version: Value,
     #[serde(deserialize_with = "untagged")]
     pub(super) workspace_id: String,
     #[serde(deserialize_with = "untagged")]
@@ -33,7 +34,7 @@ pub(super) struct Portable {
 impl Portable {
     pub(super) fn new(workspace_id: String, area_id: String, project_id: String) -> Self {
         Self {
-            version: 1,
+            version: json!(1),
             workspace_id,
             area_id,
             project_id,
@@ -42,9 +43,10 @@ impl Portable {
 
     pub(super) fn parse(bytes: &[u8]) -> Result<Self, HiveError> {
         let value: Self = parse_strict_yaml(bytes, "Portable work scope")?;
-        if value.version != 1 || !is_uuid(&value.workspace_id) {
+        require_version(&value.version, 1, "Portable work scope version")?;
+        if !is_uuid(&value.workspace_id) {
             return Err(invalid(
-                "Portable work scope requires version 1 and an exact workspace UUID.",
+                "Portable work scope requires an exact workspace UUID.",
             ));
         }
         super::validate_scope_ids(
@@ -93,7 +95,7 @@ fn file_parts(path: &Path) -> Result<(&Path, &OsStr), HiveError> {
 #[serde(deny_unknown_fields)]
 struct Bindings {
     #[serde(deserialize_with = "untagged")]
-    version: u32,
+    version: Value,
     workspaces: Vec<Binding>,
 }
 
@@ -170,9 +172,7 @@ impl Store {
             invalid("Local scope bindings are missing. Define the workspace in hive/scope-bindings.yml.")
         })?;
         let bindings: Bindings = parse_strict_yaml(&bytes, "Local scope bindings")?;
-        if bindings.version != 1 {
-            return Err(invalid("Local scope bindings require version 1."));
-        }
+        require_version(&bindings.version, 1, "Local scope bindings version")?;
         let mut aliases = HashSet::new();
         let mut uuids = HashSet::new();
         let mut roots = HashSet::new();
