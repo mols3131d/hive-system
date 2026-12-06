@@ -8,6 +8,9 @@ Use [`hive-wsl-qa.ts`](hive-wsl-qa.ts) for a named WSL2 fixture and
 [`hive-qa.ts`](hive-qa.ts) for catalog-driven regression, reports, and
 reconciliation. The [WSL2 guide](../../docs/guides/wsl2.md#run-independent-local-cli-qa)
 covers verified tools, private fixture directories, and the installed CLI tests.
+The managed CLI reads `~/.config/hive-qa/config.yml` by default or the YAML
+file supplied with `--config`. Use the original checkout, configuration, and
+installed tools to read and reproduce an earlier TOML run.
 
 Both entry points use the repository's root npm dependencies and Node.js
 26.1.0 or later with `--experimental-ffi`. Run the help commands from the

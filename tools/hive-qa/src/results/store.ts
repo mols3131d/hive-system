@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
-import { parse } from "smol-toml";
+import { isMap, isScalar, LineCounter, parseDocument } from "yaml";
 import {
   acquireLock,
   canonical,
@@ -129,49 +129,81 @@ export function config(
     if (errorCode(error) !== "ENOENT") throw error;
     if (explicit) throw new QAError(`QA configuration does not exist: ${path}`);
   }
-  const parsed = parse(new TextDecoder("utf-8", { fatal: true }).decode(raw), {
-    integersAsBigInt: true,
-  });
-  function table(name: string, allowed: string[]): Record<string, unknown> {
-    const value = parsed[name] ?? {};
-    if (
-      !value ||
-      typeof value !== "object" ||
-      ![null, Object.prototype].includes(Object.getPrototypeOf(value)) ||
-      Object.keys(value).some((key) => !allowed.includes(key))
-    ) {
-      throw new QAError(
-        `Unknown or invalid QA configuration key in [${name}].`,
-      );
+  const lineCounter = new LineCounter();
+  const document = parseDocument(
+    new TextDecoder("utf-8", { fatal: true }).decode(raw),
+    {
+      intAsBigInt: true,
+      lineCounter,
+      merge: false,
+      prettyErrors: false,
+      schema: "core",
+      strict: true,
+      uniqueKeys: true,
+    },
+  );
+  const problem = document.errors[0] ?? document.warnings[0];
+  if (problem) {
+    const { line, col } = lineCounter.linePos(problem.pos[0]);
+    throw new QAError(
+      `Invalid QA YAML at line ${line}, column ${col}: ${problem.message}`,
+    );
+  }
+  function mapping(
+    node: unknown,
+    name: string,
+    allowed: readonly string[],
+  ): Map<string, unknown> {
+    const entries = new Map<string, unknown>();
+    if (node === undefined) return entries;
+    if (!isMap(node) || node.tag) {
+      throw new QAError(`QA YAML ${name} must be a mapping.`);
     }
-    return value as Record<string, unknown>;
+    for (const { key, value } of node.items) {
+      if (!isScalar(key) || key.tag || typeof key.value !== "string") {
+        throw new QAError(`QA YAML ${name} keys must be strings.`);
+      }
+      if (!allowed.includes(key.value)) {
+        throw new QAError(`Unknown QA configuration key: ${name}.${key.value}`);
+      }
+      entries.set(key.value, value);
+    }
+    return entries;
   }
-  if (
-    Object.keys(parsed).some((key) => !["results", "tools", "qa"].includes(key))
-  ) {
-    throw new QAError("Unknown QA configuration table.");
+  const sections = mapping(document.contents ?? undefined, "root", [
+    "results",
+    "tools",
+    "qa",
+  ]);
+  const results = mapping(sections.get("results"), "results", policyKeys);
+  function strings(name: string, allowed: readonly string[]) {
+    const entries = mapping(sections.get(name), name, allowed);
+    return Object.fromEntries(
+      [...entries].map(([key, node]) => {
+        if (!isScalar(node) || node.tag || typeof node.value !== "string") {
+          throw new QAError(`QA YAML ${name}.${key} must be a string.`);
+        }
+        return [key, node.value];
+      }),
+    );
   }
-  const results = table("results", policyKeys);
-  const tools = table("tools", toolKeys);
-  const defaults = table("qa", ["suite"]);
+  const tools = strings("tools", toolKeys);
+  const defaults = strings("qa", ["suite"]);
   const values = { ...DEFAULTS };
-  for (const key of policyKeys) {
-    const value = results[key] ?? BigInt(DEFAULTS[key]);
+  for (const [name, node] of results) {
+    const key = name as keyof typeof DEFAULTS;
+    const value = isScalar(node) && !node.tag ? node.value : undefined;
     if (
       typeof value !== "bigint" ||
       value < 1n ||
       value > BigInt(LIMITS[key])
     ) {
-      throw new QAError(`Invalid result policy value: ${key}`);
+      const unit = key === "capacity_mib" ? "MiB" : "days";
+      throw new QAError(
+        `Invalid result policy value: results.${key} must be an integer from 1 to ${LIMITS[key]} (${unit}).`,
+      );
     }
     values[key] = Number(value);
-  }
-  if (
-    [...Object.values(tools), ...Object.values(defaults)].some(
-      (value) => typeof value !== "string",
-    )
-  ) {
-    throw new QAError("QA defaults and tools must use strings.");
   }
   return [
     {

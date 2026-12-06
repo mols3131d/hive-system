@@ -18,7 +18,13 @@ import {
 } from "../src/platform/files.ts";
 import { io, owner } from "../src/platform/linux.ts";
 import { Recorder } from "../src/results/record.ts";
-import { type Evidence, MIB, Store } from "../src/results/store.ts";
+import {
+  config,
+  type Evidence,
+  MIB,
+  Store,
+  toolPaths,
+} from "../src/results/store.ts";
 
 process.umask(0o077);
 const requested = process.env.HIVE_QA_TEST_BASE;
@@ -30,11 +36,11 @@ const fail = (code: string) => {
 function fixture(t: TestContext) {
   const base = fs.mkdtempSync(join(requested ?? tmpdir(), "qa-storage-"));
   if (!requested) t.after(() => fs.rmSync(base, { recursive: true }));
-  const config = join(base, "config.toml");
+  const config = join(base, "config.yml");
   function setCapacity(capacity: number, raw = 1, shared = 2) {
     fs.writeFileSync(
       config,
-      `[results]\ncapacity_mib=${capacity}\nprivate_raw_retention_days=${raw}\nshareable_copy_retention_days=${shared}\n`,
+      `results:\n  capacity_mib: ${capacity}\n  private_raw_retention_days: ${raw}\n  shareable_copy_retention_days: ${shared}\n`,
     );
   }
   setCapacity(2);
@@ -650,9 +656,74 @@ test("two processes compete for one remaining reservation", async (t) => {
   assert.deepEqual(outcomes.sort(), [0, 21]);
 });
 
-test("TOML rejects floats and keeps policy path bound to the current root", (t) => {
+test("YAML preserves defaults, units, and relative tool paths", (t) => {
   const { store } = fixture(t);
-  fs.writeFileSync(store.configPath, "[results]\ncapacity_mib=1.0\n");
+  const missing = join(dirname(store.configPath), "missing.yml");
+  assert.throws(() => config(missing, true), /configuration does not exist/);
+  const [builtIn] = config(missing, false);
+  fs.writeFileSync(store.configPath, "# no overrides\n");
+  const [empty] = config(store.configPath, true);
+  assert.equal(empty.capacity_bytes, builtIn.capacity_bytes);
+  assert.equal(empty.private_raw_seconds, builtIn.private_raw_seconds);
+  assert.equal(empty.shareable_copy_seconds, builtIn.shareable_copy_seconds);
+
+  const yaml =
+    "tools:\n  hive: tools/hive\n  dolt: /tools/dolt\nqa:\n  suite: smoke\nresults:\n  capacity_mib: 1\n  private_raw_retention_days: 2\n";
+  fs.writeFileSync(store.configPath, yaml);
+  const [policy, tools, defaults] = config(store.configPath, true);
+  assert.equal(policy.config_sha256, hash(Buffer.from(yaml)));
+  assert.equal(policy.capacity_bytes, MIB);
+  assert.equal(policy.private_raw_seconds, 2 * 86400);
+  assert.equal(policy.shareable_copy_seconds, 30 * 86400);
+  assert.equal(policy.deletion_budget, builtIn.deletion_budget);
+  assert.deepEqual(defaults, { suite: "smoke" });
+  const paths = toolPaths(tools, store.configPath);
+  assert.equal(paths.hive, join(dirname(store.configPath), "tools/hive"));
+  assert.equal(paths.dolt, "/tools/dolt");
+});
+
+test("YAML rejects ambiguous keys, structures and values", (t) => {
+  const { store } = fixture(t);
+  const invalid: Array<[string, RegExp]> = [
+    ["qa: {}\nqa: {}\n", /Invalid QA YAML.*unique/],
+    ['qa:\n  suite: smoke\n  "suite": regression\n', /Invalid QA YAML.*unique/],
+    ["unknown: {}\n", /root\.unknown/],
+    ["tools:\n  executable: ./hive\n", /tools\.executable/],
+    ["results:\n  capacity_mb: 10\n", /results\.capacity_mb/],
+    ["qa:\n  true: smoke\n", /qa keys must be strings/],
+    ["- qa\n", /root must be a mapping/],
+    ["tools: null\n", /tools must be a mapping/],
+    ["qa: [smoke]\n", /qa must be a mapping/],
+    ["qa: &qa {suite: smoke}\ntools: *qa\n", /tools must be a mapping/],
+    ["qa: {suite: !local smoke}\n", /Invalid QA YAML/],
+    ["qa: {}\n---\nresults: {}\n", /Invalid QA YAML.*multiple documents/i],
+    ["tools:\n  hive: true\n", /tools\.hive must be a string/],
+    ["qa:\n  suite: null\n", /qa\.suite must be a string/],
+    ['results:\n  capacity_mib: "1"\n', /results\.capacity_mib.*MiB/],
+    ["results:\n  capacity_mib: 1.0\n", /results\.capacity_mib.*MiB/],
+    ["results:\n  capacity_mib: 1 GiB\n", /results\.capacity_mib.*MiB/],
+    [
+      "results:\n  capacity_mib: 9007199254740993\n",
+      /results\.capacity_mib.*MiB/,
+    ],
+    [
+      "results:\n  private_raw_retention_days: 0\n",
+      /results\.private_raw_retention_days.*days/,
+    ],
+    [
+      "results:\n  shareable_copy_retention_days: 3651\n",
+      /results\.shareable_copy_retention_days.*days/,
+    ],
+  ];
+  for (const [yaml, diagnosis] of invalid) {
+    fs.writeFileSync(store.configPath, yaml);
+    assert.throws(() => config(store.configPath, true), diagnosis, yaml);
+  }
+});
+
+test("YAML policy updates keep the policy path bound to the current root", (t) => {
+  const { store } = fixture(t);
+  fs.writeFileSync(store.configPath, "results:\n  capacity_mib: 1.0\n");
   assert.ok(store.capacity().deferred);
   assert.match(
     store.capacity().config_error ?? "",
@@ -660,7 +731,7 @@ test("TOML rejects floats and keeps policy path bound to the current root", (t) 
   );
   const other = new Store(
     dirname(store.root),
-    join(dirname(store.root), "other.toml"),
+    join(dirname(store.root), "other.yml"),
     false,
   );
   assert.throws(() => other.policy(), /different configuration path/);

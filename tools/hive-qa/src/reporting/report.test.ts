@@ -18,7 +18,7 @@ function run(name: string): Report {
       owner: { boot: "fixture", pid: 1, ticks: 1, namespace: "fixture" },
       policy: {
         schema: 1,
-        config_path: "/qa/config.toml",
+        config_path: "/qa/config.yml",
         config_sha256: "fixture",
         capacity_bytes: 1048576,
         deletion_budget: 6144,

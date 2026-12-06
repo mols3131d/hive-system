@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { QAError, runCli } from "./src/platform/runtime.ts";
 
-const help = `Usage: node tools/hive-qa/hive-qa.ts [--workspaces-root PATH] [--config PATH] <command>
+const help = `Usage: node tools/hive-qa/hive-qa.ts [--workspaces-root PATH] [--config PATH.yml] <command>
 
   list [--suite NAME]
   run [--suite NAME | --case NAME[:VARIANT] | --failed]
@@ -20,7 +20,8 @@ const help = `Usage: node tools/hive-qa/hive-qa.ts [--workspaces-root PATH] [--c
   evidence reconcile
 
 Requires an FFI-enabled Node.js build (26.1.0 or newer).
-Run with node --experimental-ffi on 64-bit Ubuntu WSL2.`;
+Run with node --experimental-ffi on 64-bit Ubuntu WSL2.
+The default QA configuration is ~/.config/hive-qa/config.yml.`;
 const commands = [
   "list",
   "run",
@@ -85,7 +86,7 @@ async function main(args: string[]): Promise<number> {
   }
   const base = globals["workspaces-root"] ?? join(homedir(), "workspaces");
   platform(base);
-  const path = globals.config ?? join(homedir(), ".config/hive-qa/config.toml");
+  const path = globals.config ?? join(homedir(), ".config/hive-qa/config.yml");
   const explicit = globals.config !== undefined;
   if (cmd === "run") {
     const { values } = parseArgs({

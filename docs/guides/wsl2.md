@@ -282,36 +282,43 @@ above, Git, and the verified Linux executables from the
 It does not start an agent or require a model. An ordinary WSL terminal and a
 noninteractive WSL process run the same commands.
 
-Create `$base/config.toml` mode 0600 with the exact approved executables and
+Create `$base/config.yml` mode 0600 with the exact approved executables and
 hashes. Relative tool paths are relative to the configuration file. The
-default config path is `~/.config/hive-qa/config.toml`. Use
+default config path is `~/.config/hive-qa/config.yml`. An explicit
+`--config /absolute/path.yml` selects that one file. Use
 `sha256sum "$hive" "$dolt"` to check the installed executables.
 
-```toml
-[tools]
-hive = "/path/to/installed/bin/hive"
-hive_sha256 = "<64 hex digits>"
-hive_source_sha = "<40 hex digits>"
-dolt = "/path/to/dolt/bin/dolt"
-dolt_sha256 = "<64 hex digits>"
+```yaml
+tools:
+  hive: "/path/to/installed/bin/hive"
+  hive_sha256: "<64 hex digits>"
+  hive_source_sha: "<40 hex digits>"
+  dolt: "/path/to/dolt/bin/dolt"
+  dolt_sha256: "<64 hex digits>"
 
-[qa]
-suite = "regression"
+qa:
+  suite: "regression"
 
-[results]
-capacity_mib = 1024
-private_raw_retention_days = 7
-shareable_copy_retention_days = 30
+results:
+  capacity_mib: 1024
+  private_raw_retention_days: 7
+  shareable_copy_retention_days: 30
 ```
+
+Use integer MiB and days for the result limits. Omitted policy keys use the
+shown defaults. The loader rejects duplicate or unknown keys and invalid
+types or units before starting a run. Use a separate results root for YAML.
+For an earlier TOML run, use its original checkout, configuration, result root,
+and installed tool paths and digests to read the run or reproduce it.
 
 ```sh
 base=/absolute/path/to/new/qa-base
 qa=/absolute/path/to/hive-system/tools/hive-qa/hive-qa.ts
 node --experimental-ffi "$qa" list
-node --experimental-ffi "$qa" --workspaces-root "$base" --config "$base/config.toml" \
+node --experimental-ffi "$qa" --workspaces-root "$base" --config "$base/config.yml" \
   run --suite regression --synthetic-writes </dev/null
-node --experimental-ffi "$qa" --workspaces-root "$base" --config "$base/config.toml" report --history
-node --experimental-ffi "$qa" --workspaces-root "$base" --config "$base/config.toml" report "$run_id"
+node --experimental-ffi "$qa" --workspaces-root "$base" --config "$base/config.yml" report --history
+node --experimental-ffi "$qa" --workspaces-root "$base" --config "$base/config.yml" report "$run_id"
 ```
 
 The opt-in synthetic decisions apply only to the runner's own registered
@@ -400,18 +407,18 @@ ordinary Ubuntu terminal to exercise both terminal and stdin-closed calls.
 
 ```sh
 mkdir "$base/lifecycle" "$base/reuse" "$base/storage" "$base/manual"
-node --experimental-ffi tools/hive-qa/tests/hive-qa-lifecycle.ts --base "$base/lifecycle" --config "$base/config.toml"
-node --experimental-ffi tools/hive-qa/tests/hive-qa-reuse.ts --base "$base/reuse" --config "$base/config.toml"
+node --experimental-ffi tools/hive-qa/tests/hive-qa-lifecycle.ts --base "$base/lifecycle" --config "$base/config.yml"
+node --experimental-ffi tools/hive-qa/tests/hive-qa-reuse.ts --base "$base/reuse" --config "$base/config.yml"
 HIVE_QA_TEST_BASE="$base/storage" node --experimental-ffi --test tools/hive-qa/tests/hive-qa-storage.ts
-node --experimental-ffi tools/hive-qa/tests/hive-wsl-qa.ts --base "$base/manual" --config "$base/config.toml"
+node --experimental-ffi tools/hive-qa/tests/hive-wsl-qa.ts --base "$base/manual" --config "$base/config.yml"
 ```
 
 To verify interruption during A/B reservation publication, use a separate
-fresh base and set `results.capacity_mib = 1` in its tool configuration.
+fresh base and set `capacity_mib: 1` under `results` in its tool configuration.
 
 ```sh
 mkdir -m 700 "$base/reservations"
-node --experimental-ffi tools/hive-qa/tests/hive-qa-reservations.ts --base "$base/reservations" --config "$base/small.toml" </dev/null
+node --experimental-ffi tools/hive-qa/tests/hive-qa-reservations.ts --base "$base/reservations" --config "$base/small.yml" </dev/null
 ```
 
 The reuse test recreates the exact legacy cleanup record layout from commit

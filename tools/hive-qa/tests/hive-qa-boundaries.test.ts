@@ -212,7 +212,10 @@ function inspect(root: string): string[] {
           )
         )
           fail("case actions cannot access writable I/O");
-        if (!name.startsWith("node:") && name !== "smol-toml")
+        const declaredParser =
+          (from === "src/cases/cases.ts" && name === "smol-toml") ||
+          (from === "src/results/store.ts" && name === "yaml");
+        if (!name.startsWith("node:") && !declaredParser)
           fail("use a relative component import or a declared QA dependency");
         continue;
       }
