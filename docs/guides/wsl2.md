@@ -318,7 +318,7 @@ The opt-in synthetic decisions apply only to the runner's own registered
 fixture. They use Hive's normal request binding and never authorize an
 operator's or agent's work in a real workspace. Omit `--synthetic-writes`
 to keep approval-requiring cases blocked. Use `--case ID[:VARIANT]` to
-select individual [catalog cases](../../tools/hive-qa/src/catalog.toml).
+select individual [catalog cases](../../tools/hive-qa/src/cases/catalog.toml).
 The catalog selects registered actions and accepts no arbitrary commands.
 
 The runner reserves every A/B slot before starting a fixture. It records and

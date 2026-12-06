@@ -20,8 +20,46 @@ node --experimental-ffi tools/hive-qa/hive-wsl-qa.ts --help
 npm run test:hive-qa
 ```
 
-The implementation and [case catalog](src/catalog.toml) live in
-[`src/`](src/), with QA-specific inputs in [`fixtures/`](fixtures/) and
-verification in [`tests/`](tests/). The
-[workspace scope SQL](../../tests/fixtures/workspace-scope.sql) also serves
-the Rust integration tests.
+## Start a change
+
+Read the [WSL2 QA contract](../../docs/guides/wsl2.md#run-independent-local-cli-qa)
+and the rows that match the planned source and test paths before editing.
+Apply the common repository instructions as well. Resolve shared contracts in
+their owning component. Use explicit links in the work brief when the
+development environment does not load scoped instructions.
+
+| Change | Read before editing | Verify |
+| --- | --- | --- |
+| Case in `src/cases/` | [Catalog](src/cases/catalog.toml) and [target calls and assertions](src/cases/cases.ts). An existing target call keeps the change in cases. Use synthetic inputs. | `list --suite smoke` and `run --case ID[:VARIANT]` with stdin closed and verified Hive. |
+| Report in `src/reporting/` | [Read model](src/results/read-run.ts) and [presentation](src/reporting/report.ts). The report consumes a snapshot supplied by the CLI. | [Report observations](src/reporting/report.test.ts). |
+| Reservation or recovery in `src/execution/` | [Execution order](src/execution/run.ts), [whole-slot publication](src/execution/reservations.ts), and the [write boundary](#write-boundary). Read [cleanup](src/execution/cleanup.ts) and [reuse](src/execution/reuse.ts) when same-generation handling changes. | [Reservation races](tests/hive-qa-reservations.ts), [lifecycle](tests/hive-qa-lifecycle.ts), and [reuse](tests/hive-qa-reuse.ts). |
+| Environment in `src/sandbox/` or `src/platform/` | [Owned sandbox](src/sandbox/sandbox.ts), [runtime bootstrap](src/platform/runtime.ts), and [descriptor operations](src/platform/directory.ts). Preserve help before FFI loading. | [Runtime tests](tests/hive-qa-runtime.test.ts) and [named sandbox harness](tests/hive-wsl-qa.ts). |
+| Results or evidence in `src/results/` | [Capacity and retention](src/results/store.ts), [raw and shareable records](src/results/record.ts), [read model](src/results/read-run.ts), and the [write boundary](#write-boundary). | [Storage harness](tests/hive-qa-storage.ts) and [lifecycle](tests/hive-qa-lifecycle.ts). |
+| Shared seed or either consumer | [Workspace scope SQL](../../tests/fixtures/workspace-scope.sql), [sandbox](src/sandbox/sandbox.ts), and [Rust portable scope](../../tests/workspace_init/portable_scope.rs). Keep the common placeholders and fixture hash aligned. The [managed SQL](src/execution/qa-synthetic-scope.sql) supplies the extra synthetic records. | Installed CLI lifecycle and [Rust portable-scope checks](../../docs/guides/wsl2.md#verify-portable-work-scope-on-disposable-workspaces). |
+
+The [boundary test](tests/hive-qa-boundaries.test.ts) defines allowed imports and
+checks value cycles. Run it or the report test directly with `node --test`,
+or use `npm run test:hive-qa` for both and the runtime and storage tests.
+Take new fixture roots for separate WSL runs and keep the original evidence.
+For changes in `tests/`, apply the row for the tested component as well as any
+shared write requirements. A standalone Rust change needs the QA seed context
+only when it changes the common seed or its consumer contract.
+
+## Write boundary
+
+When editing [run](src/execution/run.ts),
+[reservations](src/execution/reservations.ts), [cleanup](src/execution/cleanup.ts),
+[reuse](src/execution/reuse.ts), [store](src/results/store.ts), or
+[record](src/results/record.ts), apply this section together with the matching
+row above. Use both storage and the affected WSL harness when changing their
+shared contract.
+
+The whole run is admitted before fixture writes. Acquire sorted slot locks
+before the result-store lock, publish the complete reservation batch against
+the held budget, and make the execution phase durable before starting a
+fixture. Stage and account for bytes before publication. Keep exit, recovery,
+and standing deletion capacity available. Release reservations after confirmed
+cleanup or proven non-execution. Preserve the original evidence and reservation
+when the owner, receipt, inode, or generation cannot be verified. The
+[WSL2 QA contract](../../docs/guides/wsl2.md#run-independent-local-cli-qa)
+defines the user-visible results and retention behavior.

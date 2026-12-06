@@ -22,6 +22,7 @@ jobs:
       - uses: jdx/mise-action@v5
       - run: mise exec -- npm ci --ignore-scripts
       - run: mise exec -- npm run typecheck:scripts
+      - run: mise exec -- node --test tools/hive-qa/tests/hive-qa-boundaries.test.ts tools/hive-qa/src/reporting/report.test.ts
       - run: mise run agents-check
       - run: mise exec -- node --test tests/scripts/manage-agent-assets.test.ts
       - run: bash tests/scripts/hive-reader.test.bash

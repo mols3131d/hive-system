@@ -114,8 +114,6 @@ export function reportSummary(value: Report, detail?: string): string {
 }
 
 export interface ReportsOptions {
-  compare?: [string, string];
-  run?: string;
   detail?: string;
   json?: boolean;
   suite?: string;
