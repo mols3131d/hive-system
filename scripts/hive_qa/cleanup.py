@@ -7,11 +7,11 @@ import os
 from pathlib import Path
 import stat
 
-from .fixture import manual
-from .store import QAError, canonical, now, private, read_json, rename_new
+from .store import QAError, canonical, digest, identifier, now, private, read_json, rename_new
 
 
 CLEANUP_TAG = "user.hive_qa_cleanup_generation"
+REUSE_CLAIM = "user.hive_qa_reuse_claim"
 
 
 def intent_path(folder, target):
@@ -22,7 +22,7 @@ def expected_binding(base, reservation, target, temporary):
     slug = reservation.slots[target]
     original = read_json(reservation.paths[slug])
     parent = canonical(base / "hive-qa-sandboxes")
-    root = parent / manual.slug(slug)
+    root = parent / identifier(slug)
     workspace = root / ".local/share/hive-qa/workspace"
     if (original["run"] != reservation.run or original["slug"] != slug or original["phase"] != "bound"
             or original["scope"]["workspace_root"] != str(workspace) or not original["scope"]["workspace_id"]):
@@ -65,7 +65,7 @@ def directory_fd(path, *, parent_fd=None, identity=None):
         os.close(fd)
 
 
-def require_generation(fd, generation):
+def require_generation(fd, generation, *, binding=None):
     marker = os.open(".managed-qa.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
     with os.fdopen(marker, "rb") as record:
         if not stat.S_ISREG(os.fstat(record.fileno()).st_mode):
@@ -76,11 +76,13 @@ def require_generation(fd, generation):
             raise QAError("Cleanup directory generation marker is invalid.") from error
         if not isinstance(value, dict) or value.get("generation") != generation:
             raise QAError("Cleanup directory does not have the reserved generation marker.")
+        if binding is not None and any(value.get(key) != binding[key] for key in binding):
+            raise QAError("Cleanup generation marker does not match the original slot or identity.")
 
 
-def bind_generation(fd, generation, *, prepare=False):
+def bind_generation(fd, generation, *, prepare=False, binding=None):
     if prepare:
-        require_generation(fd, generation)
+        require_generation(fd, generation, binding=binding)
     try:
         tag = os.getxattr(fd, CLEANUP_TAG)
     except OSError as error:
@@ -94,6 +96,16 @@ def bind_generation(fd, generation, *, prepare=False):
         raise QAError("Cleanup directory has a different inode generation tag.")
     if prepare:
         os.fsync(fd)
+
+
+def no_reuse_claim(fd):
+    try:
+        os.getxattr(fd, REUSE_CLAIM)
+    except OSError as error:
+        if error.errno == errno.ENODATA:
+            return True
+        raise
+    return False
 
 
 def drain_tree(fd, verify):
@@ -156,6 +168,33 @@ def record_intent(store, folder, binding, fixture, recorder, parents, source_fd)
     store.put(intent_path(folder, binding["target"]), intent, binding["run"], essential=True)
 
 
+def upgrade_intent(store, folder, path, binding, intent, parents, present, staged, source_fd, holding_fd):
+    """Record positive legacy binding evidence before a descendant can be removed."""
+    upgrade = folder / "cleanup" / f"{binding['target']}.binding.json"
+    proof = {"intent_sha256": digest(path), "parents": parents, "inode_tag": binding["generation"]}
+    if upgrade.exists():
+        if read_json(upgrade) != proof:
+            raise QAError("Legacy cleanup binding differs from its original intent or parents.")
+        return binding["generation"]
+    if present == staged:
+        raise QAError("Legacy cleanup needs exactly one observable original directory.")
+    stopped = intent.get("stopped") or {}
+    workspace_root = str(Path(binding["root"]) / ".local/share/hive-qa/workspace")
+    if (stopped.get("workspace_id") != binding["workspace_id"]
+            or stopped.get("workspace_root") != workspace_root or stopped.get("active_root") != "matched"
+            or stopped.get("pending_request") != "unrecorded"
+            or stopped.get("runtime", {}).get("endpoint") != "unrecorded"):
+        raise QAError("Legacy cleanup intent has no matching stopped, registered Workspace observation.")
+    name = Path(binding["root"] if present else binding["quarantine"]).name
+    marker = {"slug": binding["slug"], "base": str(Path(binding["root"]).parents[1]),
+              "directory_identity": binding["directory_identity"]}
+    with directory_fd(name, parent_fd=source_fd if present else holding_fd,
+                      identity=binding["directory_identity"]) as fd:
+        bind_generation(fd, binding["generation"], prepare=True, binding=marker)
+        store.put(upgrade, proof, binding["run"], essential=True)
+    return binding["generation"]
+
+
 def finish_cleanup(base, store, folder, reservation, target, temporary, fixture, recorder):
     directory = private(folder / "cleanup", create=True)
     path = intent_path(folder, target)
@@ -192,11 +231,16 @@ def finish_cleanup(base, store, folder, reservation, target, temporary, fixture,
         try:
             present = owned_tree(source_fd, root.name, identity)
             staged = owned_tree(holding_fd, quarantine.name, identity)
-            if not (present or staged) and ("parents" not in intent or unresolved.exists()):
+            if not (present or staged) and unresolved.exists():
                 raise QAError("An absent path cannot resolve this cleanup intent without the original directory.")
             tag = intent.get("inode_tag")
             if tag is not None and tag != binding["generation"]:
                 raise QAError("Cleanup intent names a different inode generation tag.")
+            if temporary and tag is None:
+                tag = upgrade_intent(store, folder, path, binding, intent, parents, present, staged,
+                                     source_fd, holding_fd)
+            elif not (present or staged) and "parents" not in intent:
+                raise QAError("The cleanup intent does not identify the parents of an absent fixture.")
 
             def verify_inode(fd):
                 if tag is None:
@@ -217,7 +261,10 @@ def finish_cleanup(base, store, folder, reservation, target, temporary, fixture,
                                        "timestamp": now()}, binding["run"], essential=True)
             raise
         if not done.exists():
-            store.put(done, {**binding, "outcome": outcome, "timestamp": now()}, binding["run"], essential=True)
+            reusable = outcome == "cleared" and quarantine.parent == base / ".hive-qa-cleanup"
+            store.put(done, {**binding, "outcome": outcome, "reusable": reusable,
+                             "holding_identity": parents["holding"], "timestamp": now()},
+                      binding["run"], essential=True)
         else:
             confirmation = read_json(done)
             if any(confirmation.get(key) != value for key, value in binding.items()):

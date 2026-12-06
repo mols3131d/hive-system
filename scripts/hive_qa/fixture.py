@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import uuid
 
+from .reuse import create_managed_slot
 from .store import QAError, canonical, digest, encode, lock_file, private, publish, read_json
 
 
@@ -95,22 +96,14 @@ class Fixture:
         parent = private(base / "hive-qa-sandboxes", create=not existing)
         self.root = parent / manual.slug(slug)
         self.managed = self.root / ".managed-qa.json"
-        self.created = False
         if not self.root.exists() and not existing:
-            self.root.mkdir(mode=0o700)
-            self.created = True
+            create_managed_slot(base, self.root, uuid.uuid4().hex, reservation)
         private(self.root)
-        if self.created:
-            self.generation = uuid.uuid4().hex
-            publish(self.managed, encode({"format": 1, "generation": self.generation,
-                                          "slug": slug, "base": str(base),
-                                          "directory_identity": manual.identity(self.root)}))
-        else:
-            marker = read_json(self.managed)
-            if (marker["base"] != str(base) or marker["slug"] != slug
-                    or marker["directory_identity"] != manual.identity(self.root)):
-                raise QAError("Managed fixture identity or canonical slot changed.")
-            self.generation = marker["generation"]
+        marker = read_json(self.managed)
+        if (marker["base"] != str(base) or marker["slug"] != slug
+                or marker["directory_identity"] != manual.identity(self.root)):
+            raise QAError("Managed fixture identity or canonical slot changed.")
+        self.generation = marker["generation"]
         self.qa = manual.Sandbox(self.root, slug, "managed", record=recorder, fixture=fixture_ids())
         self.recorder = recorder
 

@@ -340,6 +340,14 @@ or recognize that the original directory is already absent. A replacement keeps 
 reservation unresolved until the original directory can be verified.
 The empty root inode is retained under `.hive-qa-cleanup` outside the sandbox
 collection because Linux removes a directory name rather than a pinned inode.
+Once the earlier run has released its reservations, the allocator can claim
+that exact empty inode for a new generation. Serial runs reuse the holder
+instead of accumulating directories. Concurrent and retained fixtures can
+require more inodes. Unresolved claims and holders from earlier runner
+versions stay outside automatic reuse.
+An older pending cleanup first records a durable binding of the original
+intent, parent identities and generation. A missing marker or unverifiable
+directory leaves the fixture and reservation in place.
 To reproduce an original case in newly generated fixtures, use
 `run --from RUN --case ID[:VARIANT]` with the same catalog and installation.
 `run --from RUN --failed` selects only completed product failures.
@@ -361,3 +369,6 @@ For acceptance in a disposable WSL ext4 base, use
 `python3 tests/scripts/hive-qa-lifecycle.py --base "$base" --config "$base/config.toml"`
 from an ordinary Ubuntu terminal and
 `HIVE_QA_TEST_BASE="$base" python3 tests/scripts/hive-qa-storage.py`.
+The [reuse and legacy recovery test](../../tests/scripts/hive-qa-reuse.py)
+takes a separate new base and a local source export of the pre-binding runner
+at commit `f4e96807b75d418b505d826e8b53c3ea37269f9e` as `--legacy-source`.
