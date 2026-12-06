@@ -168,16 +168,41 @@ def record_intent(store, folder, binding, fixture, recorder, parents, source_fd)
     store.put(intent_path(folder, binding["target"]), intent, binding["run"], essential=True)
 
 
+def sync_legacy_binding(path, parent_fd, identity, proof):
+    """A visible name can survive an interrupted publication without being durable."""
+    parent_identity = stamp(os.fstat(parent_fd))
+    fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+    with os.fdopen(fd, "rb") as record:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or stamp(info) != identity):
+            raise QAError("Legacy cleanup binding is not the original owned record.")
+        try:
+            contents = record.read(4097)
+            if len(contents) > 4096:
+                raise QAError("Legacy cleanup binding is oversized.")
+            actual = json.loads(contents)
+        except ValueError as error:
+            raise QAError("Legacy cleanup binding is invalid.") from error
+        if actual != proof:
+            raise QAError("Legacy cleanup binding differs from its original intent or parents.")
+
+        def verify_location():
+            named = lookup(parent_fd, path.name)
+            if named is None or stamp(named) != identity or stamp(path.parent.lstat()) != parent_identity:
+                raise QAError("Legacy cleanup binding or its parent was moved or replaced.")
+
+        verify_location()
+        try:
+            os.fsync(fd)
+            os.fsync(parent_fd)
+        except OSError as error:
+            raise QAError(f"Legacy cleanup binding durability is unresolved: {error}") from error
+        verify_location()
+
+
 def upgrade_intent(store, folder, path, binding, intent, parents, present, staged, source_fd, holding_fd):
     """Record positive legacy binding evidence before a descendant can be removed."""
-    upgrade = folder / "cleanup" / f"{binding['target']}.binding.json"
-    proof = {"intent_sha256": digest(path), "parents": parents, "inode_tag": binding["generation"]}
-    if upgrade.exists():
-        if read_json(upgrade) != proof:
-            raise QAError("Legacy cleanup binding differs from its original intent or parents.")
-        return binding["generation"]
-    if present == staged:
-        raise QAError("Legacy cleanup needs exactly one observable original directory.")
     stopped = intent.get("stopped") or {}
     workspace_root = str(Path(binding["root"]) / ".local/share/hive-qa/workspace")
     if (stopped.get("workspace_id") != binding["workspace_id"]
@@ -185,6 +210,15 @@ def upgrade_intent(store, folder, path, binding, intent, parents, present, stage
             or stopped.get("pending_request") != "unrecorded"
             or stopped.get("runtime", {}).get("endpoint") != "unrecorded"):
         raise QAError("Legacy cleanup intent has no matching stopped, registered Workspace observation.")
+    upgrade = folder / "cleanup" / f"{binding['target']}.binding.json"
+    proof = {"intent_sha256": digest(path), "parents": parents, "inode_tag": binding["generation"]}
+    with directory_fd(upgrade.parent) as parent_fd:
+        binding_info = lookup(parent_fd, upgrade.name)
+        if binding_info is not None:
+            sync_legacy_binding(upgrade, parent_fd, stamp(binding_info), proof)
+            return binding["generation"]
+    if present == staged:
+        raise QAError("Legacy cleanup needs exactly one observable original directory.")
     name = Path(binding["root"] if present else binding["quarantine"]).name
     marker = {"slug": binding["slug"], "base": str(Path(binding["root"]).parents[1]),
               "directory_identity": binding["directory_identity"]}

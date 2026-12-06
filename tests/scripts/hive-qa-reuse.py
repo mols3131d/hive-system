@@ -188,6 +188,74 @@ cleanup.drain_tree = crash
     assert hashlib.sha256(intent.read_bytes()).hexdigest() == checksum
 
 
+def legacy_binding_durability():
+    base, folder, intent, anchor = legacy_fixture("legacy-binding-publish")
+    binding = folder / "cleanup/a.binding.json"
+    original_intent = intent.read_bytes()
+    reservation, = (base / "hive-qa-results/reservations").glob("*.json")
+    original_reservation = reservation.read_bytes()
+
+    def snapshot():
+        entries = inventory(anchor)
+        contents = {}
+        for name, _, _ in entries:
+            path = anchor / name
+            if path.is_symlink():
+                contents[name] = os.readlink(path)
+            elif path.is_file():
+                with path.open("rb") as file:
+                    contents[name] = hashlib.file_digest(file, "sha256").hexdigest()
+        return {"entries": entries, "contents": contents}
+
+    before = snapshot()
+    interrupt = '''
+from pathlib import Path
+from hive_qa import store
+original = store.rename_new
+def crash(source, destination):
+    original(source, destination)
+    if Path(destination).name == "a.binding.json":
+        print("Interrupted immediately after binding rename", file=sys.stderr, flush=True)
+        os._exit(77)
+store.rename_new = crash
+'''
+    cli(ROOT, base, "legacy-binding-renamed-before-parent-sync", "reconcile", folder.name,
+        expected=77, hook=interrupt)
+    original_binding = binding.read_bytes()
+    assert get_json(binding)["intent_sha256"] == hashlib.sha256(original_intent).hexdigest()
+    assert snapshot() == before and not (folder / "released.json").exists()
+
+    for label, target in (("file", binding), ("parent", binding.parent)):
+        fail_sync = f'''
+import errno
+original = os.fsync
+def fail(fd):
+    if os.readlink(f"/proc/self/fd/{{fd}}") == {str(target)!r}:
+        os.fsync = original
+        print("Injected EIO syncing the legacy binding {label}", file=sys.stderr, flush=True)
+        raise OSError(errno.EIO, "injected legacy binding fsync failure")
+    original(fd)
+os.fsync = fail
+'''
+        case = f"legacy-binding-{label}-sync-eio"
+        cli(ROOT, base, case, "reconcile", folder.name, expected=1, hook=fail_sync)
+        after = snapshot()
+        assert after == before
+        assert intent.read_bytes() == original_intent and binding.read_bytes() == original_binding
+        assert reservation.read_bytes() == original_reservation
+        assert not (folder / "cleanup/a.json").exists() and not (folder / "released.json").exists()
+        error = (proof / (case + ".stderr")).read_text()
+        assert f"Injected EIO syncing the legacy binding {label}" in error
+        assert "Legacy cleanup binding durability is unresolved" in error
+        assert "injected legacy binding fsync failure" in get_json(folder / "cleanup/a.unresolved.json")["reason"]
+        (proof / (case + ".inventory.json")).write_text(json.dumps({"before": before, "after": after}, indent=2))
+
+    cli(ROOT, base, "legacy-binding-retry-after-fsync-eio", "reconcile", folder.name)
+    assert get_json(folder / "cleanup/a.json")["outcome"] == "cleared"
+    assert (folder / "released.json").is_file() and not any(anchor.iterdir())
+    assert intent.read_bytes() == original_intent and binding.read_bytes() == original_binding
+
+
 def legacy_protection():
     base, folder, intent, anchor = legacy_fixture("legacy-unproven")
     # Preserve the marker separately while simulating an unprovable staged directory.
@@ -214,5 +282,6 @@ if __name__ == "__main__":
     steady_state()
     competing_reuse()
     legacy_recovery()
+    legacy_binding_durability()
     legacy_protection()
     print("Steady-state reuse and legacy recovery accepted.", flush=True)
