@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "smol-toml";
-import { digest, encode, equal, hash, identifier } from "./files.ts";
-import { type Product, QAError } from "./runtime.ts";
+import { digest, encode, equal, hash, identifier } from "../files.ts";
+import { type Product, QAError } from "../runtime.ts";
 
 const CATALOG = join(import.meta.dirname, "catalog.toml");
 const assertions = {
@@ -79,9 +79,7 @@ export interface CaseTarget {
     expected?: number | null,
   ): Promise<Product>;
   targetArgs(): (string | number)[];
-  takeSnapshot(
-    name: string,
-  ): Promise<{
+  takeSnapshot(name: string): Promise<{
     working: Product;
     issue: unknown;
     artifacts: unknown;

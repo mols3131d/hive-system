@@ -44,7 +44,7 @@ function requireArg(value: string | undefined, name: string): string {
 const display = (value: unknown) => console.log(JSON.stringify(value, null, 2));
 
 async function main(args: string[]): Promise<number> {
-  const { catalog } = await import("./src/cases.ts");
+  const { catalog } = await import("./src/cases/cases.ts");
   const { toolPaths } = await import("./src/fixture.ts");
   const { reports } = await import("./src/report.ts");
   const { share } = await import("./src/record.ts");

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { basename, join, relative } from "node:path";
-import type { Case, Target } from "./cases.ts";
+import type { Case, Target } from "./cases/cases.ts";
 import {
   identifier,
   info,

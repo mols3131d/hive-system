@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
-import { Cases, catalog, selection } from "../src/cases.ts";
+import { Cases, catalog, selection } from "../src/cases/cases.ts";
 import {
   encode,
   fileBytes,

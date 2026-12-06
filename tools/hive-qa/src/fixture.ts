@@ -6,7 +6,7 @@ import {
   ProductFailure,
   type Target,
   type WriteIntent,
-} from "./cases.ts";
+} from "./cases/cases.ts";
 import {
   acquireLock,
   canonical,

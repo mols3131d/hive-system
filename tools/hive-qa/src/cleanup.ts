@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { basename, dirname, join } from "node:path";
-import type { Target } from "./cases.ts";
+import type { Target } from "./cases/cases.ts";
 import { directory, lookup, ownedTree, tree } from "./directory.ts";
 import {
   canonical,

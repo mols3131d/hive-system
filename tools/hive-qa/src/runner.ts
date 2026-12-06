@@ -11,7 +11,7 @@ import {
   selection,
   type Target,
   type WriteIntent,
-} from "./cases.ts";
+} from "./cases/cases.ts";
 import { finishCleanup, intentPath } from "./cleanup.ts";
 import {
   digest,
