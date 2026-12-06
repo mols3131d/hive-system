@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { CLEANUP_TAG } from "../../scripts/hive_qa/cleanup.ts";
-import { setTag } from "../../scripts/hive_qa/linux.ts";
-import { info, names } from "../../scripts/hive_qa/store.ts";
+import { CLEANUP_TAG } from "../src/cleanup.ts";
+import { setTag } from "../src/linux.ts";
+import { info, names } from "../src/store.ts";
 import { json, makeHarness, read, runKey } from "./hive-qa-test-support.ts";
 
 const { base, proof, invoke, background, folder } = makeHarness("acceptance");

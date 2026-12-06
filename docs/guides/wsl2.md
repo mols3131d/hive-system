@@ -245,13 +245,13 @@ descriptor, locking and atomic publication operations.
 [Node FFI](https://nodejs.org/api/ffi.html)
 
 Install Hive from the reviewed source SHA and verify the pinned Dolt archive
-as described above. The [QA runner](../../scripts/hive-wsl-qa.ts) copies those
+as described above. The [QA runner](../../tools/hive-qa/hive-wsl-qa.ts) copies those
 executables into the named sandbox, records their hashes and reuses them on
 subsequent runs. Run from a WSL process environment that can see the owned
 fixture PID and loopback listener across invocations.
 
 ```sh
-qa=/absolute/path/to/hive-system/scripts/hive-wsl-qa.ts
+qa=/absolute/path/to/hive-system/tools/hive-qa/hive-wsl-qa.ts
 base="$HOME/workspaces"
 node --experimental-ffi "$qa" --workspaces-root "$base" --sandbox first-brief run \
   --source-sha "$source_sha" --hive-bin "$hive" --dolt-bin "$dolt"
@@ -276,7 +276,7 @@ The bridge supplies the fixture connection and invokes the selected Hive agent r
 ## Run independent local CLI QA
 
 Use a new private directory on WSL ext4 for the workspaces base. The [local QA
-entry point](../../scripts/hive-qa.ts) uses the Node and dependency setup
+entry point](../../tools/hive-qa/hive-qa.ts) uses the Node and dependency setup
 above, Git, and the verified Linux executables from the
 [installation procedure](#install-from-a-reviewed-revision).
 It does not start an agent or require a model. An ordinary WSL terminal and a
@@ -306,7 +306,7 @@ shareable_copy_retention_days = 30
 
 ```sh
 base=/absolute/path/to/new/qa-base
-qa=/absolute/path/to/hive-system/scripts/hive-qa.ts
+qa=/absolute/path/to/hive-system/tools/hive-qa/hive-qa.ts
 node --experimental-ffi "$qa" list
 node --experimental-ffi "$qa" --workspaces-root "$base" --config "$base/config.toml" \
   run --suite regression --synthetic-writes </dev/null
@@ -318,7 +318,7 @@ The opt-in synthetic decisions apply only to the runner's own registered
 fixture. They use Hive's normal request binding and never authorize an
 operator's or agent's work in a real workspace. Omit `--synthetic-writes`
 to keep approval-requiring cases blocked. Use `--case ID[:VARIANT]` to
-select individual [catalog cases](../../scripts/hive_qa/catalog.toml).
+select individual [catalog cases](../../tools/hive-qa/src/catalog.toml).
 The catalog selects registered actions and accepts no arbitrary commands.
 
 The runner reserves every A/B slot before starting a fixture. It records and
@@ -400,10 +400,10 @@ ordinary Ubuntu terminal to exercise both terminal and stdin-closed calls.
 
 ```sh
 mkdir "$base/lifecycle" "$base/reuse" "$base/storage" "$base/manual"
-node --experimental-ffi tests/scripts/hive-qa-lifecycle.ts --base "$base/lifecycle" --config "$base/config.toml"
-node --experimental-ffi tests/scripts/hive-qa-reuse.ts --base "$base/reuse" --config "$base/config.toml"
-HIVE_QA_TEST_BASE="$base/storage" node --experimental-ffi --test tests/scripts/hive-qa-storage.ts
-node --experimental-ffi tests/scripts/hive-wsl-qa.ts --base "$base/manual" --config "$base/config.toml"
+node --experimental-ffi tools/hive-qa/tests/hive-qa-lifecycle.ts --base "$base/lifecycle" --config "$base/config.toml"
+node --experimental-ffi tools/hive-qa/tests/hive-qa-reuse.ts --base "$base/reuse" --config "$base/config.toml"
+HIVE_QA_TEST_BASE="$base/storage" node --experimental-ffi --test tools/hive-qa/tests/hive-qa-storage.ts
+node --experimental-ffi tools/hive-qa/tests/hive-wsl-qa.ts --base "$base/manual" --config "$base/config.toml"
 ```
 
 To verify interruption during A/B reservation publication, use a separate
@@ -411,7 +411,7 @@ fresh base and set `results.capacity_mib = 1` in its tool configuration.
 
 ```sh
 mkdir -m 700 "$base/reservations"
-node --experimental-ffi tests/scripts/hive-qa-reservations.ts --base "$base/reservations" --config "$base/small.toml" </dev/null
+node --experimental-ffi tools/hive-qa/tests/hive-qa-reservations.ts --base "$base/reservations" --config "$base/small.toml" </dev/null
 ```
 
 The reuse test recreates the exact legacy cleanup record layout from commit

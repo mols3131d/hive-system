@@ -2,9 +2,9 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { QAError, runCli } from "./hive_qa/runtime.ts";
+import { QAError, runCli } from "./src/runtime.ts";
 
-const help = `Usage: node scripts/hive-qa.ts [--workspaces-root PATH] [--config PATH] <command>
+const help = `Usage: node tools/hive-qa/hive-qa.ts [--workspaces-root PATH] [--config PATH] <command>
 
   list [--suite NAME]
   run [--suite NAME | --case NAME[:VARIANT] | --failed]
@@ -42,14 +42,14 @@ function requireArg(value: string | undefined, name: string): string {
 }
 
 async function main(args: string[]): Promise<number> {
-  const { catalog } = await import("./hive_qa/cases.ts");
-  const { toolPaths } = await import("./hive_qa/fixture.ts");
-  const { display, reports, share } = await import("./hive_qa/report.ts");
-  const { cleanSlot, reconcile, runPlan } = await import("./hive_qa/runner.ts");
-  const { nameCase, readRun, runDir } = await import("./hive_qa/runs.ts");
-  const { platform } = await import("./hive_qa/sandbox.ts");
+  const { catalog } = await import("./src/cases.ts");
+  const { toolPaths } = await import("./src/fixture.ts");
+  const { display, reports, share } = await import("./src/report.ts");
+  const { cleanSlot, reconcile, runPlan } = await import("./src/runner.ts");
+  const { nameCase, readRun, runDir } = await import("./src/runs.ts");
+  const { platform } = await import("./src/sandbox.ts");
   const { config, identifier, info, key, names, now, privateDir, Store } =
-    await import("./hive_qa/store.ts");
+    await import("./src/store.ts");
   const index = args.findIndex(
     (value, i) =>
       commands.includes(value) &&

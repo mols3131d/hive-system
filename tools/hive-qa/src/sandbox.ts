@@ -22,7 +22,7 @@ import {
 
 export const SEED = join(
   import.meta.dirname,
-  "../../tests/fixtures/workspace-scope.sql",
+  "../../../tests/fixtures/workspace-scope.sql",
 );
 export const SHA = /^[0-9a-f]{40}$/;
 export const boot = () =>

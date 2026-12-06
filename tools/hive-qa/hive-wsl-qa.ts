@@ -2,9 +2,9 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { message, QAError, runCli } from "./hive_qa/runtime.ts";
+import { message, QAError, runCli } from "./src/runtime.ts";
 
-const help = `Usage: node scripts/hive-wsl-qa.ts [--workspaces-root PATH] --sandbox SLUG <command>
+const help = `Usage: node tools/hive-qa/hive-wsl-qa.ts [--workspaces-root PATH] --sandbox SLUG <command>
 
   run [--source-sha SHA --hive-bin PATH --dolt-bin PATH]
   status
@@ -17,10 +17,10 @@ Run with node --experimental-ffi on 64-bit Ubuntu WSL2.`;
 
 async function main(argv: string[]): Promise<number> {
   const { platform, readSettings, Sandbox, slug, writeJson } = await import(
-    "./hive_qa/sandbox.ts"
+    "./src/sandbox.ts"
   );
   const { acquireLock, info, names, privateDir } = await import(
-    "./hive_qa/store.ts"
+    "./src/store.ts"
   );
   const commandIndex = argv.findIndex(
     (value, index) =>

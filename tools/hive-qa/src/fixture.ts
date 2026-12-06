@@ -35,7 +35,7 @@ import {
 
 export const EXTRA = join(
   import.meta.dirname,
-  "../../tests/fixtures/qa-synthetic-scope.sql",
+  "../fixtures/qa-synthetic-scope.sql",
 );
 export const ACTOR = "synthetic-hive-qa";
 export const targets = ["a", "b"] as const;

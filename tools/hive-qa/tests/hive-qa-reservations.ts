@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { info, names } from "../../scripts/hive_qa/store.ts";
+import { info, names } from "../src/store.ts";
 import { json, makeHarness, read, runKey } from "./hive-qa-test-support.ts";
 
 const { base, proof, invoke, background, folder } = makeHarness(

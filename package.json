@@ -9,8 +9,9 @@
     "docs:index": "node scripts/generate-docs-index.ts",
     "docs:index:check": "node scripts/generate-docs-index.ts --check",
     "test:docs": "node --test tests/scripts/generate-docs-index.test.ts",
+    "test:hive-qa": "node --experimental-ffi --test tools/hive-qa/tests/hive-qa-runtime.test.ts tools/hive-qa/tests/hive-qa-storage.ts",
     "typecheck:scripts": "tsc --project tsconfig.scripts.json",
-    "docs:frontmatter:check": "node scripts/generate-docs-index.ts --validate scripts/README.md .github/templates/README.md agents-configs/README.md"
+    "docs:frontmatter:check": "node scripts/generate-docs-index.ts --validate scripts/README.md tools/hive-qa/README.md .github/templates/README.md agents-configs/README.md"
   },
   "devDependencies": {
     "@types/node": "26.6.6",

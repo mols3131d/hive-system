@@ -5,6 +5,7 @@ description: "Read when implementing, updating or validating project-owned scrip
 # Script Maintenance
 
 Use when writing or changing scripts in [`scripts/`](../../scripts/README.md).
+For the WSL2 Hive QA CLI and its fixtures, see [Hive QA](../../tools/hive-qa/README.md).
 
 ## Choose the smallest implementation
 

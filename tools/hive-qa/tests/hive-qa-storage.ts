@@ -5,11 +5,11 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
-import { Cases, catalog, selection } from "../../scripts/hive_qa/cases.ts";
-import { io } from "../../scripts/hive_qa/linux.ts";
-import { Recorder } from "../../scripts/hive_qa/record.ts";
-import { caseExecution } from "../../scripts/hive_qa/runner.ts";
-import { owner } from "../../scripts/hive_qa/runs.ts";
+import { Cases, catalog, selection } from "../src/cases.ts";
+import { io } from "../src/linux.ts";
+import { Recorder } from "../src/record.ts";
+import { caseExecution } from "../src/runner.ts";
+import { owner } from "../src/runs.ts";
 import {
   type Evidence,
   encode,
@@ -21,13 +21,11 @@ import {
   publish,
   readJson,
   Store,
-} from "../../scripts/hive_qa/store.ts";
+} from "../src/store.ts";
 
 process.umask(0o077);
 const requested = process.env.HIVE_QA_TEST_BASE;
-const library = pathToFileURL(
-  join(import.meta.dirname, "../../scripts/hive_qa/"),
-).href;
+const library = pathToFileURL(join(import.meta.dirname, "../src/")).href;
 const fail = (code: string) => {
   throw Object.assign(new Error(`injected ${code}`), { code });
 };

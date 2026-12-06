@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-const scripts = join(import.meta.dirname, "../../scripts");
+const tool = join(import.meta.dirname, "..");
 const env = { ...process.env };
 delete env.NODE_OPTIONS;
 
@@ -18,12 +18,9 @@ for (const cli of ["hive-qa.ts", "hive-wsl-qa.ts"]) {
   test(`${cli} describes setup before loading the backend`, (t) => {
     const base = fs.mkdtempSync(join(tmpdir(), "hive-qa-runtime-"));
     t.after(() => fs.rmSync(base, { recursive: true }));
-    fs.mkdirSync(join(base, "hive_qa"));
-    fs.copyFileSync(join(scripts, cli), join(base, cli));
-    fs.copyFileSync(
-      join(scripts, "hive_qa/runtime.ts"),
-      join(base, "hive_qa/runtime.ts"),
-    );
+    fs.mkdirSync(join(base, "src"));
+    fs.copyFileSync(join(tool, cli), join(base, cli));
+    fs.copyFileSync(join(tool, "src/runtime.ts"), join(base, "src/runtime.ts"));
     const result = spawnSync(
       process.execPath,
       ["--no-experimental-ffi", join(base, cli), "--help"],
@@ -78,7 +75,7 @@ for (const cli of ["hive-qa.ts", "hive-wsl-qa.ts"]) {
         cli === "hive-qa.ts" ? ["run"] : ["--sandbox", "probe", "run"];
       const result = spawnSync(
         process.execPath,
-        [...args, join(scripts, cli), "--workspaces-root", base, ...command],
+        [...args, join(tool, cli), "--workspaces-root", base, ...command],
         {
           encoding: "utf8",
           env,

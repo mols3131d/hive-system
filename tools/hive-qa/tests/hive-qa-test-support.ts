@@ -4,17 +4,17 @@ import fs from "node:fs";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { platform } from "../../scripts/hive_qa/sandbox.ts";
+import { platform } from "../src/sandbox.ts";
 
-const root = join(import.meta.dirname, "../..");
-const cli = join(root, "scripts/hive-qa.ts");
+const root = join(import.meta.dirname, "..");
+const cli = join(root, "hive-qa.ts");
 export const read = (path: string) => fs.readFileSync(path, "utf8");
 export const json = (path: string) => JSON.parse(read(path));
 export const runKey = (text: string) =>
   /^Run (qa-[a-f0-9]{20})/m.exec(text)?.[1] ?? assert.fail(text);
 
 function inject(code: string): string {
-  const library = pathToFileURL(join(root, "scripts/hive_qa/")).href;
+  const library = pathToFileURL(join(root, "src/")).href;
   const prelude = `import fs from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { io, removeTag } from '${library}linux.ts';

@@ -3,8 +3,8 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { platform } from "../../scripts/hive_qa/sandbox.ts";
-import { config, info } from "../../scripts/hive_qa/store.ts";
+import { platform } from "../src/sandbox.ts";
+import { config, info } from "../src/store.ts";
 
 const { values } = parseArgs({
   options: { base: { type: "string" }, config: { type: "string" } },
@@ -14,7 +14,7 @@ const configPath =
   values.config ?? assert.fail("Pass --config for a fresh WSL fixture.");
 platform(base);
 process.umask(0o077);
-const cli = join(import.meta.dirname, "../../scripts/hive-wsl-qa.ts");
+const cli = join(import.meta.dirname, "../hive-wsl-qa.ts");
 const proof = join(base, "manual-acceptance");
 const sandboxes = join(base, "hive-qa-sandboxes");
 fs.mkdirSync(proof, { mode: 0o700 });
