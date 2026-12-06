@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { CLEANUP_TAG } from "../src/cleanup.ts";
+import { CLEANUP_TAG } from "../src/execution/cleanup.ts";
 import { info, names } from "../src/platform/files.ts";
 import { setTag } from "../src/platform/linux.ts";
 import { json, makeHarness, read, runKey } from "./hive-qa-test-support.ts";

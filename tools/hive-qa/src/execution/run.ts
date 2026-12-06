@@ -11,18 +11,7 @@ import {
   selection,
   type Target,
   type WriteIntent,
-} from "./cases/cases.ts";
-import { finishCleanup, intentPath } from "./cleanup.ts";
-import {
-  ACTOR,
-  EXTRA,
-  Fixture,
-  type Fixtures,
-  type Reservation,
-  Reservations,
-  type Slots,
-  verifyTools,
-} from "./fixture.ts";
+} from "../cases/cases.ts";
 import {
   digest,
   encode,
@@ -36,9 +25,9 @@ import {
   publish,
   readJson,
   syncDir,
-} from "./platform/files.ts";
-import { message, owner, ownerAlive, QAError } from "./platform/linux.ts";
-import type { Product } from "./platform/runtime.ts";
+} from "../platform/files.ts";
+import { message, owner, ownerAlive, QAError } from "../platform/linux.ts";
+import type { Product } from "../platform/runtime.ts";
 import {
   attemptNumber,
   attempts,
@@ -48,11 +37,21 @@ import {
   nameCase,
   readRun,
   runDir,
+  type Slots,
   selectOrigin,
-} from "./results/read-run.ts";
-import { Recorder } from "./results/record.ts";
-import type { Evidence, Store, Tools } from "./results/store.ts";
-import { SEED, slug } from "./sandbox/sandbox.ts";
+} from "../results/read-run.ts";
+import { Recorder } from "../results/record.ts";
+import type { Evidence, Store, Tools } from "../results/store.ts";
+import { SEED, slug } from "../sandbox/sandbox.ts";
+import { finishCleanup, intentPath } from "./cleanup.ts";
+import {
+  ACTOR,
+  EXTRA,
+  Fixture,
+  type Fixtures,
+  verifyTools,
+} from "./fixture.ts";
+import { type Reservation, Reservations } from "./reservations.ts";
 
 export interface RunOptions {
   suite?: string;
@@ -67,7 +66,7 @@ const fixtureInputs = () =>
   inputs({
     baseSeed: SEED,
     extraSeed: EXTRA,
-    sandbox: join(import.meta.dirname, "sandbox/sandbox.ts"),
+    sandbox: join(import.meta.dirname, "../sandbox/sandbox.ts"),
     fixture: join(import.meta.dirname, "fixture.ts"),
   });
 const runKey = () => `qa-${key().slice(0, 20)}`;

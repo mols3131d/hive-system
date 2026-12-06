@@ -1,6 +1,5 @@
 import { basename, join, relative } from "node:path";
 import type { Case, Target } from "../cases/cases.ts";
-import type { Slots } from "../fixture.ts";
 import {
   identifier,
   info,
@@ -28,6 +27,8 @@ export interface Origin {
   run: string;
   cases: LabeledOutcome[];
 }
+export type Slots = Partial<Record<Target, string>>;
+
 export interface Manifest {
   schema: number;
   run: string;

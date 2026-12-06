@@ -45,15 +45,14 @@ const display = (value: unknown) => console.log(JSON.stringify(value, null, 2));
 
 async function main(args: string[]): Promise<number> {
   const { catalog } = await import("./src/cases/cases.ts");
-  const { toolPaths } = await import("./src/fixture.ts");
   const { reports } = await import("./src/reporting/report.ts");
   const { share } = await import("./src/results/record.ts");
   const { cleanSlot, reconcile, runPlan, triage } = await import(
-    "./src/runner.ts"
+    "./src/execution/run.ts"
   );
   const { readHistory, readRun } = await import("./src/results/read-run.ts");
   const { platform } = await import("./src/sandbox/sandbox.ts");
-  const { config, Store } = await import("./src/results/store.ts");
+  const { config, Store, toolPaths } = await import("./src/results/store.ts");
   const { identifier, info, names } = await import("./src/platform/files.ts");
   const index = args.findIndex(
     (value, i) =>

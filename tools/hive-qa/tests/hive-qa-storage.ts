@@ -6,6 +6,7 @@ import { basename, dirname, join, relative } from "node:path";
 import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { Cases, catalog, selection } from "../src/cases/cases.ts";
+import { caseExecution } from "../src/execution/run.ts";
 import {
   encode,
   fileBytes,
@@ -18,7 +19,6 @@ import {
 import { io, owner } from "../src/platform/linux.ts";
 import { Recorder } from "../src/results/record.ts";
 import { type Evidence, MIB, Store } from "../src/results/store.ts";
-import { caseExecution } from "../src/runner.ts";
 
 process.umask(0o077);
 const requested = process.env.HIVE_QA_TEST_BASE;

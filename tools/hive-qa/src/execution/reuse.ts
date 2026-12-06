@@ -1,13 +1,6 @@
 import fs from "node:fs";
 import { basename, dirname, join } from "node:path";
-import {
-  bindGeneration,
-  CLEANUP_TAG,
-  type Confirmation,
-  REUSE_CLAIM,
-} from "./cleanup.ts";
-import type { Reservation, Reservations } from "./fixture.ts";
-import { directory, lookup, ownedTree } from "./platform/directory.ts";
+import { directory, lookup, ownedTree } from "../platform/directory.ts";
 import {
   acquireLock,
   encode,
@@ -20,7 +13,7 @@ import {
   readJson,
   stamp,
   writeAll,
-} from "./platform/files.ts";
+} from "../platform/files.ts";
 import {
   fdPath,
   getTag,
@@ -30,7 +23,14 @@ import {
   QAError,
   removeTag,
   setTag,
-} from "./platform/linux.ts";
+} from "../platform/linux.ts";
+import {
+  bindGeneration,
+  CLEANUP_TAG,
+  type Confirmation,
+  REUSE_CLAIM,
+} from "./cleanup.ts";
+import type { Reservation, Reservations } from "./reservations.ts";
 
 export function createManagedSlot(
   base: string,

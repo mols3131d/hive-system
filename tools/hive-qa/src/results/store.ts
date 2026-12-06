@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { parse } from "smol-toml";
 import {
   acquireLock,
@@ -813,4 +813,20 @@ export class Store {
       return { state: "resolved", intent: note };
     });
   }
+}
+
+export function toolPaths(
+  tools: Partial<Tools>,
+  configPath: string,
+): Partial<Tools> {
+  const result = { ...tools };
+  for (const name of ["hive", "dolt"] as const) {
+    const value = result[name];
+    if (value && !isAbsolute(value)) {
+      if (value.split("/").includes(".."))
+        throw new QAError("Tool path must not contain traversal.");
+      result[name] = join(dirname(configPath), value);
+    }
+  }
+  return result;
 }
