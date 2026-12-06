@@ -6,22 +6,20 @@ import { basename, dirname, join, relative } from "node:path";
 import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { Cases, catalog, selection } from "../src/cases.ts";
-import { io } from "../src/linux.ts";
-import { Recorder } from "../src/record.ts";
-import { caseExecution } from "../src/runner.ts";
-import { owner } from "../src/runs.ts";
 import {
-  type Evidence,
   encode,
   fileBytes,
   hash,
   info,
-  MIB,
   names,
   publish,
   readJson,
-  Store,
-} from "../src/store.ts";
+} from "../src/files.ts";
+import { io } from "../src/linux.ts";
+import { Recorder } from "../src/record.ts";
+import { caseExecution } from "../src/runner.ts";
+import { owner } from "../src/runs.ts";
+import { type Evidence, MIB, Store } from "../src/store.ts";
 
 process.umask(0o077);
 const requested = process.env.HIVE_QA_TEST_BASE;
@@ -282,8 +280,12 @@ async function checkFullOrdinaryBudget(t: TestContext, completedSteps: number) {
     run,
   );
   const peerBefore = readJson(join(peer, "budget.json"));
-  t.mock.method(Cases.prototype, "runAction", async function (this: Cases) {
-    const recorder = new Recorder(store, run, this.folder);
+  t.mock.method(Cases.prototype, "runAction", async () => {
+    const recorder = new Recorder(
+      store,
+      run,
+      join(folder, "cases", plan.case, plan.variant, "attempt-0001"),
+    );
     for (let index = 0; index < completedSteps; index++) {
       const [exit] = await recorder.capture(
         "normal",

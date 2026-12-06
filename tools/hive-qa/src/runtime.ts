@@ -75,3 +75,16 @@ export async function runCli(
     process.exitCode = errorCode(error)?.startsWith("ERR_PARSE_ARGS_") ? 2 : 1;
   }
 }
+
+// The installed CLI's command-specific envelopes have different data fields.
+// biome-ignore lint/suspicious/noExplicitAny: Preserve the installed CLI's payload.
+export type Product = Record<string, any>;
+
+export type CommandResult = [number, Buffer, Buffer];
+export type Capture = (
+  name: string,
+  argv: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  credentials?: NodeJS.ProcessEnv,
+) => Promise<CommandResult>;

@@ -1,28 +1,18 @@
 import fs from "node:fs";
 import { basename, join, relative } from "node:path";
-import type { Case } from "./cases.ts";
+import type { Case, Target } from "./cases.ts";
 import {
-  ownerIdentity,
-  processTicks,
-  type Slots,
-  type Target,
-} from "./fixture.ts";
-import { errorCode } from "./linux.ts";
-import {
-  type Deletion,
-  type Evidence,
   identifier,
   info,
   names,
-  type Policy,
-  type Product,
   privateDir,
-  QAError,
   readJson,
-  type Store,
-  type Tools,
   within,
-} from "./store.ts";
+} from "./files.ts";
+import { ownerIdentity, processTicks, type Slots } from "./fixture.ts";
+import { errorCode } from "./linux.ts";
+import { type Product, QAError } from "./runtime.ts";
+import type { Deletion, Evidence, Policy, Store, Tools } from "./store.ts";
 
 export interface CaseOutcome {
   verdict: string;
@@ -74,19 +64,17 @@ export const attempts = (folder: string, plan: Case) =>
     .filter(attemptNumber)
     .sort((a, b) => attemptNumber(a) - attemptNumber(b));
 
-export function runDir(store: Store, run: string): [string, Manifest] {
+type RunReader = Pick<Store, "runs" | "retention" | "deletionRecords">;
+
+export function runDir(
+  store: Pick<RunReader, "runs">,
+  run: string,
+): [string, Manifest] {
   const folder = privateDir(join(store.runs, identifier(run)));
   return [folder, readJson<Manifest>(join(folder, "manifest.json"))];
 }
 
-export function newAttempt(folder: string, plan: Case): [string, number] {
-  const parent = caseDir(folder, plan);
-  fs.mkdirSync(parent, { mode: 0o700, recursive: true });
-  const number = Math.max(0, ...attempts(folder, plan).map(attemptNumber)) + 1;
-  const path = join(parent, `attempt-${String(number).padStart(4, "0")}`);
-  fs.mkdirSync(path, { mode: 0o700 });
-  return [path, number];
-}
+export { attemptNumber };
 
 export function ownerAlive(observed: Manifest["owner"]): boolean | null {
   const current = owner();
@@ -142,7 +130,7 @@ function readSteps(
   });
 }
 
-export function reproductionLinks(store: Store): Map<string, string[]> {
+function reproductionLinks(store: RunReader): Map<string, string[]> {
   const children = new Map<string, { run: string; started: number }[]>();
   for (const run of names(store.runs)) {
     const path = join(store.runs, run, "manifest.json");
@@ -207,7 +195,7 @@ export const selectOrigin = (
 });
 
 export function readRun(
-  store: Store,
+  store: RunReader,
   run: string,
   links?: Map<string, string[]>,
   includeOrigin = true,
@@ -295,6 +283,7 @@ export function readRun(
       new Set(rows.map(nameCase)),
     );
   }
+  if (origin) identifier(origin.run);
   const bindings = join(folder, "bindings.json");
   return {
     manifest,
@@ -309,4 +298,11 @@ export function readRun(
       .map((name) => join("reconciliation", name, "result.json"))
       .filter((path) => info(join(folder, path))?.isFile()),
   };
+}
+
+export function readHistory(store: RunReader): Report[] {
+  const links = reproductionLinks(store);
+  return names(store.runs)
+    .filter((run) => info(join(store.runs, run, "manifest.json")))
+    .map((run) => readRun(store, run, links));
 }

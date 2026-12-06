@@ -1,24 +1,9 @@
 import { randomUUID } from "node:crypto";
-import fs from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "smol-toml";
-import {
-  EXTRA,
-  type Fixtures,
-  ProductFailure,
-  type Target,
-} from "./fixture.ts";
-import type { Capture } from "./sandbox.ts";
-import { SEED } from "./sandbox.ts";
-import {
-  digest,
-  encode,
-  equal,
-  hash,
-  identifier,
-  QAError,
-  type Store,
-} from "./store.ts";
+import { digest, encode, equal, hash, identifier } from "./files.ts";
+import { type Product, QAError } from "./runtime.ts";
 
 const CATALOG = join(import.meta.dirname, "catalog.toml");
 const assertions = {
@@ -69,43 +54,71 @@ export interface Case extends Definition {
   timeout_seconds: number;
 }
 
+export type Target = "a" | "b";
+export class ProductFailure extends Error {}
+
+export interface WriteIntent {
+  request_id: string;
+  fingerprint: string;
+  workspace_id: string;
+  area_id: string;
+  actor: string;
+  generation: string;
+  kind: "artifact" | "issue";
+  body_sha256: string;
+  purpose?: string;
+  selector?: string | null;
+}
+
+export interface CaseTarget {
+  readonly slug: string;
+  readonly records: Readonly<Record<string, string>>;
+  cli(
+    step: string,
+    args: (string | number)[],
+    expected?: number | null,
+  ): Promise<Product>;
+  targetArgs(): (string | number)[];
+  takeSnapshot(
+    name: string,
+  ): Promise<{
+    working: Product;
+    issue: unknown;
+    artifacts: unknown;
+    committed: unknown;
+  }>;
+  writeArgs(
+    kind: WriteIntent["kind"],
+    request: string,
+    allow?: boolean,
+  ): [(string | number)[], WriteIntent];
+  restartAndProbe(): Promise<{
+    committed: unknown;
+    stopped: unknown;
+    stale: Product;
+  }>;
+  runtimeIdentity(): Promise<unknown>;
+}
+
+export interface CaseTargets {
+  target(name: string): CaseTarget;
+  recordWrite(intent: WriteIntent): void;
+}
+
 function require(expectation: unknown, reason: string): asserts expectation {
   if (!expectation) throw new ProductFailure(reason);
 }
 
 export class Cases {
-  readonly fixtures: Fixtures;
-  readonly store: Store;
-  readonly run: string;
-  readonly folder: string;
+  readonly #targets: CaseTargets;
 
-  constructor(
-    fixtures: Fixtures,
-    record: Capture,
-    store: Store,
-    run: string,
-    folder: string,
-  ) {
-    this.fixtures = fixtures;
-    this.store = store;
-    this.run = run;
-    this.folder = folder;
-    for (const fixture of Object.values(fixtures)) {
-      fixture.recorder = record;
-      fixture.qa.record = record;
-    }
-  }
-
-  private fixture(target: string) {
-    const fixture = this.fixtures[target as Target];
-    if (!fixture)
-      throw new QAError(`The run has no fixture for target ${target}.`);
-    return fixture;
+  constructor(targets: CaseTargets) {
+    this.#targets = targets;
   }
 
   async saved(variant: string) {
-    const fixture = this.fixture(variant);
-    const scope = fixture.qa.fixture;
+    const fixture = this.#targets.target(variant);
+    const scope = fixture.records;
     const issue = await fixture.cli("issue-saved", ["issue", "show", "#1"]);
     const artifact = await fixture.cli("artifact-saved", [
       "artifact",
@@ -128,19 +141,19 @@ export class Cases {
     require(JSON.stringify(listed.data).includes(
       scope.artifact,
     ), "Saved scope Artifacts omitted the fixture record.");
-    const other = this.fixture(variant === "a" ? "b" : "a");
+    const other = this.#targets.target(variant === "a" ? "b" : "a");
     const refusal = await fixture.cli(
       "other-issue",
-      ["issue", "show", other.qa.fixture.issue],
-      { expected: 3 },
+      ["issue", "show", other.records.issue],
+      3,
     );
     require(refusal.error.code ===
       "NOT_FOUND", "A/B Issue scope was not isolated.");
   }
 
   async partial() {
-    const fixture = this.fixture("a");
-    const scope = fixture.qa.fixture;
+    const fixture = this.#targets.target("a");
+    const scope = fixture.records;
     for (const [name, args] of [
       ["issue", ["issue", "show", "#1"]],
       [
@@ -162,41 +175,26 @@ export class Cases {
   }
 
   async restart() {
-    const fixture = this.fixture("a");
-    const first = await fixture.qa.status();
-    const reader = fixture.qa.reader();
-    const unlock = fixture.commandLock();
-    try {
-      const stopped = await fixture.qa.stop();
-      const stale = await fixture.cli(
-        "stale-runtime",
-        ["workspace", "status"],
-        { credentials: reader, explicit: true, expected: 7 },
-      );
-      await fixture.start();
-      require(stopped.process_exit ===
-        "pidfd_verified", "Runtime exit was not verified.");
-      require([
-        "AUTHORITY_UNVERIFIED",
-        "IO_ERROR",
-        "RUNTIME_UNAVAILABLE",
-      ].includes(
-        stale.error.code,
-      ), "The stopped launch endpoint was not refused with a runtime error.");
-    } finally {
-      unlock();
-    }
-    const after = await fixture.qa.status();
+    const fixture = this.#targets.target("a");
+    const { committed, stopped, stale } = await fixture.restartAndProbe();
+    require(stopped === "pidfd_verified", "Runtime exit was not verified.");
+    require([
+      "AUTHORITY_UNVERIFIED",
+      "IO_ERROR",
+      "RUNTIME_UNAVAILABLE",
+    ].includes(
+      stale.error.code,
+    ), "The stopped launch endpoint was not refused with a runtime error.");
     require(equal(
-      first.hive.committed_identity,
-      after.hive.committed_identity,
+      committed,
+      await fixture.runtimeIdentity(),
     ), "Restart changed committed workspace identity.");
     await fixture.cli("fresh-reader", ["issue", "show", "#1"]);
   }
 
   async refuse(mode: "wrong_target" | "denied") {
-    const a = this.fixture("a");
-    const b = this.fixture("b");
+    const a = this.#targets.target("a");
+    const b = this.#targets.target("b");
     const before = [
       await a.takeSnapshot(`before-${a.slug}`),
       await b.takeSnapshot(`before-${b.slug}`),
@@ -206,19 +204,11 @@ export class Cases {
       randomUUID(),
       mode === "wrong_target",
     );
-    this.store.put(
-      join(this.folder, "write-intent.json"),
-      { ...intent, purpose: mode },
-      this.run,
-    );
-    const overrides = mode === "wrong_target" ? b.qa.target() : [];
-    const result = await a.cli("write-rejected", [...args, ...overrides], {
-      expected: null,
-    });
+    this.#targets.recordWrite({ ...intent, purpose: mode });
+    const overrides = mode === "wrong_target" ? b.targetArgs() : [];
+    const result = await a.cli("write-rejected", [...args, ...overrides], null);
     if (mode === "denied") {
-      const role = await a.cli("drone-issue-rejected", ["--agent", ...args], {
-        expected: 6,
-      });
+      const role = await a.cli("drone-issue-rejected", ["--agent", ...args], 6);
       require(role.error.code ===
         "UNAUTHORIZED", "Drone Issue creation did not return UNAUTHORIZED.");
     }
@@ -240,18 +230,14 @@ export class Cases {
   }
 
   async replay(kind: "issue" | "artifact") {
-    const fixture = this.fixture("a");
+    const fixture = this.#targets.target("a");
     const [input, intent] = fixture.writeArgs(kind, randomUUID());
     const args = ["--agent", "--agent-role", "overlord", ...input];
-    this.store.put(
-      join(this.folder, "write-intent.json"),
-      {
-        ...intent,
-        purpose: "replay",
-        selector: kind === "issue" ? "#2" : null,
-      },
-      this.run,
-    );
+    this.#targets.recordWrite({
+      ...intent,
+      purpose: "replay",
+      selector: kind === "issue" ? "#2" : null,
+    });
     const { data: first } = await fixture.cli(`${kind}-create`, args);
     const { data: again } = await fixture.cli(`${kind}-replay`, args);
     require(first.outcome === "confirmed" &&
@@ -303,7 +289,7 @@ export class Cases {
 }
 
 export function catalog(): [Catalog, string] {
-  const bytes = fs.readFileSync(CATALOG);
+  const bytes = readFileSync(CATALOG);
   const value = parse(bytes.toString("utf8")) as unknown as Catalog;
   for (const [name, spec] of Object.entries(value.cases)) {
     identifier(name);
@@ -365,13 +351,18 @@ export function selection(
   });
 }
 
-export function inputs() {
+export function inputs(paths: {
+  baseSeed: string;
+  extraSeed: string;
+  sandbox: string;
+  fixture: string;
+}) {
   return {
     fixture: "synthetic_scope_v1",
-    base_seed_sha256: digest(SEED),
-    extra_seed_sha256: digest(EXTRA),
-    adapter_sha256: digest(join(import.meta.dirname, "sandbox.ts")),
+    base_seed_sha256: digest(paths.baseSeed),
+    extra_seed_sha256: digest(paths.extraSeed),
+    adapter_sha256: digest(paths.sandbox),
     case_adapter_sha256: digest(import.meta.filename),
-    fixture_adapter_sha256: digest(join(import.meta.dirname, "fixture.ts")),
+    fixture_adapter_sha256: digest(paths.fixture),
   };
 }

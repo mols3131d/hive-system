@@ -2,39 +2,19 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { release } from "node:os";
 import { join, relative } from "node:path";
-import { type Case, Cases, catalog, inputs, selection } from "./cases.ts";
+import {
+  type Case,
+  Cases,
+  catalog,
+  inputs,
+  ProductFailure,
+  selection,
+  type Target,
+  type WriteIntent,
+} from "./cases.ts";
 import { finishCleanup, intentPath } from "./cleanup.ts";
 import {
-  ACTOR,
-  Fixture,
-  type Fixtures,
-  ProductFailure,
-  type Reservation,
-  Reservations,
-  type Slots,
-  type Target,
-  verifyTools,
-  type WriteIntent,
-} from "./fixture.ts";
-import { message, QAError } from "./linux.ts";
-import { Recorder } from "./record.ts";
-import {
-  attempts,
-  type CaseOutcome,
-  caseDir,
-  type Manifest,
-  nameCase,
-  newAttempt,
-  owner,
-  ownerAlive,
-  readRun,
-  runDir,
-  selectOrigin,
-} from "./runs.ts";
-import { slug } from "./sandbox.ts";
-import {
   digest,
-  type Evidence,
   encode,
   equal,
   identity,
@@ -42,14 +22,39 @@ import {
   key,
   names,
   now,
-  type Product,
   privateDir,
   publish,
   readJson,
-  type Store,
   syncDir,
-  type Tools,
-} from "./store.ts";
+} from "./files.ts";
+import {
+  ACTOR,
+  EXTRA,
+  Fixture,
+  type Fixtures,
+  type Reservation,
+  Reservations,
+  type Slots,
+  verifyTools,
+} from "./fixture.ts";
+import { message, QAError } from "./linux.ts";
+import { Recorder } from "./record.ts";
+import {
+  attemptNumber,
+  attempts,
+  type CaseOutcome,
+  caseDir,
+  type Manifest,
+  nameCase,
+  owner,
+  ownerAlive,
+  readRun,
+  runDir,
+  selectOrigin,
+} from "./runs.ts";
+import type { Product } from "./runtime.ts";
+import { SEED, slug } from "./sandbox.ts";
+import type { Evidence, Store, Tools } from "./store.ts";
 
 export interface RunOptions {
   suite?: string;
@@ -60,6 +65,13 @@ export interface RunOptions {
   syntheticWrites: boolean;
 }
 type Plan = Omit<Manifest, "policy">;
+const fixtureInputs = () =>
+  inputs({
+    baseSeed: SEED,
+    extraSeed: EXTRA,
+    sandbox: join(import.meta.dirname, "sandbox.ts"),
+    fixture: join(import.meta.dirname, "fixture.ts"),
+  });
 const runKey = () => `qa-${key().slice(0, 20)}`;
 const slotEntries = (slots: Slots) =>
   Object.entries(slots) as [Target, string][];
@@ -83,7 +95,7 @@ function createPlan(
       throw new QAError("A reproduction must use new fixture slots.");
     if (
       previous.catalog_sha256 !== catalogHash ||
-      !equal(previous.inputs, inputs())
+      !equal(previous.inputs, fixtureInputs())
     ) {
       throw new QAError(
         "The frozen reproduction inputs or adapter are unavailable.",
@@ -159,7 +171,7 @@ function createPlan(
     persistent,
     catalog_sha256: catalogHash,
     seed,
-    inputs: inputs(),
+    inputs: fixtureInputs(),
     tools,
     from: args.previous ?? null,
     origin,
@@ -240,7 +252,6 @@ async function executeCase(
 ): Promise<[string, CaseOutcome]> {
   if (plan.requires_approval && !manifest.synthetic_writes) {
     const path = caseDir(folder, plan);
-    fs.mkdirSync(path, { mode: 0o700, recursive: true });
     return [
       path,
       {
@@ -250,9 +261,13 @@ async function executeCase(
       },
     ];
   }
-  const [path, number] = newAttempt(folder, plan);
-  store.beginRecord(
-    join(path, "attempt.json"),
+  const number = Math.max(0, ...attempts(folder, plan).map(attemptNumber)) + 1;
+  const path = join(
+    caseDir(folder, plan),
+    `attempt-${String(number).padStart(4, "0")}`,
+  );
+  store.startAttempt(
+    path,
     {
       case: plan.case,
       variant: plan.variant,
@@ -264,10 +279,16 @@ async function executeCase(
   );
   const recorder = new Recorder(store, run, path, false, plan.timeout_seconds);
   try {
-    await new Cases(fixtures, recorder.capture, store, run, path).runAction(
-      plan.action,
-      plan.variant,
-    );
+    await new Cases({
+      target: (name) => {
+        const fixture = fixtures[name as Target];
+        if (!fixture)
+          throw new QAError(`The run has no fixture for target ${name}.`);
+        return fixture.forCase(recorder.capture);
+      },
+      recordWrite: (intent) =>
+        store.put(join(path, "write-intent.json"), intent, run),
+    }).runAction(plan.action, plan.variant);
     return [
       path,
       {
@@ -407,12 +428,7 @@ export async function runPlan(
             plan,
             fixtures,
           );
-          store.put(
-            join(path, "result.json"),
-            { ...outcome, finished: now() },
-            run,
-            true,
-          );
+          store.putVerdict(path, { ...outcome, finished: now() }, run);
           verdicts.push(outcome.verdict);
           if (outcome.verdict === "error") {
             throw new QAError(
@@ -567,6 +583,7 @@ async function observeReceipt(
       issue.id,
       "--actor",
       ACTOR,
+      EXTRA,
       "--invocation-id",
       invocation,
       "--evidence-file",
@@ -599,7 +616,7 @@ export async function cleanSlot(
     cases: [],
     slots,
     persistent: [],
-    inputs: inputs(),
+    inputs: fixtureInputs(),
     tools,
     started: now(),
     owner: owner(),
@@ -836,4 +853,30 @@ export async function reconcile(
   } finally {
     unlock();
   }
+}
+
+export function triage(
+  store: Store,
+  run: string,
+  name: string,
+  reason: string,
+  assigned: string,
+  followUp?: string,
+): string {
+  const [folder, manifest] = runDir(store, run);
+  if (
+    !manifest.cases.some(
+      (plan) => name === plan.case || name === nameCase(plan),
+    )
+  )
+    throw new QAError("Triage case is not in the original plan.");
+  const path = join(privateDir(join(folder, "triage"), true), `${key()}.json`);
+  store.put(path, {
+    case: name,
+    owner: assigned.slice(0, 240),
+    reason: reason.slice(0, 1800),
+    follow_up: followUp ?? null,
+    timestamp: now(),
+  });
+  return path;
 }

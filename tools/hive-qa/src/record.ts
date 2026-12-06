@@ -1,12 +1,10 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { constants } from "node:os";
-import { join, relative } from "node:path";
-import { io, message, QAError } from "./linux.ts";
-import type { Capture, CommandResult } from "./sandbox.ts";
+import { dirname, join, relative } from "node:path";
 import {
   digest,
-  type Evidence,
+  encode,
   hash,
   identifier,
   info,
@@ -15,9 +13,13 @@ import {
   now,
   privateDir,
   readJson,
-  type Store,
   syncDir,
-} from "./store.ts";
+  within,
+} from "./files.ts";
+import { io, message, QAError } from "./linux.ts";
+import { runDir } from "./runs.ts";
+import type { Capture, CommandResult } from "./runtime.ts";
+import type { Evidence, Store } from "./store.ts";
 
 export class Recorder {
   readonly store: Store;
@@ -185,4 +187,71 @@ export class Recorder {
     if (code === null) throw new QAError("Child exit could not be observed.");
     return [code, bytes.stdout, bytes.stderr] satisfies CommandResult;
   };
+}
+
+export function share(store: Store, run: string, evidenceId: string) {
+  const [folder, manifest] = runDir(store, run);
+  return store.publishBatch<{ path: string; already_published: boolean }>(
+    () => {
+      if (store.protectReason(run))
+        throw new QAError(
+          "Active or unresolved source evidence cannot be shared.",
+        );
+      const directory = privateDir(join(folder, "shared"), true);
+      const selected = join(directory, identifier(evidenceId));
+      const summary = join(selected, "summary.json");
+      if (info(summary) && info(join(selected, "evidence.json"))?.isFile())
+        return {
+          value: { path: summary, already_published: true },
+          writes: [],
+        };
+      if (info(selected))
+        throw new QAError("An incomplete share is preserved for inspection.");
+      const item = Array.from(store.pruneCandidates([run])).find(
+        (item) => item.id === evidenceId && item.complete,
+      );
+      if (item?.grade !== "private_raw")
+        throw new QAError("Requested raw evidence is unavailable.");
+      const original = within(folder, item.path);
+      if (digest(original) !== item.sha256)
+        throw new QAError("Raw evidence digest changed.");
+      let payload: { command?: string; error?: { code?: string } };
+      try {
+        payload = JSON.parse(fs.readFileSync(original, "utf8"));
+      } catch {
+        payload = {};
+      }
+      const code = readJson(join(dirname(original), "exit.json"));
+      const bytes = encode({
+        command: payload?.command ?? null,
+        error_code: payload?.error?.code ?? null,
+        process_exit: code.process_exit,
+        source_evidence: evidenceId,
+        redactions: [
+          "raw arguments, paths, body, credentials and diagnostic text omitted",
+        ],
+      });
+      const timestamp = now();
+      const meta: Evidence[] = [
+        {
+          id: key(),
+          path: relative(folder, summary),
+          grade: "shareable_copy",
+          producer: "redacted summary",
+          length: bytes.length,
+          sha256: hash(bytes),
+          complete: true,
+          published: timestamp,
+          expires: timestamp + manifest.policy.shareable_copy_seconds,
+        },
+      ];
+      return {
+        value: { path: summary, already_published: false },
+        writes: [
+          { path: summary, bytes },
+          { path: join(selected, "evidence.json"), bytes: encode(meta) },
+        ],
+      };
+    },
+  );
 }

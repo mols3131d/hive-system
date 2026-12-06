@@ -20,7 +20,7 @@ async function main(argv: string[]): Promise<number> {
     "./src/sandbox.ts"
   );
   const { acquireLock, info, names, privateDir } = await import(
-    "./src/store.ts"
+    "./src/files.ts"
   );
   const commandIndex = argv.findIndex(
     (value, index) =>

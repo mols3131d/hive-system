@@ -7,17 +7,6 @@ import {
   REUSE_CLAIM,
 } from "./cleanup.ts";
 import { directory, lookup, ownedTree } from "./directory.ts";
-import type { Reservation, Reservations } from "./fixture.ts";
-import {
-  fdPath,
-  getTag,
-  io,
-  mkdirAt,
-  openAt,
-  QAError,
-  removeTag,
-  setTag,
-} from "./linux.ts";
 import {
   acquireLock,
   encode,
@@ -30,7 +19,18 @@ import {
   readJson,
   stamp,
   writeAll,
-} from "./store.ts";
+} from "./files.ts";
+import type { Reservation, Reservations } from "./fixture.ts";
+import {
+  fdPath,
+  getTag,
+  io,
+  mkdirAt,
+  openAt,
+  QAError,
+  removeTag,
+  setTag,
+} from "./linux.ts";
 
 export function createManagedSlot(
   base: string,

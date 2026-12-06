@@ -41,15 +41,20 @@ function requireArg(value: string | undefined, name: string): string {
   return value;
 }
 
+const display = (value: unknown) => console.log(JSON.stringify(value, null, 2));
+
 async function main(args: string[]): Promise<number> {
   const { catalog } = await import("./src/cases.ts");
   const { toolPaths } = await import("./src/fixture.ts");
-  const { display, reports, share } = await import("./src/report.ts");
-  const { cleanSlot, reconcile, runPlan } = await import("./src/runner.ts");
-  const { nameCase, readRun, runDir } = await import("./src/runs.ts");
+  const { reports } = await import("./src/report.ts");
+  const { share } = await import("./src/record.ts");
+  const { cleanSlot, reconcile, runPlan, triage } = await import(
+    "./src/runner.ts"
+  );
+  const { readHistory, readRun } = await import("./src/runs.ts");
   const { platform } = await import("./src/sandbox.ts");
-  const { config, identifier, info, key, names, now, privateDir, Store } =
-    await import("./src/store.ts");
+  const { config, Store } = await import("./src/store.ts");
+  const { identifier, info, names } = await import("./src/files.ts");
   const index = args.findIndex(
     (value, i) =>
       commands.includes(value) &&
@@ -175,24 +180,38 @@ async function main(args: string[]): Promise<number> {
           "Supply one run or the two exact run identifiers for --compare.",
         );
       }
-      store.locked(() =>
-        reports(
-          {
-            compare: values.compare
-              ? [values.compare, positionals[0]]
-              : undefined,
-            run: values.compare ? undefined : positionals[0],
-            detail: values.case,
-            suite: values.suite,
-            hiveSha: values["hive-sha"],
-            hiveHash: values["hive-sha256"],
-            fixture: values.fixture,
-            since: values.since,
-            json: values.json,
-          },
-          store,
-        ),
-      );
+      const options = {
+        detail: values.case,
+        suite: values.suite,
+        hiveSha: values["hive-sha"],
+        hiveHash: values["hive-sha256"],
+        fixture: values.fixture,
+        since: values.since ? Date.parse(values.since) / 1000 : undefined,
+        json: values.json,
+      };
+      const lines = store.locked(() => {
+        if (values.compare)
+          return reports(options, {
+            kind: "compare",
+            left: readRun(store, values.compare),
+            right: readRun(store, positionals[0]),
+          });
+        const capacity = () => (values.json ? store.capacity() : undefined);
+        if (positionals[0])
+          return reports(options, {
+            kind: "run",
+            report: readRun(store, positionals[0]),
+            capacity: capacity(),
+          });
+        if (options.since !== undefined && !Number.isFinite(options.since))
+          throw new QAError("Invalid ISO-8601 start time.");
+        return reports(options, {
+          kind: "history",
+          reports: readHistory(store),
+          capacity: capacity(),
+        });
+      });
+      for (const line of lines) console.log(line);
       break;
     }
     case "triage": {
@@ -211,26 +230,9 @@ async function main(args: string[]): Promise<number> {
       const name = requireArg(values.case, "--case");
       const reason = requireArg(values.reason, "--reason");
       const owner = requireArg(values.owner, "--owner");
-      const [folder, manifest] = runDir(store, positionals[0]);
-      if (
-        !manifest.cases.some(
-          (plan) => name === plan.case || name === nameCase(plan),
-        )
-      ) {
-        throw new QAError("Triage case is not in the original plan.");
-      }
-      const path = join(
-        privateDir(join(folder, "triage"), true),
-        `${key()}.json`,
+      console.log(
+        triage(store, positionals[0], name, reason, owner, values["follow-up"]),
       );
-      store.put(path, {
-        case: name,
-        owner: owner.slice(0, 240),
-        reason: reason.slice(0, 1800),
-        follow_up: values["follow-up"] ?? null,
-        timestamp: now(),
-      });
-      console.log(path);
       break;
     }
     case "evidence": {

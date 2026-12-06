@@ -1,17 +1,12 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { errorCode, message } from "./linux.ts";
-import { createManagedSlot } from "./reuse.ts";
 import {
-  boot,
-  type Capture,
-  readSettings,
-  Sandbox,
-  SHA,
-  seed,
-  slug,
-} from "./sandbox.ts";
+  type CaseTarget,
+  ProductFailure,
+  type Target,
+  type WriteIntent,
+} from "./cases.ts";
 import {
   acquireLock,
   canonical,
@@ -23,26 +18,23 @@ import {
   identity,
   info,
   key,
-  type Product,
   privateDir,
   publish,
-  QAError,
-  RESERVATION_PUBLICATION,
   readJson,
-  type Store,
-  type Tools,
-} from "./store.ts";
+} from "./files.ts";
+import { errorCode, message } from "./linux.ts";
+import { createManagedSlot } from "./reuse.ts";
+import { type Capture, type Product, QAError } from "./runtime.ts";
+import { boot, readSettings, Sandbox, SHA, seed, slug } from "./sandbox.ts";
+import { RESERVATION_PUBLICATION, type Store, type Tools } from "./store.ts";
 
 export const EXTRA = join(
   import.meta.dirname,
   "../fixtures/qa-synthetic-scope.sql",
 );
 export const ACTOR = "synthetic-hive-qa";
-export const targets = ["a", "b"] as const;
-export type Target = (typeof targets)[number];
 export type Slots = Partial<Record<Target, string>>;
 export type Fixtures = Partial<Record<Target, Fixture>>;
-export class ProductFailure extends Error {}
 
 export function uuid7(): string {
   const value = randomBytes(16);
@@ -188,7 +180,7 @@ export class Reservations {
   }
 
   claim(): void {
-    this.store.locked(() => {
+    this.store.publishBatch(() => {
       const intent = this.publicationRecord(ownerIdentity(), "publishing");
       if (
         !equal(
@@ -212,24 +204,20 @@ export class Reservations {
           bytes: encode(this.record(slug, intent.owner)),
         };
       });
-      const publishing = encode(intent);
-      const execution = encode({ ...intent, phase: "execution" });
-      // Slot files live outside the run and cannot draw on its reservation.
-      // Account for the whole batch and the overlapping phase replacement
-      // before publishing anything, under the same store and slot locks.
-      this.store.gate(publishing.length + execution.length, {
+      return {
+        value: undefined,
         run: this.run,
-        path: this.publication,
-        addReserve: records.reduce(
-          (total, { bytes }) => total + bytes.length,
-          0,
-        ),
-      });
-      publish(this.publication, publishing, true);
-      for (const { path, bytes, replace } of records)
-        publish(path, bytes, replace);
-      // The caller may begin fixture operations only after this is durable.
-      publish(this.publication, execution, true);
+        writes: [
+          { path: this.publication, bytes: encode(intent), replace: true },
+          ...records,
+          // Fixture operations begin only after the last transition is durable.
+          {
+            path: this.publication,
+            bytes: encode({ ...intent, phase: "execution" }),
+            replace: true,
+          },
+        ],
+      };
     });
   }
 
@@ -293,19 +281,6 @@ export class Reservations {
       true,
     );
   }
-}
-
-export interface WriteIntent {
-  request_id: string;
-  fingerprint: string;
-  workspace_id: string;
-  area_id: string;
-  actor: string;
-  generation: string;
-  kind: "artifact" | "issue";
-  body_sha256: string;
-  purpose?: string;
-  selector?: string | null;
 }
 
 export class Fixture {
@@ -472,7 +447,45 @@ export class Fixture {
     return result;
   }
 
-  async takeSnapshot(name: string) {
+  forCase(record: Capture): CaseTarget {
+    this.recorder = record;
+    this.qa.record = record;
+    return {
+      slug: this.slug,
+      records: { ...this.qa.fixture },
+      cli: (step, args, expected) => this.cli(step, args, { expected }),
+      targetArgs: () => this.qa.target(),
+      takeSnapshot: (name) => this.takeSnapshot(name),
+      writeArgs: (kind, request, allow) => this.writeArgs(kind, request, allow),
+      restartAndProbe: () => this.restartAndProbe(),
+      runtimeIdentity: async () =>
+        (await this.qa.status()).hive.committed_identity,
+    };
+  }
+
+  private async restartAndProbe() {
+    const first = await this.qa.status();
+    const reader = this.qa.reader();
+    const unlock = this.commandLock();
+    try {
+      const stopped = await this.qa.stop();
+      const stale = await this.cli("stale-runtime", ["workspace", "status"], {
+        credentials: reader,
+        explicit: true,
+        expected: 7,
+      });
+      await this.start();
+      return {
+        committed: first.hive.committed_identity,
+        stopped: stopped.process_exit,
+        stale,
+      };
+    } finally {
+      unlock();
+    }
+  }
+
+  private async takeSnapshot(name: string) {
     const show = await this.cli(`${name}-issue`, [
       "issue",
       "show",
@@ -495,7 +508,7 @@ export class Fixture {
     };
   }
 
-  writeArgs(
+  private writeArgs(
     kind: WriteIntent["kind"],
     request: string,
     allow = true,

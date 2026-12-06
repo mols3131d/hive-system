@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { equal, type Identity, info, names, stamp, uid } from "./files.ts";
 import {
   directoryEntries,
   fdPath,
@@ -7,7 +8,6 @@ import {
   QAError,
   unlinkAt,
 } from "./linux.ts";
-import { equal, type Identity, info, names, stamp, uid } from "./store.ts";
 
 export function lookup(parent: number, name: string): fs.Stats | undefined {
   return info(fdPath(parent, name));

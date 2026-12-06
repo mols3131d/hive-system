@@ -3,7 +3,6 @@ import fs from "node:fs";
 import { constants } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { directory, ownedTree, tree } from "./directory.ts";
-import { loopbackPort, message, QAError, unlinkAt } from "./linux.ts";
 import {
   canonical,
   digest,
@@ -12,13 +11,14 @@ import {
   identity,
   info,
   key,
-  type Product,
   privateDir,
   publish,
   readJson,
   stamp,
   uid,
-} from "./store.ts";
+} from "./files.ts";
+import { loopbackPort, message, QAError, unlinkAt } from "./linux.ts";
+import type { Capture, CommandResult, Product } from "./runtime.ts";
 
 export const SEED = join(
   import.meta.dirname,
@@ -65,15 +65,6 @@ interface Metadata extends Origin {
   configured?: boolean;
   stop_verified?: boolean;
 }
-
-export type CommandResult = [number, Buffer, Buffer];
-export type Capture = (
-  name: string,
-  argv: string[],
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-  credentials?: NodeJS.ProcessEnv,
-) => Promise<CommandResult>;
 
 export function slug(name: unknown): string {
   if (

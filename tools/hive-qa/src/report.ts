@@ -1,36 +1,14 @@
-import fs from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
-import {
-  nameCase,
-  type Report,
-  readRun,
-  reproductionLinks,
-  runDir,
-} from "./runs.ts";
-import {
-  digest,
-  type Evidence,
-  encode,
-  equal,
-  hash,
-  identifier,
-  info,
-  key,
-  names,
-  now,
-  privateDir,
-  publish,
-  QAError,
-  readJson,
-  type Store,
-  within,
-} from "./store.ts";
+import { basename, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import type { Report } from "./runs.ts";
 
-export const display = (value: unknown) =>
-  console.log(JSON.stringify(value, null, 2));
+const nameCase = (row: { case: string; variant: string }) =>
+  `${row.case}:${row.variant}`;
+
+const json = (value: unknown) => JSON.stringify(value, null, 2);
 const timeline = (time: number) =>
   `${new Date(time * 1000).toISOString().slice(0, 16).replace("T", " ")}Z`;
-const link = (run: string) => `[${identifier(run)}](../${run}/manifest.json)`;
+const link = (run: string) => `[${run}](../${run}/manifest.json)`;
 const totals = (cases: { verdict: string }[]) =>
   cases.reduce<Record<string, number>>((counts, row) => {
     counts[row.verdict] = (counts[row.verdict] ?? 0) + 1;
@@ -118,7 +96,7 @@ export function reportSummary(value: Report, detail?: string): string {
           const name = basename(item.path);
           if (["present", "partial"].includes(item.state)) {
             lines.push(
-              `    - ${item.state} · [${name}](<${within(value.path, item.path)}>)`,
+              `    - ${item.state} · [${name}](<${join(value.path, item.path)}>)`,
             );
           } else
             lines.push(
@@ -144,17 +122,22 @@ export interface ReportsOptions {
   hiveSha?: string;
   hiveHash?: string;
   fixture?: string;
-  since?: string;
+  since?: number;
 }
 
-export function reports(args: ReportsOptions, store: Store): void {
-  if (args.compare) {
-    const [left, right] = args.compare.map((run) => readRun(store, run));
+export type ReportInput =
+  | { kind: "compare"; left: Report; right: Report }
+  | { kind: "run"; report: Report; capacity?: unknown }
+  | { kind: "history"; reports: Report[]; capacity?: unknown };
+
+export function reports(args: ReportsOptions, input: ReportInput): string[] {
+  if (input.kind === "compare") {
+    const { left, right } = input;
     const a = left.manifest;
     const b = right.manifest;
     const differences = (
       ["inputs", "seed", "catalog_sha256", "synthetic_writes"] as const
-    ).filter((key) => !equal(a[key], b[key]));
+    ).filter((key) => !isDeepStrictEqual(a[key], b[key]));
     const common = new Map(left.cases.map((row) => [nameCase(row), row]));
     const cases = right.cases.flatMap((row) => {
       const first = common.get(nameCase(row));
@@ -171,36 +154,32 @@ export function reports(args: ReportsOptions, store: Store): void {
           ]
         : [];
     });
-    display({
-      comparable: !differences.length && !!cases.length,
-      differences,
-      left_hive: a.tools,
-      right_hive: b.tools,
-      cases,
-    });
-    return;
+    return [
+      json({
+        comparable: !differences.length && !!cases.length,
+        differences,
+        left_hive: a.tools,
+        right_hive: b.tools,
+        cases,
+      }),
+    ];
   }
-  if (args.run) {
-    const result = readRun(store, args.run);
-    if (args.json) display({ ...result, capacity: store.capacity() });
-    else console.log(reportSummary(result, args.detail));
-    return;
-  }
-  const links = reproductionLinks(store);
-  const since = args.since ? Date.parse(args.since) / 1000 : undefined;
-  if (since !== undefined && !Number.isFinite(since))
-    throw new QAError("Invalid ISO-8601 start time.");
+  if (input.kind === "run")
+    return [
+      args.json
+        ? json({ ...input.report, capacity: input.capacity })
+        : reportSummary(input.report, args.detail),
+    ];
   const history = [];
-  for (const run of names(store.runs)) {
-    if (!info(join(store.runs, run, "manifest.json"))) continue;
-    const result = readRun(store, run, links);
+  for (const result of input.reports) {
+    const run = result.manifest.run;
     const plan = result.manifest;
     if (
       (args.suite && args.suite !== plan.suite) ||
       (args.hiveSha && args.hiveSha !== plan.tools.hive_source_sha) ||
       (args.hiveHash && args.hiveHash !== plan.tools.hive_sha256) ||
       (args.fixture && args.fixture !== plan.inputs.fixture) ||
-      (since !== undefined && since > plan.started) ||
+      (args.since !== undefined && args.since > plan.started) ||
       (args.detail &&
         !plan.cases.some(
           (item) => args.detail === item.case || args.detail === nameCase(item),
@@ -223,89 +202,29 @@ export function reports(args: ReportsOptions, store: Store): void {
     });
   }
   history.sort((a, b) => b.started - a.started);
-  if (args.json) display({ history, capacity: store.capacity() });
-  else
-    for (const row of history) {
-      const attention = Object.entries(row.counts).reduce(
-        (n, [verdict, count]) =>
-          n + (["passed", "skipped"].includes(verdict) ? 0 : count),
-        0,
-      );
-      console.log(
-        `${row.run}  ${timeline(row.finished ?? row.started)}  ${row.state}  attention ${attention}`,
-      );
-      console.log(`  ${row.suite ?? "Selected cases"} · use report ${row.run}`);
-      console.log(
-        `  Attempts ${row.attempts} · Earlier failed attempts ${row.prior_failures}`,
-      );
-      if (row.origin) {
-        console.log(`  From ${link(row.origin.run)}`);
-        console.log(
-          `  Original failed cases ${row.origin.cases.filter((item) => item.verdict === "failed").length}`,
-        );
-      }
-      for (const child of row.follow_ups)
-        console.log(`  Follow-up ${link(child)}`);
-    }
-}
-
-export function share(store: Store, run: string, evidenceId: string) {
-  const [folder, manifest] = runDir(store, run);
-  return store.locked(() => {
-    if (store.protectReason(run))
-      throw new QAError(
-        "Active or unresolved source evidence cannot be shared.",
-      );
-    const directory = privateDir(join(folder, "shared"), true);
-    const selected = join(directory, identifier(evidenceId));
-    const summary = join(selected, "summary.json");
-    if (info(summary) && info(join(selected, "evidence.json"))?.isFile())
-      return { path: summary, already_published: true };
-    if (info(selected))
-      throw new QAError("An incomplete share is preserved for inspection.");
-    const item = Array.from(store.pruneCandidates([run])).find(
-      (item) => item.id === evidenceId && item.complete,
+  if (args.json) return [json({ history, capacity: input.capacity })];
+  const lines: string[] = [];
+  for (const row of history) {
+    const attention = Object.entries(row.counts).reduce(
+      (n, [verdict, count]) =>
+        n + (["passed", "skipped"].includes(verdict) ? 0 : count),
+      0,
     );
-    if (item?.grade !== "private_raw")
-      throw new QAError("Requested raw evidence is unavailable.");
-    const original = within(folder, item.path);
-    if (digest(original) !== item.sha256)
-      throw new QAError("Raw evidence digest changed.");
-    let payload: { command?: string; error?: { code?: string } };
-    try {
-      payload = JSON.parse(fs.readFileSync(original, "utf8"));
-    } catch {
-      payload = {};
+    lines.push(
+      `${row.run}  ${timeline(row.finished ?? row.started)}  ${row.state}  attention ${attention}`,
+    );
+    lines.push(`  ${row.suite ?? "Selected cases"} · use report ${row.run}`);
+    lines.push(
+      `  Attempts ${row.attempts} · Earlier failed attempts ${row.prior_failures}`,
+    );
+    if (row.origin) {
+      lines.push(`  From ${link(row.origin.run)}`);
+      lines.push(
+        `  Original failed cases ${row.origin.cases.filter((item) => item.verdict === "failed").length}`,
+      );
     }
-    const code = readJson(join(dirname(original), "exit.json"));
-    const bytes = encode({
-      command: payload?.command ?? null,
-      error_code: payload?.error?.code ?? null,
-      process_exit: code.process_exit,
-      source_evidence: evidenceId,
-      redactions: [
-        "raw arguments, paths, body, credentials and diagnostic text omitted",
-      ],
-    });
-    const timestamp = now();
-    const meta: Evidence[] = [
-      {
-        id: key(),
-        path: relative(folder, summary),
-        grade: "shareable_copy",
-        producer: "redacted summary",
-        length: bytes.length,
-        sha256: hash(bytes),
-        complete: true,
-        published: timestamp,
-        expires: timestamp + manifest.policy.shareable_copy_seconds,
-      },
-    ];
-    const note = encode(meta);
-    store.gate(bytes.length + note.length);
-    privateDir(selected, true);
-    publish(summary, bytes);
-    publish(join(selected, "evidence.json"), note);
-    return { path: summary, already_published: false };
-  });
+    for (const child of row.follow_ups)
+      lines.push(`  Follow-up ${link(child)}`);
+  }
+  return lines;
 }
