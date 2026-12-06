@@ -1,6 +1,6 @@
-import fs from "node:fs";
 import { basename, join, relative } from "node:path";
 import type { Case, Target } from "./cases/cases.ts";
+import type { Slots } from "./fixture.ts";
 import {
   identifier,
   info,
@@ -8,10 +8,9 @@ import {
   privateDir,
   readJson,
   within,
-} from "./files.ts";
-import { ownerIdentity, processTicks, type Slots } from "./fixture.ts";
-import { errorCode } from "./linux.ts";
-import { type Product, QAError } from "./runtime.ts";
+} from "./platform/files.ts";
+import { type owner, ownerAlive } from "./platform/linux.ts";
+import { type Product, QAError } from "./platform/runtime.ts";
 import type { Deletion, Evidence, Policy, Store, Tools } from "./store.ts";
 
 export interface CaseOutcome {
@@ -50,10 +49,6 @@ export interface Manifest {
   policy: Policy;
 }
 
-export const owner = () => ({
-  ...ownerIdentity(),
-  namespace: fs.readlinkSync("/proc/self/ns/pid"),
-});
 export const caseDir = (folder: string, plan: Case) =>
   join(folder, "cases", identifier(plan.case), identifier(plan.variant));
 const attemptNumber = (path: string) =>
@@ -75,18 +70,6 @@ export function runDir(
 }
 
 export { attemptNumber };
-
-export function ownerAlive(observed: Manifest["owner"]): boolean | null {
-  const current = owner();
-  if (observed.boot !== current.boot) return false;
-  if (observed.namespace !== current.namespace) return null;
-  try {
-    return processTicks(observed.pid) === observed.ticks;
-  } catch (error) {
-    if (errorCode(error) !== "ENOENT") throw error;
-    return false;
-  }
-}
 
 function readSteps(
   folder: string,

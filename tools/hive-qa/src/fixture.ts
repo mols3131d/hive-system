@@ -21,11 +21,11 @@ import {
   privateDir,
   publish,
   readJson,
-} from "./files.ts";
-import { errorCode, message } from "./linux.ts";
+} from "./platform/files.ts";
+import { errorCode, message, ownerIdentity } from "./platform/linux.ts";
+import { type Capture, type Product, QAError } from "./platform/runtime.ts";
 import { createManagedSlot } from "./reuse.ts";
-import { type Capture, type Product, QAError } from "./runtime.ts";
-import { boot, readSettings, Sandbox, SHA, seed, slug } from "./sandbox.ts";
+import { readSettings, Sandbox, SHA, seed, slug } from "./sandbox/sandbox.ts";
 import { RESERVATION_PUBLICATION, type Store, type Tools } from "./store.ts";
 
 export const EXTRA = join(
@@ -60,22 +60,6 @@ function fixtureIds(): Record<string, string> {
     ].map((name) => [name, uuid7()]),
   );
 }
-
-export function processTicks(pid: number): number {
-  const value = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-  return Number(
-    value
-      .slice(value.lastIndexOf(")") + 1)
-      .trim()
-      .split(/\s+/)[19],
-  );
-}
-
-export const ownerIdentity = () => ({
-  boot: boot(),
-  pid: process.pid,
-  ticks: processTicks(process.pid),
-});
 
 function slotKey(base: string, slot: string): string {
   return hash(

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { digest, files, info, names } from "../src/files.ts";
+import { digest, files, info, names } from "../src/platform/files.ts";
 import { json, makeHarness, read, runKey } from "./hive-qa-test-support.ts";
 
 const { base, invoke, background, folder, proof } =

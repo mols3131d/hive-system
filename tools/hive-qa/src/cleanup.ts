@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { Target } from "./cases/cases.ts";
-import { directory, lookup, ownedTree, tree } from "./directory.ts";
+import type { Fixture, Reservation, Reservations } from "./fixture.ts";
+import { directory, lookup, ownedTree, tree } from "./platform/directory.ts";
 import {
   canonical,
   digest,
@@ -15,8 +16,7 @@ import {
   readJson,
   stamp,
   uid,
-} from "./files.ts";
-import type { Fixture, Reservation, Reservations } from "./fixture.ts";
+} from "./platform/files.ts";
 import {
   fdPath,
   getTag,
@@ -25,8 +25,8 @@ import {
   openAt,
   QAError,
   setTag,
-} from "./linux.ts";
-import type { Capture, Product } from "./runtime.ts";
+} from "./platform/linux.ts";
+import type { Capture, Product } from "./platform/runtime.ts";
 import type { Store } from "./store.ts";
 
 export const CLEANUP_TAG = "user.hive_qa_cleanup_generation";

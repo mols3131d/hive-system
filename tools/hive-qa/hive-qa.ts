@@ -2,7 +2,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { QAError, runCli } from "./src/runtime.ts";
+import { QAError, runCli } from "./src/platform/runtime.ts";
 
 const help = `Usage: node tools/hive-qa/hive-qa.ts [--workspaces-root PATH] [--config PATH] <command>
 
@@ -52,9 +52,9 @@ async function main(args: string[]): Promise<number> {
     "./src/runner.ts"
   );
   const { readHistory, readRun } = await import("./src/runs.ts");
-  const { platform } = await import("./src/sandbox.ts");
+  const { platform } = await import("./src/sandbox/sandbox.ts");
   const { config, Store } = await import("./src/store.ts");
-  const { identifier, info, names } = await import("./src/files.ts");
+  const { identifier, info, names } = await import("./src/platform/files.ts");
   const index = args.findIndex(
     (value, i) =>
       commands.includes(value) &&

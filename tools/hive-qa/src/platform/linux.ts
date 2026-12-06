@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { join } from "node:path";
 import { getSystemErrorName } from "node:util";
-import { QAError, requireFfi } from "./runtime.ts";
+import { errorCode, QAError, requireFfi } from "./runtime.ts";
 
 export { errorCode, message, QAError } from "./runtime.ts";
 
@@ -231,5 +231,39 @@ export function loopbackPort(requested = 0): number {
     return address.readUInt16BE(2);
   } finally {
     fs.closeSync(fd);
+  }
+}
+
+export const boot = () =>
+  fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+export function processTicks(pid: number): number {
+  const value = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+  return Number(
+    value
+      .slice(value.lastIndexOf(")") + 1)
+      .trim()
+      .split(/\s+/)[19],
+  );
+}
+
+export const ownerIdentity = () => ({
+  boot: boot(),
+  pid: process.pid,
+  ticks: processTicks(process.pid),
+});
+
+export const owner = () => ({
+  ...ownerIdentity(),
+  namespace: fs.readlinkSync("/proc/self/ns/pid"),
+});
+export function ownerAlive(observed: ReturnType<typeof owner>): boolean | null {
+  const current = owner();
+  if (observed.boot !== current.boot) return false;
+  if (observed.namespace !== current.namespace) return null;
+  try {
+    return processTicks(observed.pid) === observed.ticks;
+  } catch (error) {
+    if (errorCode(error) !== "ENOENT") throw error;
+    return false;
   }
 }

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { platform } from "../src/sandbox.ts";
+import { platform } from "../src/sandbox/sandbox.ts";
 
 const root = join(import.meta.dirname, "..");
 const cli = join(root, "hive-qa.ts");
@@ -17,8 +17,8 @@ function inject(code: string): string {
   const library = pathToFileURL(join(root, "src/")).href;
   const prelude = `import fs from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { io, removeTag } from '${library}linux.ts';
-import { tree } from '${library}directory.ts';
+import { io, removeTag } from '${library}platform/linux.ts';
+import { tree } from '${library}platform/directory.ts';
 import { Store } from '${library}store.ts';
 import { Cases, ProductFailure } from '${library}cases/cases.ts';
 import { caseExecution } from '${library}runner.ts';

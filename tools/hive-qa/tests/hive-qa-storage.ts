@@ -14,11 +14,10 @@ import {
   names,
   publish,
   readJson,
-} from "../src/files.ts";
-import { io } from "../src/linux.ts";
+} from "../src/platform/files.ts";
+import { io, owner } from "../src/platform/linux.ts";
 import { Recorder } from "../src/record.ts";
 import { caseExecution } from "../src/runner.ts";
-import { owner } from "../src/runs.ts";
 import { type Evidence, MIB, Store } from "../src/store.ts";
 
 process.umask(0o077);
@@ -72,7 +71,7 @@ function fixture(t: TestContext) {
   }
   const script = (body: string) => `import fs from 'node:fs';
     import { Store } from '${library}store.ts';
-    import { io } from '${library}linux.ts';
+    import { io } from '${library}platform/linux.ts';
     const store = new Store(${JSON.stringify(base)}, ${JSON.stringify(config)}, true);
     ${body}`;
   const spawnArgs = (body: string) => [

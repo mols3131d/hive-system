@@ -2,7 +2,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { message, QAError, runCli } from "./src/runtime.ts";
+import { message, QAError, runCli } from "./src/platform/runtime.ts";
 
 const help = `Usage: node tools/hive-qa/hive-wsl-qa.ts [--workspaces-root PATH] --sandbox SLUG <command>
 
@@ -17,10 +17,10 @@ Run with node --experimental-ffi on 64-bit Ubuntu WSL2.`;
 
 async function main(argv: string[]): Promise<number> {
   const { platform, readSettings, Sandbox, slug, writeJson } = await import(
-    "./src/sandbox.ts"
+    "./src/sandbox/sandbox.ts"
   );
   const { acquireLock, info, names, privateDir } = await import(
-    "./src/files.ts"
+    "./src/platform/files.ts"
   );
   const commandIndex = argv.findIndex(
     (value, index) =>

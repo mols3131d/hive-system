@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { constants } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { directory, ownedTree, tree } from "./directory.ts";
+import { directory, ownedTree, tree } from "../platform/directory.ts";
 import {
   canonical,
   digest,
@@ -16,17 +16,21 @@ import {
   readJson,
   stamp,
   uid,
-} from "./files.ts";
-import { loopbackPort, message, QAError, unlinkAt } from "./linux.ts";
-import type { Capture, CommandResult, Product } from "./runtime.ts";
+} from "../platform/files.ts";
+import {
+  boot,
+  loopbackPort,
+  message,
+  QAError,
+  unlinkAt,
+} from "../platform/linux.ts";
+import type { Capture, CommandResult, Product } from "../platform/runtime.ts";
 
 export const SEED = join(
   import.meta.dirname,
-  "../../../tests/fixtures/workspace-scope.sql",
+  "../../../../tests/fixtures/workspace-scope.sql",
 );
 export const SHA = /^[0-9a-f]{40}$/;
-export const boot = () =>
-  fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
 const DEFAULT_RECORDS = {
   area: "01900000-0000-7000-8000-000000000002",
   project: "01900000-0000-7000-8000-000000000005",

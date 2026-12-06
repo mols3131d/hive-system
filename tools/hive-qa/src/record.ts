@@ -15,10 +15,10 @@ import {
   readJson,
   syncDir,
   within,
-} from "./files.ts";
-import { io, message, QAError } from "./linux.ts";
+} from "./platform/files.ts";
+import { io, message, QAError } from "./platform/linux.ts";
+import type { Capture, CommandResult } from "./platform/runtime.ts";
 import { runDir } from "./runs.ts";
-import type { Capture, CommandResult } from "./runtime.ts";
 import type { Evidence, Store } from "./store.ts";
 
 export class Recorder {

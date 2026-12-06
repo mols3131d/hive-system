@@ -18,9 +18,12 @@ for (const cli of ["hive-qa.ts", "hive-wsl-qa.ts"]) {
   test(`${cli} describes setup before loading the backend`, (t) => {
     const base = fs.mkdtempSync(join(tmpdir(), "hive-qa-runtime-"));
     t.after(() => fs.rmSync(base, { recursive: true }));
-    fs.mkdirSync(join(base, "src"));
+    fs.mkdirSync(join(base, "src/platform"), { recursive: true });
     fs.copyFileSync(join(tool, cli), join(base, cli));
-    fs.copyFileSync(join(tool, "src/runtime.ts"), join(base, "src/runtime.ts"));
+    fs.copyFileSync(
+      join(tool, "src/platform/runtime.ts"),
+      join(base, "src/platform/runtime.ts"),
+    );
     const result = spawnSync(
       process.execPath,
       ["--no-experimental-ffi", join(base, cli), "--help"],
