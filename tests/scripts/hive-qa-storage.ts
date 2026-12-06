@@ -5,8 +5,11 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
+import { Cases, catalog, selection } from "../../scripts/hive_qa/cases.ts";
 import { io } from "../../scripts/hive_qa/linux.ts";
 import { Recorder } from "../../scripts/hive_qa/record.ts";
+import { caseExecution } from "../../scripts/hive_qa/runner.ts";
+import { owner } from "../../scripts/hive_qa/runs.ts";
 import {
   type Evidence,
   encode,
@@ -215,6 +218,185 @@ test("child overflow retains actual exit and partial evidence below capacity", a
   assert.match(observed.collection_error, /capacity/);
   assert.ok(!stdout.complete && stdout.length > 0 && stdout.length < 1_100_000);
   assert.ok(fileBytes(store.root) <= MIB - store.policy().deletion_budget);
+});
+
+const padding = (length: number) => ({
+  bytes: "x".repeat(length - encode({ bytes: "" }).length),
+});
+
+function pacedOutput(path: string, chunkBytes: number): string[] {
+  return [
+    process.execPath,
+    "--input-type=module",
+    "-e",
+    `
+    import { statSync, writeSync } from "node:fs";
+    import { setTimeout } from "node:timers/promises";
+    const chunk = Buffer.alloc(${chunkBytes}, 0x78);
+    for (let size = chunk.length; size <= 96 * 1024; size += chunk.length) {
+      writeSync(1, chunk);
+      const deadline = Date.now() + 1500;
+      // Wait for the actual Recorder to persist each chunk before sending
+      // another. A rejected chunk never changes the file length.
+      while (statSync(process.argv[1]).size < size) {
+        if (Date.now() > deadline) process.exit(9);
+        await setTimeout(1);
+      }
+    }
+    process.exit(10);
+  `,
+    path,
+  ];
+}
+
+test("a full ordinary budget preserves exit 9, partial evidence and the case error", async (t) => {
+  const { store, setCapacity, start } = fixture(t);
+  setCapacity(1);
+  const peer = start("qa-peer");
+  const run = "qa-finish";
+  const [plan] = selection(catalog()[0], null, ["cli.scope.partial"]);
+  const manifest = {
+    schema: 1,
+    run,
+    suite: null,
+    cases: [plan],
+    slots: {},
+    persistent: [],
+    inputs: {},
+    tools: {},
+    started: 1,
+    owner: owner(),
+  };
+  const folder = store.startRun(run, (policy) => ({ ...manifest, policy }));
+  const policy = store.policy();
+  const current = store.capacity();
+  const slack =
+    policy.capacity_bytes -
+    current.used -
+    current.run_reserved -
+    current.retention_reserved;
+  store.put(join(store.root, "ordinary-padding.json"), padding(slack - 64));
+  const budget = readJson<{ bytes: number }>(join(folder, "budget.json")).bytes;
+  store.put(
+    join(folder, "padding.json"),
+    padding(budget - 64 * 1024 - 4096 - fileBytes(folder)),
+    run,
+  );
+  const peerBefore = readJson(join(peer, "budget.json"));
+  t.mock.method(Cases.prototype, "runAction", async function (this: Cases) {
+    const recorder = new Recorder(store, run, this.folder);
+    await recorder.capture(
+      "output",
+      pacedOutput(join(recorder.steps, "001-output/stdout"), 64),
+      folder,
+      {},
+    );
+  });
+  const [attempt, outcome] = await caseExecution.execute(
+    store,
+    run,
+    folder,
+    manifest,
+    plan,
+    {},
+  );
+  const step = join(attempt, "steps/001-output");
+  assert.equal(outcome.verdict, "error");
+  assert.match(outcome.reason, /steps\/001-output: Result capacity exhausted/);
+  store.put(join(attempt, "result.json"), outcome, run, true);
+  assert.equal(readJson(join(attempt, "result.json")).verdict, "error");
+  const exit = readJson(join(step, "exit.json"));
+  const [stdout, stderr] = readJson<Evidence[]>(join(step, "evidence.json"));
+  const raw = fs.readFileSync(join(step, "stdout"));
+  assert.equal(exit.process_exit, 9);
+  assert.match(exit.collection_error, /capacity exhausted/);
+  assert.ok(raw.length > 0 && raw.length < 4096 + 64);
+  assert.equal(stdout.length, raw.length);
+  assert.equal(stdout.sha256, hash(raw));
+  assert.equal(stdout.complete, false);
+  assert.equal(stderr.complete, false);
+  assert.equal(stdout.missing_reason, exit.collection_error);
+  assert.equal(stderr.missing_reason, exit.collection_error);
+  assert.deepEqual(readJson(join(peer, "budget.json")), peerBefore);
+  const after = store.capacity();
+  assert.equal(after.retention_reserved, policy.deletion_budget);
+  assert.ok(after.used + after.run_reserved + after.retention_reserved <= MIB);
+});
+
+test("recovery output and unfinished staging leave the remaining verdict budget intact", async (t) => {
+  const { store, setCapacity, start } = fixture(t);
+  setCapacity(1);
+  const run = "qa-recovery";
+  const folder = start(run);
+  const cleanup = join(folder, "cleanup");
+  fs.mkdirSync(cleanup, { mode: 0o700 });
+  const recorder = new Recorder(store, run, cleanup, true);
+  const { used, run_reserved, retention_reserved } = store.capacity();
+  store.put(
+    join(store.root, "ordinary-padding.json"),
+    padding(MIB - used - run_reserved - retention_reserved),
+  );
+  const budget = readJson<{ bytes: number }>(join(folder, "budget.json")).bytes;
+  store.put(
+    join(folder, "padding.json"),
+    padding(budget - 64 * 1024 - fileBytes(folder)),
+    run,
+  );
+  assert.throws(
+    () => store.put(join(folder, "next.json"), {}, run),
+    /capacity exhausted/,
+  );
+
+  const step = join(recorder.steps, "001-output");
+  await assert.rejects(
+    recorder.capture(
+      "output",
+      pacedOutput(join(step, "stdout"), 1024),
+      folder,
+      {},
+    ),
+    /steps\/001-output: Result capacity exhausted/,
+  );
+  const [stdout] = readJson<Evidence[]>(join(step, "evidence.json"));
+  assert.equal(readJson(join(step, "exit.json")).process_exit, 9);
+  assert.equal(stdout.length, 32 * 1024);
+  assert.equal(stdout.complete, false);
+
+  const before = store.capacity();
+  const intent = join(cleanup, "a.intent.json");
+  const rename = io.renameNew;
+  const interruption = t.mock.method(
+    io,
+    "renameNew",
+    (...args: Parameters<typeof rename>) => {
+      if (args[1] === intent) fail("EIO");
+      return rename(...args);
+    },
+  );
+  assert.throws(
+    () => store.put(intent, { state: "intent" }, run, true),
+    /injected EIO/,
+  );
+  interruption.mock.restore();
+  const [stage] = names(cleanup).filter((name) => name.endsWith(".stage"));
+  assert.ok(stage && !info(intent));
+  const stagedBytes = fs.lstatSync(join(cleanup, stage)).size;
+  const reopened = new Store(dirname(store.root), store.configPath, true);
+  const after = reopened.capacity();
+  assert.equal(after.used - before.used, stagedBytes);
+  assert.equal(before.run_reserved - after.run_reserved, stagedBytes);
+  assert.equal(after.used + after.run_reserved + after.retention_reserved, MIB);
+  assert.throws(
+    () => reopened.put(join(folder, "next.json"), {}, run),
+    /capacity exhausted/,
+  );
+  reopened.put(
+    join(folder, "interrupted.json"),
+    { state: "interrupted" },
+    run,
+    true,
+  );
+  assert.equal(readJson(join(folder, "interrupted.json")).state, "interrupted");
 });
 
 for (const stalls of [false, true]) {

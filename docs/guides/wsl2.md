@@ -372,7 +372,9 @@ without counting the same case twice.
 
 Result capacity counts logical bytes of raw files, metadata, staging and
 shared copies. Run reservations and a standing deletion reserve also reduce
-admission capacity. A lower cap applies when all commitments fit. Existing
+admission capacity. Ordinary output leaves each run's exit and recovery
+budget available. Recovery capture is bounded separately from the records
+that report its outcome. A lower cap applies when all commitments fit. Existing
 expiry dates stay fixed. `evidence prune --preview` lists expired and
 protected files. To remove an eligible original or copy, use
 `evidence prune --apply --evidence ID`. Each deletion requires a durable

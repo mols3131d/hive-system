@@ -1,6 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
-import { basename, dirname, isAbsolute, join, normalize } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  normalize,
+  relative,
+} from "node:path";
 import { parse } from "smol-toml";
 import { errorCode, flock, io, message, openAt, QAError } from "./linux.ts";
 
@@ -40,6 +47,9 @@ const DELETE_RECORD = 2048;
 const DELETE_BUDGET = 3 * DELETE_RECORD;
 const RUN_RESERVE = 384 * 1024;
 const FINISH_RESERVE = 64 * 1024;
+// Recovery commands need bounded raw capture even when ordinary output is
+// full. Keep the other half available for exit, evidence and verdict records.
+const RECOVERY_OUTPUT_RESERVE = FINISH_RESERVE / 2;
 export const uid = process.getuid?.() ?? -1;
 
 export interface Policy {
@@ -399,6 +409,78 @@ export function fileBytes(path: string): number {
 
 const sum = (values: Iterable<number>) =>
   Array.from(values).reduce((total, value) => total + value, 0);
+
+type RunBudget = { ordinary: number; recovery: number; finish: number };
+type BudgetClass = keyof RunBudget;
+
+function budgetClass(path: string): BudgetClass {
+  const parts = path.split("/");
+  const staged = /^\.(.+)\.[a-f0-9]{32}\.stage$/.exec(basename(path));
+  const name = staged?.[1] ?? basename(path);
+  // A partially written staging file is charged to the same class as its
+  // intended publication. Compute this from disk so a restart needs no ledger.
+  const step = parts.at(-3) === "steps";
+  const recoveryStep =
+    step &&
+    ((parts.length === 4 && parts[0] === "cleanup") ||
+      (parts.length === 5 && parts[0] === "reconciliation"));
+  if (recoveryStep && (name === "stdout" || name === "stderr"))
+    return "recovery";
+  if (
+    step &&
+    (name === "exit.json" ||
+      name === "evidence.json" ||
+      (recoveryStep && name === "invocation.json"))
+  )
+    return "finish";
+  if (
+    (parts.length === 1 &&
+      ["interrupted.json", "released.json", "result.json"].includes(name)) ||
+    (parts[0] === "cases" &&
+      (parts.length === 4 || parts.length === 5) &&
+      name === "result.json") ||
+    (parts[0] === "reconciliation" &&
+      parts.length === 3 &&
+      name === "result.json") ||
+    (parts[0] === "cleanup" &&
+      parts.length === 2 &&
+      /^[ab](\.(?:intent|binding|unresolved))?\.json$/.test(name))
+  )
+    return "finish";
+  return "ordinary";
+}
+
+function remainingBudget(run: string, reserved: number): RunBudget {
+  const used: RunBudget = { ordinary: 0, recovery: 0, finish: 0 };
+  for (const file of files(run)) {
+    used[budgetClass(relative(run, file))] += fs.lstatSync(file).size;
+  }
+  const recovery = RECOVERY_OUTPUT_RESERVE - used.recovery;
+  const finish = FINISH_RESERVE - RECOVERY_OUTPUT_RESERVE - used.finish;
+  // Protected work can also use uncommitted ordinary space. Ordinary output
+  // never makes either protected obligation shrink.
+  const ordinary =
+    reserved -
+    FINISH_RESERVE -
+    used.ordinary +
+    Math.min(0, recovery) +
+    Math.min(0, finish);
+  return {
+    ordinary: Math.max(0, ordinary),
+    recovery: Math.max(0, recovery),
+    finish: Math.max(0, finish),
+  };
+}
+
+function totalReserved(reserves: Map<string, RunBudget>): number {
+  return sum(
+    Array.from(
+      reserves.values(),
+      ({ ordinary, recovery, finish }) => ordinary + recovery + finish,
+    ),
+  );
+}
+
 const changed = (wanted: Policy, effective: Policy) =>
   Object.entries(wanted).some(
     ([key, value]) => value !== effective[key as keyof Policy],
@@ -481,15 +563,22 @@ export class Store {
     return effective;
   }
 
-  obligations(): [Map<string, number>, number, number] {
-    const reserves = new Map<string, number>();
+  obligations(): [Map<string, RunBudget>, number, number] {
+    const reserves = new Map<string, RunBudget>();
     for (const name of names(join(this.root, "runs"))) {
       const run = join(this.root, "runs", name);
       const budget = join(run, "budget.json");
       if (info(budget) && !info(join(run, "released.json"))) {
         const value = readJson<{ active: boolean; bytes: number }>(budget);
-        if (value.active)
-          reserves.set(name, Math.max(0, value.bytes - fileBytes(run)));
+        if (value.active) {
+          if (
+            !Number.isSafeInteger(value.bytes) ||
+            value.bytes < FINISH_RESERVE
+          ) {
+            throw new QAError(`Invalid active run budget: ${name}`);
+          }
+          reserves.set(name, remainingBudget(run, value.bytes));
+        }
       }
     }
     const used = fileBytes(join(this.root, "retention"));
@@ -507,7 +596,7 @@ export class Store {
     }
     const used = fileBytes(this.root);
     const [reserves, standing, inProgress] = this.obligations();
-    const reserved = sum(reserves.values());
+    const reserved = totalReserved(reserves);
     const policyCost =
       requested && changed(requested, effective)
         ? encode({ ...requested, adopted: now() }).length
@@ -530,7 +619,7 @@ export class Store {
     const bytes = encode({ ...requested, adopted: now() });
     const [reserves, standing] = this.obligations();
     if (
-      fileBytes(this.root) + sum(reserves.values()) + standing + bytes.length >
+      fileBytes(this.root) + totalReserved(reserves) + standing + bytes.length >
       requested.capacity_bytes
     ) {
       throw new QAError(
@@ -540,7 +629,20 @@ export class Store {
     publish(this.policyPath, bytes, !initial);
   }
 
-  gate(size: number, run?: string, essential = false, addReserve = 0): Policy {
+  gate(
+    size: number,
+    {
+      run,
+      path,
+      essential = false,
+      addReserve = 0,
+    }: {
+      run?: string;
+      path?: string;
+      essential?: boolean;
+      addReserve?: number;
+    } = {},
+  ): Policy {
     let effective = this.policy();
     if (!essential) {
       const current = this.capacity();
@@ -555,11 +657,26 @@ export class Store {
       }
     }
     const [reserves, standing] = this.obligations();
-    const own = run === undefined ? 0 : (reserves.get(run) ?? 0);
-    const spendable = essential ? own : Math.max(0, own - FINISH_RESERVE);
+    const directory =
+      run === undefined ? undefined : join(this.runs, identifier(run));
+    const insideRun =
+      directory !== undefined && path?.startsWith(`${directory}/`);
+    const category =
+      insideRun && path ? budgetClass(relative(directory, path)) : "ordinary";
+    if (category !== "ordinary" && !essential) {
+      throw new QAError(
+        "Only required exit and recovery writes may use the protected result budget.",
+      );
+    }
+    // Bytes published outside the run cannot consume that run's reservation:
+    // they would increase physical usage without reducing its on-disk balance.
+    const own = insideRun && run !== undefined ? reserves.get(run) : undefined;
+    const spendable = own
+      ? own.ordinary + (category === "ordinary" ? 0 : own[category])
+      : 0;
     const needed =
       fileBytes(this.root) +
-      sum(reserves.values()) +
+      totalReserved(reserves) +
       standing +
       Math.max(0, size - spendable) +
       addReserve;
@@ -580,7 +697,7 @@ export class Store {
         FINISH_RESERVE +
         encode({ active: true, bytes: bytes.length + FINISH_RESERVE }).length;
       const reserve = Math.max(RUN_RESERVE, minimum);
-      this.gate(0, undefined, false, reserve);
+      this.gate(0, { addReserve: reserve });
       fs.mkdirSync(directory, { mode: 0o700 });
       publish(
         join(directory, "budget.json"),
@@ -600,14 +717,15 @@ export class Store {
   ): void {
     const bytes = encode(value);
     this.locked(() => {
-      this.gate(bytes.length, run, essential);
+      this.gate(bytes.length, { run, path, essential });
       publish(path, bytes, replace);
     });
   }
 
   append(fd: number, bytes: Buffer, run: string, essential = false): void {
     this.locked(() => {
-      this.gate(bytes.length, run, essential);
+      const path = fs.readlinkSync(`/proc/self/fd/${fd}`);
+      this.gate(bytes.length, { run, path, essential });
       writeAll(fd, bytes);
     });
   }
