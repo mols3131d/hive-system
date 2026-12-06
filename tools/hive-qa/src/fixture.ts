@@ -24,9 +24,13 @@ import {
 } from "./platform/files.ts";
 import { errorCode, message, ownerIdentity } from "./platform/linux.ts";
 import { type Capture, type Product, QAError } from "./platform/runtime.ts";
+import {
+  RESERVATION_PUBLICATION,
+  type Store,
+  type Tools,
+} from "./results/store.ts";
 import { createManagedSlot } from "./reuse.ts";
 import { readSettings, Sandbox, SHA, seed, slug } from "./sandbox/sandbox.ts";
-import { RESERVATION_PUBLICATION, type Store, type Tools } from "./store.ts";
 
 export const EXTRA = join(
   import.meta.dirname,

@@ -27,7 +27,7 @@ import {
   setTag,
 } from "./platform/linux.ts";
 import type { Capture, Product } from "./platform/runtime.ts";
-import type { Store } from "./store.ts";
+import type { Store } from "./results/store.ts";
 
 export const CLEANUP_TAG = "user.hive_qa_cleanup_generation";
 export const REUSE_CLAIM = "user.hive_qa_reuse_claim";

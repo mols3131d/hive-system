@@ -1,6 +1,6 @@
 import { basename, join, relative } from "node:path";
-import type { Case, Target } from "./cases/cases.ts";
-import type { Slots } from "./fixture.ts";
+import type { Case, Target } from "../cases/cases.ts";
+import type { Slots } from "../fixture.ts";
 import {
   identifier,
   info,
@@ -8,9 +8,9 @@ import {
   privateDir,
   readJson,
   within,
-} from "./platform/files.ts";
-import { type owner, ownerAlive } from "./platform/linux.ts";
-import { type Product, QAError } from "./platform/runtime.ts";
+} from "../platform/files.ts";
+import { type owner, ownerAlive } from "../platform/linux.ts";
+import { type Product, QAError } from "../platform/runtime.ts";
 import type { Deletion, Evidence, Policy, Store, Tools } from "./store.ts";
 
 export interface CaseOutcome {

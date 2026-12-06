@@ -39,7 +39,6 @@ import {
 } from "./platform/files.ts";
 import { message, owner, ownerAlive, QAError } from "./platform/linux.ts";
 import type { Product } from "./platform/runtime.ts";
-import { Recorder } from "./record.ts";
 import {
   attemptNumber,
   attempts,
@@ -50,9 +49,10 @@ import {
   readRun,
   runDir,
   selectOrigin,
-} from "./runs.ts";
+} from "./results/read-run.ts";
+import { Recorder } from "./results/record.ts";
+import type { Evidence, Store, Tools } from "./results/store.ts";
 import { SEED, slug } from "./sandbox/sandbox.ts";
-import type { Evidence, Store, Tools } from "./store.ts";
 
 export interface RunOptions {
   suite?: string;

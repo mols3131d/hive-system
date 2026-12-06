@@ -19,7 +19,7 @@ function inject(code: string): string {
 import { basename, dirname, join } from 'node:path';
 import { io, removeTag } from '${library}platform/linux.ts';
 import { tree } from '${library}platform/directory.ts';
-import { Store } from '${library}store.ts';
+import { Store } from '${library}results/store.ts';
 import { Cases, ProductFailure } from '${library}cases/cases.ts';
 import { caseExecution } from '${library}runner.ts';
 import { setTimeout as delay } from 'node:timers/promises';

@@ -1,6 +1,6 @@
 import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { Report } from "./runs.ts";
+import type { Report } from "../results/read-run.ts";
 
 const nameCase = (row: { case: string; variant: string }) =>
   `${row.case}:${row.variant}`;

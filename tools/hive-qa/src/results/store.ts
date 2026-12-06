@@ -23,8 +23,8 @@ import {
   uid,
   within,
   writeAll,
-} from "./platform/files.ts";
-import { errorCode, io, message, openAt, QAError } from "./platform/linux.ts";
+} from "../platform/files.ts";
+import { errorCode, io, message, openAt, QAError } from "../platform/linux.ts";
 
 export type Tools = Record<
   "hive" | "hive_sha256" | "hive_source_sha" | "dolt" | "dolt_sha256",

@@ -16,9 +16,9 @@ import {
   readJson,
 } from "../src/platform/files.ts";
 import { io, owner } from "../src/platform/linux.ts";
-import { Recorder } from "../src/record.ts";
+import { Recorder } from "../src/results/record.ts";
+import { type Evidence, MIB, Store } from "../src/results/store.ts";
 import { caseExecution } from "../src/runner.ts";
-import { type Evidence, MIB, Store } from "../src/store.ts";
 
 process.umask(0o077);
 const requested = process.env.HIVE_QA_TEST_BASE;
@@ -70,7 +70,7 @@ function fixture(t: TestContext) {
     return target;
   }
   const script = (body: string) => `import fs from 'node:fs';
-    import { Store } from '${library}store.ts';
+    import { Store } from '${library}results/store.ts';
     import { io } from '${library}platform/linux.ts';
     const store = new Store(${JSON.stringify(base)}, ${JSON.stringify(config)}, true);
     ${body}`;
@@ -423,7 +423,7 @@ test("a crashed command's staged exit and pending evidence keep their space", (t
   const child = spawnSync(
     process.execPath,
     spawnArgs(`
-      const { Recorder } = await import("${library}record.ts");
+      const { Recorder } = await import("${library}results/record.ts");
       const rename = io.renameNew;
       io.renameNew = (...args) => {
         if (args[1].endsWith("/exit.json")) process.exit(75);
