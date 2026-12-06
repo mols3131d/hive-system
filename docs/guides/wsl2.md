@@ -331,9 +331,15 @@ A crashed runner leaves the original reservations in place. Run
 runtime. It verifies the same generation and request. A verified receipt
 does not change a previous interruption or missing exit status. If the
 installed CLI cannot prove the result, preserve the fixture and evidence.
+Fixture removal records the verified stop and exact directory identity
+before moving the directory to a private cleanup path. Reconciliation uses
+that intent to finish cleanup or recognize that the original directory is
+already absent. A replacement generation is protected.
 To reproduce an original case in newly generated fixtures, use
 `run --from RUN --case ID[:VARIANT]` with the same catalog and installation.
 `run --from RUN --failed` selects only completed product failures.
+Summaries link the origin and follow-up runs and show prior attempt verdicts
+without counting the same case twice.
 
 Result capacity counts logical bytes of raw files, metadata, staging and
 shared copies. Run reservations and a standing deletion reserve also reduce

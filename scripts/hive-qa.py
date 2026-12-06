@@ -16,7 +16,7 @@ sys.dont_write_bytecode = True
 
 from hive_qa.cases import catalog
 from hive_qa.fixture import manual
-from hive_qa.runner import clean_slot, read_run, reconcile, run, run_dir, wsl_base
+from hive_qa.runner import clean_slot, read_run, reconcile, reproduction_links, run, run_dir, wsl_base
 from hive_qa.store import QAError, Store, config, digest, encode, identifier, now, private, publish, read_json, within
 
 
@@ -80,6 +80,11 @@ def timeline(stamp):
     return datetime.fromtimestamp(stamp, timezone.utc).strftime("%Y-%m-%d %H:%MZ")
 
 
+def run_link(run):
+    identifier(run)
+    return f"[{run}](../{run}/manifest.json)"
+
+
 def report_summary(value, detail=None):
     manifest, cases = value["manifest"], value["cases"]
     lines = [f"# {manifest['run']}", "",
@@ -89,15 +94,34 @@ def report_summary(value, detail=None):
              " · ".join(f"{kind} {count}" for kind, count in sorted(Counter(row["verdict"] for row in cases).items())), ""]
     if value.get("reason"):
         lines += textwrap.wrap(value["reason"], width=78) + [""]
+    origin = value["origin"]
+    prior = {}
+    if origin:
+        lines.extend((f"Original run {run_link(origin['run'])}", ""))
+        prior = {(item["case"], item["variant"]): item for item in origin["cases"]}
+    for child in value["follow_ups"]:
+        lines.append(f"Follow-up {run_link(child)}")
+    if value["follow_ups"]:
+        lines.append("")
     for case in cases:
         name = f"{case['case']}:{case['variant']}"
         if detail and detail not in {case["case"], name}:
             continue
         lines.extend(textwrap.wrap(f"- {case['verdict']} · {name} · {case['reason']}", width=78,
                                    subsequent_indent="  "))
+        lines.append(f"  Attempts {case['attempts']}.")
+        previous = prior.get((case["case"], case["variant"]))
+        if previous:
+            lines.extend(textwrap.wrap(f"  Original verdict {previous['verdict']} · {previous['reason']}",
+                                       width=78, subsequent_indent="  "))
         lines.append(f"  Inspect with report --case {name}.")
-        if detail:
-            for step in case["steps"]:
+        history = case["attempt_history"]
+        for attempt in history if detail else history[:-1]:
+            lines.extend(textwrap.wrap(f"  Attempt {attempt['number']} · {attempt['verdict']} · {attempt['reason']}",
+                                       width=78, subsequent_indent="  "))
+            if not detail:
+                continue
+            for step in attempt["steps"]:
                 process = step["exit"]["process_exit"]
                 lines.append(f"  - {Path(step['path']).name} · exit {process}")
                 for item in step["evidence"]:
@@ -122,7 +146,7 @@ def reports(args, store):
                    if a.get(key) != b.get(key)]
         common = {(row["case"], row["variant"]): row for row in left["cases"]}
         comparisons = [{"case": row["case"], "variant": row["variant"], "left": first["verdict"],
-                        "right": row["verdict"]}
+                        "right": row["verdict"], "left_attempts": first["attempts"], "right_attempts": row["attempts"]}
                        for row in right["cases"] if (first := common.get((row["case"], row["variant"])))]
         display({"comparable": not reasons and bool(comparisons), "differences": reasons,
                  "left_hive": a["tools"], "right_hive": b["tools"], "cases": comparisons})
@@ -136,11 +160,12 @@ def reports(args, store):
             print(report_summary(result, args.case))
         return
     rows = []
+    links = reproduction_links(store)
     since = datetime.fromisoformat(args.since).timestamp() if args.since else None
     for directory in store.runs.iterdir():
         if not (directory / "manifest.json").exists():
             continue
-        result = read_run(store, directory.name)
+        result = read_run(store, directory.name, links)
         plan = result["manifest"]
         if any((args.suite and args.suite != plan["suite"],
                 args.hive_sha and args.hive_sha != plan["tools"]["hive_source_sha"],
@@ -152,6 +177,10 @@ def reports(args, store):
             continue
         rows.append({"run": directory.name, "suite": plan["suite"], "started": plan["started"],
                      "finished": result.get("finished"), "state": result["state"],
+                     "attempts": sum(item["attempts"] for item in result["cases"]),
+                     "prior_failures": sum(attempt["verdict"] == "failed" for item in result["cases"]
+                                           for attempt in item["attempt_history"][:-1]),
+                     "origin": result["origin"], "follow_ups": result["follow_ups"],
                      "counts": Counter(item["verdict"] for item in result["cases"])})
     rows.sort(key=lambda value: value["started"], reverse=True)
     if args.json:
@@ -161,6 +190,14 @@ def reports(args, store):
             concerns = sum(value for key, value in row["counts"].items() if key not in {"passed", "skipped"})
             print(f"{row['run']}  {timeline(row['finished'] or row['started'])}  {row['state']}  attention {concerns}")
             print(f"  {row['suite'] or 'Selected cases'} · use report {row['run']}")
+            print(f"  Attempts {row['attempts']} · Earlier failed attempts {row['prior_failures']}")
+            if row["origin"]:
+                source = row["origin"]
+                print(f"  From {run_link(source['run'])}")
+                failed = sum(case["verdict"] == "failed" for case in source["cases"])
+                print(f"  Original failed cases {failed}")
+            for child in row["follow_ups"]:
+                print(f"  Follow-up {run_link(child)}")
 
 
 def share(store, run_id, evidence_id):

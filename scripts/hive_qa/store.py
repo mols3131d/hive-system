@@ -1,6 +1,7 @@
 """Durable local QA results, capacity admission and explicit evidence retention."""
 
 from contextlib import contextmanager
+import ctypes
 from datetime import datetime, timezone
 import errno
 import fcntl
@@ -91,19 +92,44 @@ def sync_dir(path):
         os.close(fd)
 
 
+def write_all(file, contents):
+    remaining = memoryview(contents)
+    while remaining:
+        written = file.write(remaining)
+        if not isinstance(written, int) or not 0 < written <= len(remaining):
+            raise OSError(errno.EIO, "Evidence write made no valid progress")
+        remaining = remaining[written:]
+
+
+def rename_new(source, destination):
+    """Publish without overwriting or creating two names for the staged bytes."""
+    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    at_fdcwd = -100
+    rename_noreplace = 1
+    if rename(at_fdcwd, os.fsencode(source), at_fdcwd, os.fsencode(destination), rename_noreplace):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(destination))
+
+
 def publish(path, contents, replace=False):
     """Make an entire new file durable. A failed publication leaves evidence."""
     canonical(path)
     stage = path.with_name(f".{path.name}.{uuid.uuid4().hex}.stage")
-    with stage.open("xb") as file:
-        file.write(contents)
+    with stage.open("xb", buffering=0) as file:
+        write_all(file, contents)
         file.flush()
         os.fsync(file.fileno())
     if replace:
         stage.replace(path)
     else:
-        os.link(stage, path, follow_symlinks=False)
-        stage.unlink()
+        try:
+            rename_new(stage, path)
+        except FileExistsError:
+            stage.unlink()
+            sync_dir(path.parent)
+            raise
     sync_dir(path.parent)
 
 
@@ -265,11 +291,16 @@ class Store:
     def start_run(self, run, make_manifest):
         directory = self.runs / identifier(run)
         with self.lock():
-            effective = self.gate(0, add_reserve=RUN_RESERVE)
+            effective = self.gate(0)
+            manifest = encode(make_manifest(effective))
+            # The initial immutable files must also fit before any publication.
+            minimum = len(manifest) + FINISH_RESERVE + len(encode({"active": True, "bytes": len(manifest) + FINISH_RESERVE}))
+            reserve = max(RUN_RESERVE, minimum)
+            self.gate(0, add_reserve=reserve)
             directory.mkdir(mode=0o700)
             budget = directory / "budget.json"
-            publish(budget, encode({"active": True, "bytes": RUN_RESERVE}))
-            publish(directory / "manifest.json", encode(make_manifest(effective)))
+            publish(budget, encode({"active": True, "bytes": reserve}))
+            publish(directory / "manifest.json", manifest)
         return directory
 
     def put(self, path, value, run=None, *, essential=False, replace=False):
@@ -281,7 +312,7 @@ class Store:
     def append(self, file, content, run, essential=False):
         with self.lock():
             self.gate(len(content), run, essential)
-            file.write(content)
+            write_all(file, content)
 
     def release(self, run):
         self.put(self.runs / run / "budget.json", {"active": False, "bytes": 0},
@@ -346,7 +377,7 @@ class Store:
             try:
                 with ready.open("xb") as file:
                     os.posix_fallocate(file.fileno(), 0, len(confirmed))
-                    file.write(confirmed)
+                    write_all(file, confirmed)
                     file.flush()
                     os.fsync(file.fileno())
                 publish(intent, intended)
@@ -357,9 +388,8 @@ class Store:
                     raise QAError("Evidence was replaced before removal.")
                 target.unlink()
                 sync_dir(target.parent)
-                os.link(ready, records / f"{evidence_id}.json", follow_symlinks=False)
+                rename_new(ready, records / f"{evidence_id}.json")
                 sync_dir(records)
-                ready.unlink()
                 intent.unlink()
                 sync_dir(self.retention)
             except OSError as error:

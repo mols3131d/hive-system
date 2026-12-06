@@ -154,6 +154,129 @@ Store.put = crash
     old = resolved[0]["intent"]
     assert all(fresh_intent[key] != old[key] for key in ("workspace_id", "area_id", "generation", "request_id"))
     invoke("clean-reconciled-sandbox", "clean", "interrupted-issue")
+
+    cleanup_crash = '''
+from hive_qa.store import Store
+original = Store.put
+def crash(self, path, value, *args, **kwargs):
+    if path.parent.name == "cleanup" and path.name == "a.json" and value.get("outcome") == "removed":
+        os._exit(76)
+    return original(self, path, value, *args, **kwargs)
+Store.put = crash
+'''
+    interrupted = run_key(invoke("after-A-delete-before-confirmation", "run", "--suite", "smoke",
+                                 expected=76, override=injected(cleanup_crash)))
+    run_path = args.base / "hive-qa-results/runs" / interrupted
+    intent = json.loads((run_path / "cleanup/a.intent.json").read_text())
+    original_root, quarantine = Path(intent["root"]), Path(intent["quarantine"])
+    assert intent["stop_verified"] and not original_root.exists() and not quarantine.exists()
+    assert not (run_path / "cleanup/a.json").exists()
+    original_root.mkdir(mode=0o700)
+    (original_root / "protected").write_text("separate directory, not the original generation\n")
+    invoke("replacement-cleanup-refused", "reconcile", interrupted, expected=1)
+    assert (original_root / "protected").read_text().startswith("separate")
+    protected = args.base / "preserved-replacement"
+    original_root.rename(protected)
+    invoke("resume-A-cleanup", "reconcile", interrupted)
+    assert json.loads((run_path / "cleanup/a.json").read_text())["outcome"] == "already-absent"
+    assert json.loads((run_path / "cleanup/b.json").read_text())["outcome"] == "removed"
+    assert (run_path / "released.json").is_file() and (protected / "protected").is_file()
+
+    quarantine_crash = '''
+from hive_qa import cleanup
+original = cleanup.rename_new
+def crash(source, destination):
+    original(source, destination)
+    if destination.name.startswith(".cleanup-") and destination.name.endswith("-a"):
+        os._exit(77)
+cleanup.rename_new = crash
+'''
+    moved = run_key(invoke("after-A-quarantine-rename", "run", "--case", "cli.scope.partial",
+                           expected=77, override=injected(quarantine_crash)))
+    moved_path = args.base / "hive-qa-results/runs" / moved
+    moved_intent = json.loads((moved_path / "cleanup/a.intent.json").read_text())
+    assert not Path(moved_intent["root"]).exists() and Path(moved_intent["quarantine"]).is_dir()
+    invoke("resume-quarantined-A", "reconcile", moved)
+    assert not Path(moved_intent["quarantine"]).exists() and (moved_path / "released.json").is_file()
+
+    short_write = '''
+from pathlib import Path
+original = Path.open
+class Stall:
+    def __init__(self, stream):
+        self.stream, self.first = stream, True
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        self.stream.close()
+    def fileno(self):
+        return self.stream.fileno()
+    def write(self, data):
+        if self.first:
+            self.first = False
+            return self.stream.write(data[:100])
+        return 0
+def selected(path, *args, **kwargs):
+    stream = original(path, *args, **kwargs)
+    if args == ("xb",) and path.name == "stdout" and path.parent.name.endswith("-issue-saved"):
+        return Stall(stream)
+    return stream
+Path.open = selected
+'''
+    partial_run = run_key(invoke("installed-Hive-short-write", "run", "--suite", "smoke",
+                                 expected=1, override=injected(short_write)))
+    partial_record = snapshot("installed-Hive-partial-report", partial_run)
+    first_case = partial_record["cases"][0]
+    assert first_case["verdict"] == "error" and first_case["steps"][0]["exit"]["process_exit"] == 0
+    item = first_case["steps"][0]["evidence"][0]
+    assert item["length"] == 100 and not item["complete"] and item["state"] == "partial"
+    invoke("reconcile-partial-capture", "reconcile", partial_run)
+
+    failed_assertion = '''
+from hive_qa.cases import Cases
+from hive_qa.fixture import ProductFailure
+original = Cases.run_action
+def fail(self, *args):
+    original(self, *args)
+    raise ProductFailure("Synthetic assertion fault for report validation.")
+Cases.run_action = fail
+'''
+    failed = run_key(invoke("original-product-failure", "run", "--case", "cli.scope.partial",
+                            expected=1, override=injected(failed_assertion)))
+    follow_up = run_key(invoke("reproduced-failure-passed", "run", "--from", failed, "--failed"))
+    report = invoke("follow-up-report-readable", "report", follow_up)
+    history = invoke("follow-up-history-readable", "report", "--history")
+    assert all(len(line) <= 80 for line in report.splitlines() + history.splitlines())
+    assert failed in report and "Original verdict failed" in report
+    assert f"Follow-up [{follow_up}]" in history and "Original failed cases 1" in history
+    recovered = snapshot("follow-up-report-json", follow_up)
+    assert [case["verdict"] for case in recovered["cases"]] == ["passed"]
+    assert [case["verdict"] for case in recovered["origin"]["cases"]] == ["failed"]
+
+    multiple = '''
+from hive_qa import runner
+from hive_qa.cases import Cases
+from hive_qa.fixture import ProductFailure
+original_action, original_execute = Cases.run_action, runner.execute_case
+def fail(self, *args):
+    original_action(self, *args)
+    raise ProductFailure("First attempt synthetic assertion fault.")
+def twice(store, run, folder, manifest, plan, fixtures):
+    Cases.run_action = fail
+    path, outcome = original_execute(store, run, folder, manifest, plan, fixtures)
+    store.put(path / "result.json", outcome, run, essential=True)
+    Cases.run_action = original_action
+    return original_execute(store, run, folder, manifest, plan, fixtures)
+runner.execute_case = twice
+'''
+    twice = run_key(invoke("same-case-two-attempts", "run", "--case", "cli.scope.partial",
+                           override=injected(multiple)))
+    aggregate = snapshot("same-case-two-attempts-report", twice)
+    assert len(aggregate["cases"]) == 1 and aggregate["cases"][0]["attempts"] == 2
+    assert [row["verdict"] for row in aggregate["cases"][0]["attempt_history"]] == ["failed", "passed"]
+    summary = invoke("same-case-two-attempts-readable", "report", twice)
+    assert "Plan 1 · Attempts 2" in summary and "Attempt 1 · failed" in summary
+    assert all(len(line) <= 80 for line in summary.splitlines())
     assert not any(managed.iterdir()), list(managed.iterdir())
     print("All WSL installed CLI acceptance checks passed.", flush=True)
 

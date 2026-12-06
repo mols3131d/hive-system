@@ -7,11 +7,10 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import shutil
 from types import SimpleNamespace
 import uuid
 
-from .store import QAError, canonical, digest, encode, lock_file, private, publish, read_json, sync_dir
+from .store import QAError, canonical, digest, encode, lock_file, private, publish, read_json
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -162,23 +161,6 @@ class Fixture:
             self.qa.assert_stopped()
             self.qa.save(phase="stopped")
             self.qa.start(None)
-
-    def lifecycle(self, record, temporary):
-        with self.command_lock():
-            self.qa.record = record
-            if self.qa.meta["phase"] in {"running", "starting"}:
-                result = self.qa.stop()
-            else:
-                result = self.qa.assert_stopped()
-            self.qa.assert_stopped()
-            if temporary:
-                self.qa.clean()
-                if not shutil.rmtree.avoids_symlink_attacks:
-                    raise QAError("Safe fixture cleanup is not supported on this host.")
-                # This root is owned by the original reservation and generation.
-                shutil.rmtree(self.root)
-                sync_dir(self.root.parent)
-            return result
 
     def cli(self, step, args, credentials=None, explicit=False, expected=0):
         target = ["--workspace", self.qa.workspace, *self.qa.target()] if explicit else []

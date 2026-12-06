@@ -173,6 +173,90 @@ class StorageTests(unittest.TestCase):
         self.assertLess(stdout["length"], 1100000)
         self.assertLessEqual(results.file_bytes(self.store.root), results.MIB - results.DELETE_BUDGET)
 
+    def short_stdout(self, run, stalls):
+        folder = self.run_dir(run)
+        recorder = Recorder(self.store, folder.name, folder)
+        original_open = Path.open
+
+        class ShortWrite:
+            def __init__(self, file):
+                self.file = file
+                self.first = True
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.file.close()
+
+            def write(self, data):
+                if self.first:
+                    self.first = False
+                    return self.file.write(data[:100])
+                return 0 if stalls else self.file.write(data)
+
+            def fileno(self):
+                return self.file.fileno()
+
+        def patched_open(path, *args, **kwargs):
+            file = original_open(path, *args, **kwargs)
+            if path.name == "stdout" and args == ("xb",):
+                return ShortWrite(file)
+            return file
+
+        command = [sys.executable, "-c", "print('a' * 200)"]
+        with patch.object(Path, "open", patched_open):
+            if stalls:
+                with self.assertRaisesRegex(results.QAError, "no valid progress"):
+                    recorder("short", command, folder, {})
+            else:
+                code, stdout, _ = recorder("short", command, folder, {})
+                self.assertEqual((code, stdout), (0, b"a" * 200 + b"\n"))
+        return next((folder / "steps").iterdir())
+
+    def test_short_output_write_collects_all_bytes(self):
+        step = self.short_stdout("qa-short-write", stalls=False)
+        stdout = results.read_json(step / "evidence.json")[0]
+        self.assertTrue(stdout["complete"])
+        self.assertEqual(stdout["length"], 201)
+
+    def test_stalled_short_output_marks_partial_with_real_exit(self):
+        step = self.short_stdout("qa-short-stall", stalls=True)
+        stdout = results.read_json(step / "evidence.json")[0]
+        observed = results.read_json(step / "exit.json")
+        self.assertFalse(stdout["complete"])
+        self.assertEqual(stdout["length"], 100)
+        self.assertEqual((step / "stdout").read_bytes(), b"a" * 100)
+        self.assertEqual(observed["process_exit"], 0)
+        self.assertIn("no valid progress", observed["collection_error"])
+
+    def test_no_replace_publication_crash_is_accounted_once(self):
+        self.config(1)
+        with self.store.lock():
+            self.store.gate(0)
+        free = results.MIB - results.DELETE_BUDGET - results.file_bytes(self.store.root)
+        target = self.store.root / "maximum.json"
+        value = {"data": "a" * (free - len(results.encode({"data": ""})))}
+        rename = results.rename_new
+        child = os.fork()
+        if child == 0:
+            def interrupted(origin, destination):
+                rename(origin, destination)
+                if destination == target:
+                    os._exit(75)
+
+            with patch.object(results, "rename_new", interrupted):
+                self.store.put(target, value)
+            os._exit(1)
+        _, status = os.waitpid(child, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(status), 75)
+        self.assertEqual(target.stat().st_size, free)
+        self.assertEqual(list(self.store.root.glob(".*.stage")), [])
+        self.assertEqual(results.file_bytes(self.store.root) + results.DELETE_BUDGET, results.MIB)
+        with self.assertRaises(FileExistsError):
+            results.publish(target, b"")
+        self.assertEqual(target.stat().st_size, free)
+
     def test_reservation_admission_counts_other_runs(self):
         self.config(1)
         self.run_dir("qa-first")

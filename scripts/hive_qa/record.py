@@ -6,7 +6,7 @@ import subprocess
 import time
 import uuid
 
-from .store import QAError, digest, now, private, sync_dir
+from .store import QAError, digest, hash_bytes, now, private, sync_dir
 
 
 class Recorder:
@@ -75,20 +75,30 @@ class Recorder:
             collection = f"spawn or evidence I/O: {error}"
         if timed_out:
             collection = collection or "command deadline exceeded"
-        result = {"process_exit": code if code is not None else "unobserved",
-                  "collection_error": collection, "finished": now()}
-        self.store.put(step / "exit.json", result, self.run, essential=True)
-        finished = result["finished"]
+        finished = now()
         retention = self.store_policy()["private_raw_seconds"]
         items = []
         for name in ("stdout", "stderr"):
             path = step / name
             if path.is_file():
+                try:
+                    size, sha = path.stat().st_size, digest(path)
+                except OSError as error:
+                    collection = collection or f"{name} evidence verification: {error}"
+                    continue
+                if collection is None and (size != len(captured[name]) or sha != hash_bytes(captured[name])):
+                    collection = f"{name} evidence differs from the bytes captured from the process"
                 items.append({"id": uuid.uuid4().hex, "path": str(path.relative_to(self.root)),
                               "grade": "private_raw", "producer": "subprocess",
-                              "length": path.stat().st_size, "sha256": digest(path),
-                              "complete": collection is None, "missing_reason": collection,
+                              "length": size, "sha256": sha,
                               "published": finished, "expires": finished + retention})
+            elif collection is None:
+                collection = f"{name} evidence is missing"
+        result = {"process_exit": code if code is not None else "unobserved",
+                  "collection_error": collection, "finished": finished}
+        self.store.put(step / "exit.json", result, self.run, essential=True)
+        for item in items:
+            item.update(complete=collection is None, missing_reason=collection)
         self.store.put(step / "evidence.json", items, self.run, essential=True)
         if collection is not None:
             raise QAError(f"{step.relative_to(self.root)}: {collection}")
