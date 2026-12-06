@@ -332,9 +332,13 @@ runtime. It verifies the same generation and request. A verified receipt
 does not change a previous interruption or missing exit status. If the
 installed CLI cannot prove the result, preserve the fixture and evidence.
 Fixture removal records the verified stop and exact directory identity
-before moving the directory to a private cleanup path. Reconciliation uses
-that intent to finish cleanup or recognize that the original directory is
-already absent. A replacement generation is protected.
+before moving the directory to a private cleanup path. A directory descriptor
+pins that inode throughout recursive cleanup. Reconciliation uses the intent
+and the original parent identities to finish cleanup or recognize that the
+original directory is already absent. An observed replacement keeps the
+reservation unresolved until the original directory can be verified.
+The empty root inode is retained under `.hive-qa-cleanup` outside the sandbox
+collection because Linux removes a directory name rather than a pinned inode.
 To reproduce an original case in newly generated fixtures, use
 `run --from RUN --case ID[:VARIANT]` with the same catalog and installation.
 `run --from RUN --failed` selects only completed product failures.

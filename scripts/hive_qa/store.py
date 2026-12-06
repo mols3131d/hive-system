@@ -101,14 +101,15 @@ def write_all(file, contents):
         remaining = remaining[written:]
 
 
-def rename_new(source, destination):
+def rename_new(source, destination, *, source_fd=None, destination_fd=None):
     """Publish without overwriting or creating two names for the staged bytes."""
     rename = ctypes.CDLL(None, use_errno=True).renameat2
     rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
     rename.restype = ctypes.c_int
     at_fdcwd = -100
     rename_noreplace = 1
-    if rename(at_fdcwd, os.fsencode(source), at_fdcwd, os.fsencode(destination), rename_noreplace):
+    if rename(at_fdcwd if source_fd is None else source_fd, os.fsencode(source),
+              at_fdcwd if destination_fd is None else destination_fd, os.fsencode(destination), rename_noreplace):
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error), str(destination))
 

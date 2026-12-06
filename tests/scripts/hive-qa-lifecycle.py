@@ -159,7 +159,8 @@ Store.put = crash
 from hive_qa.store import Store
 original = Store.put
 def crash(self, path, value, *args, **kwargs):
-    if path.parent.name == "cleanup" and path.name == "a.json" and value.get("outcome") == "removed":
+    if path.parent.name == "cleanup" and path.name == "a.json" and value.get("outcome") == "cleared":
+        pathlib.Path(value["quarantine"]).rmdir()
         os._exit(76)
     return original(self, path, value, *args, **kwargs)
 Store.put = crash
@@ -179,15 +180,15 @@ Store.put = crash
     original_root.rename(protected)
     invoke("resume-A-cleanup", "reconcile", interrupted)
     assert json.loads((run_path / "cleanup/a.json").read_text())["outcome"] == "already-absent"
-    assert json.loads((run_path / "cleanup/b.json").read_text())["outcome"] == "removed"
+    assert json.loads((run_path / "cleanup/b.json").read_text())["outcome"] == "cleared"
     assert (run_path / "released.json").is_file() and (protected / "protected").is_file()
 
     quarantine_crash = '''
 from hive_qa import cleanup
 original = cleanup.rename_new
-def crash(source, destination):
-    original(source, destination)
-    if destination.name.startswith(".cleanup-") and destination.name.endswith("-a"):
+def crash(source, destination, **kwargs):
+    original(source, destination, **kwargs)
+    if destination.startswith(".cleanup-") and destination.endswith("-a"):
         os._exit(77)
 cleanup.rename_new = crash
 '''
@@ -197,7 +198,38 @@ cleanup.rename_new = crash
     moved_intent = json.loads((moved_path / "cleanup/a.intent.json").read_text())
     assert not Path(moved_intent["root"]).exists() and Path(moved_intent["quarantine"]).is_dir()
     invoke("resume-quarantined-A", "reconcile", moved)
-    assert not Path(moved_intent["quarantine"]).exists() and (moved_path / "released.json").is_file()
+    assert not any(Path(moved_intent["quarantine"]).iterdir()) and (moved_path / "released.json").is_file()
+
+    swap_after_pin = '''
+from hive_qa import cleanup
+original = cleanup.drain_tree
+def swap(fd, verify):
+    path = pathlib.Path(os.readlink(f"/proc/self/fd/{fd}"))
+    if path.name.startswith(".cleanup-") and path.name.endswith("-a"):
+        path.rename(path.with_name(path.name + ".displaced"))
+        path.mkdir(mode=0o700)
+        (path / "protected").write_text("replacement content must survive\\n")
+    return original(fd, verify)
+cleanup.drain_tree = swap
+'''
+    swapped = run_key(invoke("quarantine-replaced-after-pin", "run", "--case", "cli.scope.partial",
+                             expected=1, override=injected(swap_after_pin)))
+    swapped_path = args.base / "hive-qa-results/runs" / swapped
+    swap_intent = json.loads((swapped_path / "cleanup/a.intent.json").read_text())
+    quarantine = Path(swap_intent["quarantine"])
+    displaced = quarantine.with_name(quarantine.name + ".displaced")
+    assert (quarantine / "protected").read_text() == "replacement content must survive\n"
+    assert (displaced / ".local/share/hive-qa/workspace/db").is_dir()
+    assert (swapped_path / "cleanup/a.unresolved.json").exists()
+    assert not (swapped_path / "cleanup/a.json").exists() and not (swapped_path / "released.json").exists()
+    replacement = args.base / "preserved-quarantine-replacement"
+    quarantine.rename(replacement)
+    invoke("missing-unresolved-inode-refused", "reconcile", swapped, expected=1)
+    assert not (swapped_path / "released.json").exists()
+    displaced.rename(quarantine)
+    invoke("resume-only-original-inode", "reconcile", swapped)
+    assert not any(quarantine.iterdir()) and (swapped_path / "released.json").is_file()
+    assert (replacement / "protected").read_text() == "replacement content must survive\n"
 
     short_write = '''
 from pathlib import Path
