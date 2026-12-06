@@ -580,7 +580,6 @@ async function observeReceipt(
       issue.id,
       "--actor",
       ACTOR,
-      EXTRA,
       "--invocation-id",
       invocation,
       "--evidence-file",

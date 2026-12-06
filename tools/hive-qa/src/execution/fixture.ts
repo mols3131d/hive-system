@@ -14,7 +14,6 @@ import {
   encode,
   equal,
   hash,
-  type Identity,
   identity,
   info,
   key,
@@ -22,13 +21,9 @@ import {
   publish,
   readJson,
 } from "../platform/files.ts";
-import { errorCode, message, ownerIdentity } from "../platform/linux.ts";
+import { message } from "../platform/linux.ts";
 import { type Capture, type Product, QAError } from "../platform/runtime.ts";
-import {
-  RESERVATION_PUBLICATION,
-  type Store,
-  type Tools,
-} from "../results/store.ts";
+import type { Store, Tools } from "../results/store.ts";
 import { readSettings, Sandbox, SHA, seed, slug } from "../sandbox/sandbox.ts";
 import type { Reservation, Reservations } from "./reservations.ts";
 import { createManagedSlot } from "./reuse.ts";
