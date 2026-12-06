@@ -2,15 +2,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { errorCode, message, QAError } from "./hive_qa/linux.ts";
-import {
-  platform,
-  readSettings,
-  Sandbox,
-  slug,
-  writeJson,
-} from "./hive_qa/sandbox.ts";
-import { acquireLock, info, names, privateDir } from "./hive_qa/store.ts";
+import { message, QAError, runCli } from "./hive_qa/runtime.ts";
 
 const help = `Usage: node scripts/hive-wsl-qa.ts [--workspaces-root PATH] --sandbox SLUG <command>
 
@@ -18,14 +10,18 @@ const help = `Usage: node scripts/hive-wsl-qa.ts [--workspaces-root PATH] --sand
   status
   stop
   clean
-  hive --role overlord|queen <Hive fixture command>`;
+  hive --role overlord|queen <Hive fixture command>
 
-async function main(): Promise<number> {
-  const argv = process.argv.slice(2);
-  if (argv.includes("--help") || argv.includes("-h")) {
-    console.log(help);
-    return 0;
-  }
+Requires an FFI-enabled Node.js build (26.1.0 or newer).
+Run with node --experimental-ffi on 64-bit Ubuntu WSL2.`;
+
+async function main(argv: string[]): Promise<number> {
+  const { platform, readSettings, Sandbox, slug, writeJson } = await import(
+    "./hive_qa/sandbox.ts"
+  );
+  const { acquireLock, info, names, privateDir } = await import(
+    "./hive_qa/store.ts"
+  );
   const commandIndex = argv.findIndex(
     (value, index) =>
       ["run", "status", "stop", "clean", "hive"].includes(value) &&
@@ -156,9 +152,4 @@ async function main(): Promise<number> {
   }
 }
 
-try {
-  process.exitCode = await main();
-} catch (error) {
-  console.error(`Hive QA: ${message(error)}`);
-  process.exitCode = errorCode(error)?.startsWith("ERR_PARSE_ARGS_") ? 2 : 1;
-}
+await runCli(help, main);

@@ -236,10 +236,12 @@ The setup race fixture uses two active workspaces and tests that only one format
 ## Run a named QA sandbox
 
 Use 64-bit Ubuntu WSL2 with an existing workspaces directory on Linux ext4.
-Use the repository's Node 26 toolchain with FFI support (26.1 or newer) and
+Use the repository's Node 26 toolchain with FFI support (26.1.0 or newer) and
 run `npm ci` in the Hive source checkout. Both QA entry points run TypeScript
-directly. They call the Ubuntu C library for Linux descriptor, locking and
-atomic publication operations. No additional native build is needed.
+directly. Pass `--experimental-ffi` to the Node invocation as shown below.
+The QA tests pass it to their own Node subprocesses. The entry points show
+`--help` before loading FFI. They call the Ubuntu C library for Linux
+descriptor, locking and atomic publication operations.
 [Node FFI](https://nodejs.org/api/ffi.html)
 
 Install Hive from the reviewed source SHA and verify the pinned Dolt archive

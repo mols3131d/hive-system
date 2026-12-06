@@ -31,6 +31,7 @@ const install = [
 
 function invoke(label: string, sandbox: string, args: string[], expected = 0) {
   const command = [
+    "--experimental-ffi",
     "--disable-warning=ExperimentalWarning",
     cli,
     "--workspaces-root",

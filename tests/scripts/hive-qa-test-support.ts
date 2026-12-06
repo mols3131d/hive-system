@@ -42,6 +42,7 @@ export function makeHarness(label: string) {
   fs.mkdirSync(proof, { mode: 0o700 });
   function argv(args: string[], code?: string, selectedBase: string = base) {
     return [
+      "--experimental-ffi",
       "--disable-warning=ExperimentalWarning",
       ...(code ? ["--import", inject(code)] : []),
       cli,

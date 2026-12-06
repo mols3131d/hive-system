@@ -77,6 +77,7 @@ function fixture(t: TestContext) {
     const store = new Store(${JSON.stringify(base)}, ${JSON.stringify(config)}, true);
     ${body}`;
   const spawnArgs = (body: string) => [
+    "--experimental-ffi",
     "--disable-warning=ExperimentalWarning",
     "--input-type=module",
     "--eval",

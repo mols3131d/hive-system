@@ -2,23 +2,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { catalog } from "./hive_qa/cases.ts";
-import { toolPaths } from "./hive_qa/fixture.ts";
-import { errorCode, message, QAError } from "./hive_qa/linux.ts";
-import { display, reports, share } from "./hive_qa/report.ts";
-import { cleanSlot, reconcile, runPlan } from "./hive_qa/runner.ts";
-import { nameCase, readRun, runDir } from "./hive_qa/runs.ts";
-import { platform } from "./hive_qa/sandbox.ts";
-import {
-  config,
-  identifier,
-  info,
-  key,
-  names,
-  now,
-  privateDir,
-  Store,
-} from "./hive_qa/store.ts";
+import { QAError, runCli } from "./hive_qa/runtime.ts";
 
 const help = `Usage: node scripts/hive-qa.ts [--workspaces-root PATH] [--config PATH] <command>
 
@@ -33,7 +17,10 @@ const help = `Usage: node scripts/hive-qa.ts [--workspaces-root PATH] [--config 
   triage RUN --case NAME --reason TEXT --owner NAME [--follow-up URL]
   evidence prune (--preview | --apply --evidence ID)
   evidence share RUN --evidence ID
-  evidence reconcile`;
+  evidence reconcile
+
+Requires an FFI-enabled Node.js build (26.1.0 or newer).
+Run with node --experimental-ffi on 64-bit Ubuntu WSL2.`;
 const commands = [
   "list",
   "run",
@@ -54,12 +41,15 @@ function requireArg(value: string | undefined, name: string): string {
   return value;
 }
 
-async function main(): Promise<number> {
-  const args = process.argv.slice(2);
-  if (args.includes("--help") || args.includes("-h")) {
-    console.log(help);
-    return 0;
-  }
+async function main(args: string[]): Promise<number> {
+  const { catalog } = await import("./hive_qa/cases.ts");
+  const { toolPaths } = await import("./hive_qa/fixture.ts");
+  const { display, reports, share } = await import("./hive_qa/report.ts");
+  const { cleanSlot, reconcile, runPlan } = await import("./hive_qa/runner.ts");
+  const { nameCase, readRun, runDir } = await import("./hive_qa/runs.ts");
+  const { platform } = await import("./hive_qa/sandbox.ts");
+  const { config, identifier, info, key, names, now, privateDir, Store } =
+    await import("./hive_qa/store.ts");
   const index = args.findIndex(
     (value, i) =>
       commands.includes(value) &&
@@ -298,9 +288,4 @@ async function main(): Promise<number> {
   return 0;
 }
 
-try {
-  process.exitCode = await main();
-} catch (error) {
-  console.error(`Hive QA: ${message(error)}`);
-  process.exitCode = errorCode(error)?.startsWith("ERR_PARSE_ARGS_") ? 2 : 1;
-}
+await runCli(help, main);

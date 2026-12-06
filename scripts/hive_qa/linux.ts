@@ -1,17 +1,14 @@
-import {
-  dlopen,
-  getInt32,
-  getUint16,
-  getUint64,
-  setInt32,
-  toBuffer,
-} from "node:ffi";
 import fs from "node:fs";
 import { join } from "node:path";
 import { getSystemErrorName } from "node:util";
+import { QAError, requireFfi } from "./runtime.ts";
+
+export { errorCode, message, QAError } from "./runtime.ts";
 
 // Linux/glibc, 64-bit. Keep descriptor-relative mutations in libc and use
 // procfs only for reading through an already-open directory descriptor.
+const { dlopen, getInt32, getUint16, getUint64, setInt32, toBuffer } =
+  requireFfi();
 const int = "int32";
 const { functions: libc } = dlopen("libc.so.6", {
   __errno_location: { return: "pointer", arguments: [] },
@@ -44,16 +41,6 @@ const errno = libc.__errno_location();
 const atCwd = -100;
 const atRemovedir = 0x200;
 const closeOnExec = 0x80000;
-
-export class QAError extends Error {}
-
-export function errorCode(error: unknown): string | undefined {
-  return (error as NodeJS.ErrnoException | null)?.code;
-}
-
-export function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 function syscallError(operation: string, number: number, path?: string): never {
   const code = getSystemErrorName(-number);
