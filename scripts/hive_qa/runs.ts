@@ -88,7 +88,7 @@ export function newAttempt(folder: string, plan: Case): [string, number] {
   return [path, number];
 }
 
-function alive(observed: Manifest["owner"]): boolean | null {
+export function ownerAlive(observed: Manifest["owner"]): boolean | null {
   const current = owner();
   if (observed.boot !== current.boot) return false;
   if (observed.namespace !== current.namespace) return null;
@@ -219,7 +219,7 @@ export function readRun(
   let result: Pick<Report, "state" | "reason" | "finished" | "reconciled">;
   if (resultPath) result = readJson(resultPath);
   else {
-    const live = alive(manifest.owner);
+    const live = ownerAlive(manifest.owner);
     result = {
       state:
         live === null ? "owner-unverified" : live ? "running" : "interrupted",

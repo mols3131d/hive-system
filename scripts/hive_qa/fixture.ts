@@ -27,6 +27,7 @@ import {
   privateDir,
   publish,
   QAError,
+  RESERVATION_PUBLICATION,
   readJson,
   type Store,
   type Tools,
@@ -111,7 +112,7 @@ interface Publication {
   run: string;
   slots: Slots;
   owner: ReturnType<typeof ownerIdentity>;
-  phase: "publishing" | "execution";
+  phase: "prepared" | "publishing" | "execution";
 }
 
 export class Reservations {
@@ -127,7 +128,7 @@ export class Reservations {
     this.base = base;
     this.slots = slots;
     this.run = run;
-    this.publication = join(store.runs, run, "reservation-publication.json");
+    this.publication = join(store.runs, run, RESERVATION_PUBLICATION);
     this.paths = Object.fromEntries(
       Object.values(slots).map((slot) => [
         slot,
@@ -182,9 +183,20 @@ export class Reservations {
     };
   }
 
+  initialPublication(owner: Publication["owner"]): Publication {
+    return this.publicationRecord(owner, "prepared");
+  }
+
   claim(): void {
     this.store.locked(() => {
       const intent = this.publicationRecord(ownerIdentity(), "publishing");
+      if (
+        !equal(
+          readJson(this.publication),
+          this.initialPublication(intent.owner),
+        )
+      )
+        throw new QAError("The initial reservation publication has changed.");
       const records = Object.entries(this.paths).map(([slug, path]) => {
         const current = info(path) ? readJson<Reservation>(path) : undefined;
         if (
@@ -213,7 +225,7 @@ export class Reservations {
           0,
         ),
       });
-      publish(this.publication, publishing);
+      publish(this.publication, publishing, true);
       for (const { path, bytes, replace } of records)
         publish(path, bytes, replace);
       // The caller may begin fixture operations only after this is durable.
@@ -231,7 +243,9 @@ export class Reservations {
     }
   }
 
-  verifyUnstarted(owner: Publication["owner"]): boolean {
+  verifyUnstarted(
+    owner: Publication["owner"],
+  ): "prepared" | "publishing" | false {
     if (!info(this.publication)) return false;
     const publication = readJson<Publication>(this.publication);
     if (!equal(publication, this.publicationRecord(owner, publication.phase)))
@@ -239,7 +253,7 @@ export class Reservations {
         "Reservation publication does not match its original run and owner.",
       );
     if (publication.phase === "execution") return false;
-    if (publication.phase !== "publishing")
+    if (publication.phase !== "prepared" && publication.phase !== "publishing")
       throw new QAError("Reservation publication has an unknown phase.");
     for (const [slug, path] of Object.entries(this.paths)) {
       const current = info(path) ? readJson<Reservation>(path) : undefined;
@@ -248,13 +262,14 @@ export class Reservations {
         (typeof current.run !== "string" ||
           current.slug !== slug ||
           (current.run === this.run &&
-            !equal(current, this.record(slug, publication.owner))))
+            (publication.phase === "prepared" ||
+              !equal(current, this.record(slug, publication.owner)))))
       )
         throw new QAError(
           `Slot ${slug} no longer matches its unstarted reservation.`,
         );
     }
-    return true;
+    return publication.phase;
   }
 
   bind(

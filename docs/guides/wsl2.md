@@ -326,6 +326,11 @@ holds ownership through all cases and normal cleanup or reconciliation.
 The runner checks capacity for the entire reservation batch before publishing
 any slot. If publication is interrupted, `reconcile RUN` releases that run's
 slots when the durable reservation record proves fixture execution never began.
+Run admission publishes the budget, plan, and original owner together. An
+interrupted admission that never publishes still counts its staging files as
+used bytes and holds no active reservation. For an admitted run that stopped
+before slot publication, reconciliation also verifies that the original owner
+has stopped before releasing the budget.
 Default slots are per-run and removed after verified stop. To retain named
 fixtures, supply `--slot a=local-a --slot b=local-b` for the selected targets.
 Use `clean local-a` only after the run has released its reservation. Named

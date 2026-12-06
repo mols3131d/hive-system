@@ -25,6 +25,7 @@ const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_CREAT, O_RDWR } =
   fs.constants;
 export const MIB = 1024 * 1024;
 const DAY = 86400;
+export const RESERVATION_PUBLICATION = "reservation-publication.json";
 const DEFAULTS = {
   capacity_mib: 1024,
   private_raw_retention_days: 7,
@@ -723,23 +724,36 @@ export class Store {
     return effective;
   }
 
-  startRun(run: string, manifest: (policy: Policy) => unknown): string {
+  startRun(
+    run: string,
+    manifest: (policy: Policy) => unknown,
+    initialReservation?: unknown,
+  ): string {
     const directory = join(this.runs, identifier(run));
     this.locked(() => {
       const bytes = encode(manifest(this.gate(0)));
+      const initial =
+        initialReservation === undefined
+          ? undefined
+          : encode(initialReservation);
       const minimum =
         bytes.length +
+        (initial?.length ?? 0) +
         FINISH_RESERVE +
-        encode({ active: true, bytes: bytes.length + FINISH_RESERVE }).length;
+        encode({ active: true, bytes: Number.MAX_SAFE_INTEGER }).length;
       const reserve = Math.max(RUN_RESERVE, minimum);
       this.gate(0, { addReserve: reserve });
-      fs.mkdirSync(directory, { mode: 0o700 });
+      // Publish the whole run in one rename. Staging lives outside runs so
+      // its file bytes count toward capacity without activating its budget.
+      const staging = join(this.root, `.${run}.${key()}.stage`);
+      fs.mkdirSync(staging, { mode: 0o700 });
+      publish(join(staging, "manifest.json"), bytes);
+      if (initial) publish(join(staging, RESERVATION_PUBLICATION), initial);
       publish(
-        join(directory, "budget.json"),
+        join(staging, "budget.json"),
         encode({ active: true, bytes: reserve }),
       );
-      publish(join(directory, "manifest.json"), bytes);
-      // A slot reservation may refer to this run from a sibling directory.
+      io.renameNew(staging, directory);
       syncDir(this.runs);
       syncDir(this.root);
       syncDir(dirname(this.root));

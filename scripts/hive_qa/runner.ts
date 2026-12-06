@@ -26,6 +26,7 @@ import {
   nameCase,
   newAttempt,
   owner,
+  ownerAlive,
   readRun,
   runDir,
   selectOrigin,
@@ -365,9 +366,13 @@ export async function runPlan(
 ): Promise<number> {
   const manifest = createPlan(args, store, tools, defaults);
   const run = manifest.run;
-  const folder = store.startRun(run, (policy) => ({ ...manifest, policy }));
-  console.log(`Run ${run}`);
   const reservation = new Reservations(store, base, manifest.slots, run);
+  const folder = store.startRun(
+    run,
+    (policy) => ({ ...manifest, policy }),
+    reservation.initialPublication(manifest.owner),
+  );
+  console.log(`Run ${run}`);
   try {
     const unlock = reservation.acquire();
     try {
@@ -431,7 +436,8 @@ export async function runPlan(
           ? 0
           : 1;
       } catch (error) {
-        if (!info(reservation.publication)) throw error;
+        if (reservation.verifyUnstarted(manifest.owner) === "prepared")
+          throw error;
         recordInterruption(store, run, folder, message(error));
         console.error(`${run} interrupted: ${message(error)}`);
         return 1;
@@ -440,7 +446,7 @@ export async function runPlan(
       unlock();
     }
   } catch (error) {
-    if (info(reservation.publication)) throw error;
+    if (reservation.verifyUnstarted(manifest.owner) !== "prepared") throw error;
     endRun(store, run, folder, { state: "blocked", reason: message(error) });
     console.error(`${run} blocked: ${message(error)}`);
     return 1;
@@ -598,8 +604,12 @@ export async function cleanSlot(
     started: now(),
     owner: owner(),
   };
-  const folder = store.startRun(run, (policy) => ({ ...manifest, policy }));
   const reservation = new Reservations(store, base, slots, run);
+  const folder = store.startRun(
+    run,
+    (policy) => ({ ...manifest, policy }),
+    reservation.initialPublication(manifest.owner),
+  );
   try {
     const unlock = reservation.acquire();
     try {
@@ -635,7 +645,7 @@ export async function cleanSlot(
         );
         endRun(store, run, folder, { state: "completed" });
       } catch (error) {
-        if (info(reservation.publication))
+        if (reservation.verifyUnstarted(manifest.owner) !== "prepared")
           recordInterruption(store, run, folder, message(error));
         throw error;
       }
@@ -643,7 +653,7 @@ export async function cleanSlot(
       unlock();
     }
   } catch (error) {
-    if (!info(reservation.publication))
+    if (reservation.verifyUnstarted(manifest.owner) === "prepared")
       endRun(store, run, folder, { state: "blocked", reason: message(error) });
     throw error;
   }
@@ -673,9 +683,16 @@ export async function reconcile(
   const unlock = reservation.acquire();
   try {
     if (alreadyReleased()) return 0;
-    if (reservation.verifyUnstarted(manifest.owner)) {
+    const phase = reservation.verifyUnstarted(manifest.owner);
+    if (phase) {
+      // The prepared run is already visible while its owner acquires slots.
+      if (phase === "prepared" && ownerAlive(manifest.owner) !== false)
+        throw new QAError(
+          "Cannot prove the prepared run's original owner has stopped.",
+        );
+      syncDir(store.runs);
       const reason =
-        "Reservation publication was interrupted before fixture execution.";
+        "Reservation preparation was interrupted before fixture execution.";
       recordInterruption(store, run, folder, reason);
       endRun(
         store,
