@@ -1,0 +1,800 @@
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import { release } from "node:os";
+import { join, relative } from "node:path";
+import { type Case, Cases, catalog, inputs, selection } from "./cases.ts";
+import { finishCleanup, intentPath } from "./cleanup.ts";
+import {
+  ACTOR,
+  Fixture,
+  type Fixtures,
+  ProductFailure,
+  type Reservation,
+  Reservations,
+  type Slots,
+  type Target,
+  verifyTools,
+  type WriteIntent,
+} from "./fixture.ts";
+import { message, QAError } from "./linux.ts";
+import { Recorder } from "./record.ts";
+import {
+  attempts,
+  type CaseOutcome,
+  caseDir,
+  type Manifest,
+  nameCase,
+  newAttempt,
+  owner,
+  readRun,
+  runDir,
+  selectOrigin,
+} from "./runs.ts";
+import { slug } from "./sandbox.ts";
+import {
+  digest,
+  type Evidence,
+  encode,
+  equal,
+  identity,
+  info,
+  key,
+  names,
+  now,
+  type Product,
+  privateDir,
+  publish,
+  readJson,
+  type Store,
+  type Tools,
+} from "./store.ts";
+
+export interface RunOptions {
+  suite?: string;
+  cases?: string[];
+  failed: boolean;
+  previous?: string;
+  slots: string[];
+  syntheticWrites: boolean;
+}
+type Plan = Omit<Manifest, "policy">;
+const runKey = () => `qa-${key().slice(0, 20)}`;
+const slotEntries = (slots: Slots) =>
+  Object.entries(slots) as [Target, string][];
+
+function createPlan(
+  args: RunOptions,
+  store: Store,
+  tools: Partial<Tools>,
+  defaults: { suite?: string },
+): Plan {
+  const [data, catalogHash] = catalog();
+  let suite = args.cases
+    ? null
+    : (args.suite ?? defaults.suite ?? "regression");
+  let seed = "qa-scope-1";
+  let requested = args.cases;
+  let previousReport: ReturnType<typeof readRun> | undefined;
+  if (args.previous) {
+    const [, previous] = runDir(store, args.previous);
+    if (args.slots.length)
+      throw new QAError("A reproduction must use new fixture slots.");
+    if (
+      previous.catalog_sha256 !== catalogHash ||
+      !equal(previous.inputs, inputs())
+    ) {
+      throw new QAError(
+        "The frozen reproduction inputs or adapter are unavailable.",
+      );
+    }
+    if (!equal(previous.tools, tools))
+      throw new QAError(
+        "The frozen reproduction installation or source is unavailable.",
+      );
+    previousReport = readRun(store, args.previous);
+    const available = new Set(previous.cases.map(nameCase));
+    if (args.failed) {
+      requested = previousReport.cases
+        .filter((item) => item.verdict === "failed")
+        .map(nameCase);
+      if (!requested.length)
+        throw new QAError("Previous run has no product failures to reproduce.");
+    }
+    if (!requested?.length)
+      throw new QAError("Select --failed or a case from the previous plan.");
+    requested = requested.map((name) =>
+      name.includes(":") ? name : `${name}:default`,
+    );
+    if (requested.some((name) => !available.has(name)))
+      throw new QAError(
+        "A reproduction case must belong to the previous plan.",
+      );
+    if (!previous.seed)
+      throw new QAError("The original plan did not record a fixture seed.");
+    seed = previous.seed;
+    suite = null;
+  }
+  const cases = selection(data, suite, requested);
+  const origin =
+    previousReport && args.previous
+      ? selectOrigin(
+          args.previous,
+          previousReport.cases,
+          new Set(cases.map(nameCase)),
+        )
+      : null;
+  const run = runKey();
+  const needed = Array.from(
+    new Set(cases.flatMap((plan) => plan.targets)),
+  ).sort();
+  const slots: Slots = Object.fromEntries(
+    needed.map((target) => [target, `${run}-${target}`]),
+  );
+  const persistent: Target[] = [];
+  for (const slot of args.slots) {
+    const [target, value, extra] = slot.split("=");
+    if (
+      !needed.includes(target as Target) ||
+      !value ||
+      extra !== undefined ||
+      persistent.includes(target as Target)
+    ) {
+      throw new QAError(
+        "Each --slot must provide a unique planned a/b=SLUG binding.",
+      );
+    }
+    slots[target as Target] = slug(value);
+    persistent.push(target as Target);
+  }
+  if (new Set(Object.values(slots)).size !== Object.keys(slots).length)
+    throw new QAError("Plan targets cannot share a sandbox slot.");
+  return {
+    schema: 1,
+    run,
+    suite,
+    cases,
+    slots,
+    persistent,
+    catalog_sha256: catalogHash,
+    seed,
+    inputs: inputs(),
+    tools,
+    from: args.previous ?? null,
+    origin,
+    owner: owner(),
+    synthetic_writes: args.syntheticWrites,
+    started: now(),
+    kernel: release(),
+    runner_version: 1,
+  };
+}
+
+async function setupFixtures(
+  base: string,
+  store: Store,
+  run: string,
+  folder: string,
+  manifest: Plan,
+  reservation: Reservations,
+  tools: Tools,
+): Promise<Fixtures> {
+  const recorder = new Recorder(
+    store,
+    run,
+    privateDir(join(folder, "environment"), true),
+    false,
+    120,
+  );
+  const fixtures: Fixtures = {};
+  for (const [target, name] of slotEntries(manifest.slots))
+    fixtures[target] = new Fixture(base, name, recorder.capture, reservation);
+  const all = Object.values(fixtures);
+  if (
+    new Set(all.map((fixture) => JSON.stringify(identity(fixture.root))))
+      .size !== all.length
+  ) {
+    throw new QAError(
+      "Two named targets resolved to the same directory identity.",
+    );
+  }
+  for (const fixture of all) {
+    if (fixture.qa.meta.phase !== "empty") {
+      fixture.verify(tools);
+      await fixture.qa.assertStopped();
+    }
+  }
+  for (const fixture of all) await fixture.prepare(tools);
+  if (
+    new Set(all.map((fixture) => fixture.qa.meta.workspace_id)).size !==
+    all.length
+  ) {
+    throw new QAError(
+      "Two named targets resolved to the same workspace or storage identity.",
+    );
+  }
+  store.put(
+    join(folder, "bindings.json"),
+    Object.fromEntries(
+      Object.entries(fixtures).map(([target, fixture]) => [
+        target,
+        {
+          ...readJson(reservation.paths[fixture.slug]),
+          tools: fixture.qa.meta.tool_versions,
+        },
+      ]),
+    ),
+    run,
+  );
+  return fixtures;
+}
+
+async function executeCase(
+  store: Store,
+  run: string,
+  folder: string,
+  manifest: Plan,
+  plan: Case,
+  fixtures: Fixtures,
+): Promise<[string, CaseOutcome]> {
+  if (plan.requires_approval && !manifest.synthetic_writes) {
+    const path = caseDir(folder, plan);
+    fs.mkdirSync(path, { mode: 0o700, recursive: true });
+    return [
+      path,
+      {
+        verdict: "blocked",
+        reason:
+          "Requires explicit --synthetic-writes for the synthetic approval.",
+      },
+    ];
+  }
+  const [path, number] = newAttempt(folder, plan);
+  store.put(
+    join(path, "attempt.json"),
+    {
+      case: plan.case,
+      variant: plan.variant,
+      definition_sha256: plan.definition_sha256,
+      number,
+      started: now(),
+    },
+    run,
+  );
+  const recorder = new Recorder(store, run, path, false, plan.timeout_seconds);
+  try {
+    await new Cases(fixtures, recorder.capture, store, run, path).runAction(
+      plan.action,
+      plan.variant,
+    );
+    return [
+      path,
+      {
+        verdict: "passed",
+        reason: "All action assertions and mandatory raw steps completed.",
+        assertions: plan.assertions.map((name) => ({ name, status: "passed" })),
+      },
+    ];
+  } catch (error) {
+    return [
+      path,
+      {
+        verdict: error instanceof ProductFailure ? "failed" : "error",
+        reason: message(error).slice(0, 1800),
+      },
+    ];
+  }
+}
+
+export const caseExecution = { execute: executeCase };
+
+async function cleanupFixtures(
+  base: string,
+  store: Store,
+  run: string,
+  folder: string,
+  fixtures: Fixtures,
+  manifest: Plan,
+  reservation: Reservations,
+) {
+  const recorder = new Recorder(
+    store,
+    run,
+    privateDir(join(folder, "cleanup"), true),
+    true,
+  );
+  for (const [target] of slotEntries(manifest.slots)) {
+    await finishCleanup(
+      base,
+      store,
+      folder,
+      reservation,
+      target,
+      !manifest.persistent.includes(target),
+      fixtures[target],
+      recorder.capture,
+    );
+  }
+}
+
+function endRun(
+  store: Store,
+  run: string,
+  folder: string,
+  outcome: { state: string; reason?: string; reconciled?: boolean },
+) {
+  const result = join(folder, "result.json");
+  if (!info(result))
+    store.put(result, { ...outcome, finished: now() }, run, true);
+  store.put(join(folder, "released.json"), { timestamp: now() }, run, true);
+}
+
+export async function runPlan(
+  args: RunOptions,
+  base: string,
+  store: Store,
+  tools: Partial<Tools>,
+  defaults: { suite?: string },
+): Promise<number> {
+  const manifest = createPlan(args, store, tools, defaults);
+  const run = manifest.run;
+  const folder = store.startRun(run, (policy) => ({ ...manifest, policy }));
+  console.log(`Run ${run}`);
+  const reservation = new Reservations(store, base, manifest.slots, run);
+  try {
+    const unlock = reservation.acquire();
+    try {
+      const verified = verifyTools(tools);
+      for (const name of Object.values(manifest.slots)) {
+        const candidate = join(base, "hive-qa-sandboxes", name);
+        if (
+          info(candidate) &&
+          !info(join(candidate, ".managed-qa.json"))?.isFile()
+        ) {
+          throw new QAError(`Refusing to adopt the existing sandbox ${name}.`);
+        }
+      }
+      reservation.claim();
+      try {
+        const fixtures = await setupFixtures(
+          base,
+          store,
+          run,
+          folder,
+          manifest,
+          reservation,
+          verified,
+        );
+        const verdicts: string[] = [];
+        for (const plan of manifest.cases) {
+          const [path, outcome] = await caseExecution.execute(
+            store,
+            run,
+            folder,
+            manifest,
+            plan,
+            fixtures,
+          );
+          store.put(
+            join(path, "result.json"),
+            { ...outcome, finished: now() },
+            run,
+            true,
+          );
+          verdicts.push(outcome.verdict);
+          if (outcome.verdict === "error") {
+            throw new QAError(
+              "An attempt has an evidence or runtime error; preserve its targets for reconciliation.",
+            );
+          }
+        }
+        await cleanupFixtures(
+          base,
+          store,
+          run,
+          folder,
+          fixtures,
+          manifest,
+          reservation,
+        );
+        endRun(store, run, folder, { state: "completed" });
+        return verdicts.every((verdict) =>
+          ["passed", "skipped"].includes(verdict),
+        )
+          ? 0
+          : 1;
+      } catch (error) {
+        store.put(
+          join(folder, "interrupted.json"),
+          {
+            state: "interrupted",
+            reason: message(error).slice(0, 1800),
+            finished: now(),
+          },
+          run,
+          true,
+        );
+        console.error(`${run} interrupted: ${message(error)}`);
+        return 1;
+      }
+    } finally {
+      unlock();
+    }
+  } catch (error) {
+    if (
+      Object.values(reservation.paths).some(
+        (path) => info(path) && readJson<Reservation>(path).run === run,
+      )
+    )
+      throw error;
+    endRun(store, run, folder, { state: "blocked", reason: message(error) });
+    console.error(`${run} blocked: ${message(error)}`);
+    return 1;
+  }
+}
+
+interface ObservedWrite {
+  state: string;
+  reason?: string;
+  receipt?: Product;
+  recovery?: Product | null;
+}
+
+async function observeReceipt(
+  fixture: Fixture,
+  intent: WriteIntent,
+): Promise<ObservedWrite> {
+  const qa = fixture.qa;
+  const pending = join(qa.workspaceState(), "pending-request.json");
+  let recovery = null;
+  if (info(pending)) {
+    const marker = readJson(pending);
+    if (
+      marker.request_id !== intent.request_id ||
+      marker.fingerprint !== intent.fingerprint ||
+      marker.kind !== `${intent.kind}.create` ||
+      marker.workspace_id !== intent.workspace_id ||
+      marker.area_id !== intent.area_id
+    ) {
+      return {
+        state: "unresolved",
+        reason: "Pending record does not match the original exact request.",
+      };
+    }
+    const unlock = fixture.commandLock();
+    try {
+      if (qa.meta.phase !== "stopped") await qa.stop();
+      recovery = await qa.lifecycle("recover", ["--dolt-bin", qa.dolt]);
+      if (recovery.outcome === "rolled_back")
+        return { state: "not_committed", recovery };
+    } finally {
+      unlock();
+    }
+  }
+  if (
+    intent.kind !== "issue" ||
+    intent.purpose !== "replay" ||
+    !intent.selector
+  ) {
+    return {
+      state: "unresolved",
+      recovery,
+      reason: "No supported exact online receipt lookup for this write kind.",
+    };
+  }
+  if (qa.meta.phase === "stopped") {
+    const unlock = fixture.commandLock();
+    try {
+      await fixture.start();
+    } finally {
+      unlock();
+    }
+  }
+  const live = await qa.status();
+  if (live.hive.pending_request !== "unrecorded") {
+    return {
+      state: "unresolved",
+      reason: "A pending request needs verified-stop recovery.",
+    };
+  }
+  const {
+    data: { issue },
+  } = await fixture.cli("find-original-issue", [
+    "issue",
+    "show",
+    intent.selector,
+  ]);
+  const commit = live.hive.committed_identity.dolt_commit;
+  const invocation = randomUUID();
+  const stamp = Date.now();
+  const proof = {
+    version: 1,
+    workspace_id: intent.workspace_id,
+    bot_id: null,
+    evidence_id: invocation,
+    revision: "qa-v1",
+    source_ref: "hive-qa-fixture",
+    issuer_ref: ACTOR,
+    actor_ref: ACTOR,
+    area_id: intent.area_id,
+    issue_id: issue.id,
+    operations: ["inspect_operation_receipt"],
+    record: {
+      kind: "operation_receipt",
+      id: intent.request_id,
+      revision: commit,
+    },
+    invocation_id: invocation,
+    db_commit: commit,
+    valid_from: new Date(stamp - 60_000).toISOString(),
+    expires_at: new Date(stamp + 3_600_000).toISOString(),
+    withdrawn: false,
+  };
+  const evidence = join(
+    privateDir(join(fixture.root, "tmp/qa-inputs"), true),
+    `inspect-${invocation}.json`,
+  );
+  publish(evidence, encode(proof));
+  const { data } = await fixture.cli(
+    "inspect-original-receipt",
+    [
+      "operation",
+      "show",
+      intent.request_id,
+      "--area",
+      intent.area_id,
+      "--issue",
+      issue.id,
+      "--actor",
+      ACTOR,
+      "--invocation-id",
+      invocation,
+      "--evidence-file",
+      evidence,
+    ],
+    { explicit: true },
+  );
+  return {
+    state:
+      data.outcome === "confirmed" && data.result.issue_id === issue.id
+        ? "committed"
+        : "unresolved",
+    receipt: data,
+  };
+}
+
+export async function cleanSlot(
+  base: string,
+  store: Store,
+  name: string,
+  tools: Partial<Tools>,
+) {
+  slug(name);
+  const run = runKey();
+  const slots = { a: name };
+  const manifest: Plan = {
+    schema: 1,
+    run,
+    suite: "environment-clean",
+    cases: [],
+    slots,
+    persistent: [],
+    inputs: inputs(),
+    tools,
+    started: now(),
+    owner: owner(),
+  };
+  const folder = store.startRun(run, (policy) => ({ ...manifest, policy }));
+  const reservation = new Reservations(store, base, slots, run);
+  let claimed = false;
+  try {
+    const unlock = reservation.acquire();
+    try {
+      const recorder = new Recorder(
+        store,
+        run,
+        privateDir(join(folder, "cleanup"), true),
+        true,
+      );
+      const fixture = new Fixture(
+        base,
+        name,
+        recorder.capture,
+        reservation,
+        true,
+      );
+      fixture.verify(tools);
+      if (fixture.qa.meta.phase !== "stopped")
+        throw new QAError(
+          "Explicit clean requires an already stopped managed sandbox.",
+        );
+      reservation.claim();
+      claimed = true;
+      fixture.bind();
+      await cleanupFixtures(
+        base,
+        store,
+        run,
+        folder,
+        { a: fixture },
+        manifest,
+        reservation,
+      );
+      endRun(store, run, folder, { state: "completed" });
+    } finally {
+      unlock();
+    }
+  } catch (error) {
+    if (
+      claimed ||
+      Object.values(reservation.paths).some(
+        (path) => info(path) && readJson<Reservation>(path).run === run,
+      )
+    ) {
+      store.put(
+        join(folder, "interrupted.json"),
+        {
+          state: "interrupted",
+          reason: message(error).slice(0, 1800),
+          finished: now(),
+        },
+        run,
+        true,
+      );
+    } else {
+      endRun(store, run, folder, { state: "blocked", reason: message(error) });
+    }
+    throw error;
+  }
+  return { run, cleaned: name };
+}
+
+export async function reconcile(
+  base: string,
+  store: Store,
+  run: string,
+): Promise<number> {
+  const [folder, manifest] = runDir(store, run);
+  if (info(join(folder, "released.json")))
+    throw new QAError("The original reservations have already been released.");
+  const reservation = new Reservations(store, base, manifest.slots, run);
+  const unlock = reservation.acquire();
+  try {
+    reservation.claim(true);
+    const directory = privateDir(join(folder, "reconciliation"), true);
+    const attempt = privateDir(join(directory, key()), true);
+    const recorder = new Recorder(store, run, attempt, true);
+    const fixtures: Fixtures = {};
+    for (const [target, slot] of slotEntries(manifest.slots)) {
+      const original = readJson<Reservation>(reservation.paths[slot]);
+      const root = join(base, "hive-qa-sandboxes", slot);
+      if (info(intentPath(folder, target))?.isFile() && !info(root)) continue;
+      const fixture = new Fixture(
+        base,
+        slot,
+        recorder.capture,
+        reservation,
+        true,
+      );
+      fixture.reconcileBinding(original);
+      fixture.verify(manifest.tools);
+      fixtures[target] = fixture;
+    }
+    const interrupted = join(folder, "interrupted.json");
+    if (!info(interrupted))
+      store.put(
+        interrupted,
+        {
+          state: "interrupted",
+          finished: now(),
+          reason: "Original runner released its lock without a result.",
+        },
+        run,
+        true,
+      );
+    const paths = manifest.cases
+      .flatMap((plan) => attempts(folder, plan))
+      .filter((path) => info(join(path, "attempt.json")));
+    for (const path of paths) {
+      for (const name of names(join(path, "steps"))) {
+        const step = join(path, "steps", name);
+        const metadata = join(step, "evidence.json");
+        if (info(metadata)) continue;
+        const published = now();
+        const raw = ["stdout", "stderr"]
+          .map((name) => join(step, name))
+          .filter((file) => info(file)?.isFile())
+          .map(
+            (file): Evidence => ({
+              id: key(),
+              path: relative(folder, file),
+              grade: "private_raw",
+              producer: "subprocess",
+              length: fs.lstatSync(file).size,
+              sha256: digest(file),
+              complete: false,
+              missing_reason: "completion not observed",
+              published,
+              expires: published + manifest.policy.private_raw_seconds,
+            }),
+          );
+        if (raw.length) store.put(metadata, raw, run, true);
+      }
+      const result = join(path, "result.json");
+      if (!info(result))
+        store.put(
+          result,
+          {
+            verdict: "error",
+            finished: now(),
+            reason: "Interrupted attempt; original exit observation retained.",
+          },
+          run,
+          true,
+        );
+    }
+    type Write = ObservedWrite & { intent: WriteIntent };
+    const prior = names(directory)
+      .map((name) => join(directory, name, "result.json"))
+      .filter((file) => info(file)?.isFile())
+      .flatMap((file) => readJson<{ writes: Write[] }>(file).writes)
+      .filter((item) => ["committed", "not_committed"].includes(item.state));
+    const results: Write[] = [];
+    for (const path of paths) {
+      const written = join(path, "write-intent.json");
+      if (
+        !info(written) ||
+        ["passed", "failed"].includes(
+          readJson<CaseOutcome>(join(path, "result.json")).verdict,
+        )
+      )
+        continue;
+      const intent = readJson<WriteIntent>(written);
+      const previous = prior.find((item) => equal(item.intent, intent));
+      if (previous) {
+        results.push(previous);
+        continue;
+      }
+      const original = Object.values(fixtures).find(
+        (fixture) =>
+          fixture.generation === intent.generation &&
+          fixture.qa.meta.workspace_id === intent.workspace_id,
+      );
+      let observation: ObservedWrite;
+      try {
+        if (!original)
+          throw new QAError("Original generation or Workspace unavailable.");
+        observation = await observeReceipt(original, intent);
+      } catch (error) {
+        observation = {
+          state: "unresolved",
+          reason: message(error).slice(0, 1800),
+        };
+      }
+      results.push({ intent, ...observation });
+    }
+    store.put(
+      join(attempt, "result.json"),
+      { observed: now(), writes: results },
+      run,
+      true,
+    );
+    if (results.some((item) => item.state === "unresolved")) {
+      console.log(JSON.stringify(results, null, 2));
+      return 1;
+    }
+    await cleanupFixtures(
+      base,
+      store,
+      run,
+      folder,
+      fixtures,
+      manifest,
+      reservation,
+    );
+    endRun(store, run, folder, { state: "interrupted", reconciled: true });
+    console.log(JSON.stringify(results, null, 2));
+    return 0;
+  } finally {
+    unlock();
+  }
+}

@@ -1,0 +1,353 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, relative } from "node:path";
+import test, { type TestContext } from "node:test";
+import { pathToFileURL } from "node:url";
+import { io } from "../../scripts/hive_qa/linux.ts";
+import { Recorder } from "../../scripts/hive_qa/record.ts";
+import {
+  type Evidence,
+  encode,
+  fileBytes,
+  hash,
+  info,
+  MIB,
+  names,
+  publish,
+  readJson,
+  Store,
+} from "../../scripts/hive_qa/store.ts";
+
+process.umask(0o077);
+const requested = process.env.HIVE_QA_TEST_BASE;
+const library = pathToFileURL(
+  join(import.meta.dirname, "../../scripts/hive_qa/"),
+).href;
+const fail = (code: string) => {
+  throw Object.assign(new Error(`injected ${code}`), { code });
+};
+
+function fixture(t: TestContext) {
+  const base = fs.mkdtempSync(join(requested ?? tmpdir(), "qa-storage-"));
+  if (!requested) t.after(() => fs.rmSync(base, { recursive: true }));
+  const config = join(base, "config.toml");
+  function setCapacity(capacity: number, raw = 1, shared = 2) {
+    fs.writeFileSync(
+      config,
+      `[results]\ncapacity_mib=${capacity}\nprivate_raw_retention_days=${raw}\nshareable_copy_retention_days=${shared}\n`,
+    );
+  }
+  setCapacity(2);
+  const store = new Store(base, config, true, true);
+  const start = (run: string) => store.startRun(run, (policy) => ({ policy }));
+  function log(
+    run: string,
+    bytes = Buffer.from("private evidence"),
+    path = "stdout",
+  ) {
+    const folder = start(run);
+    const target = join(folder, path);
+    fs.mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(target, bytes);
+    store.put(
+      join(folder, "evidence.json"),
+      [
+        {
+          id: "candidate",
+          path: relative(folder, target),
+          grade: "private_raw",
+          complete: true,
+          published: 1,
+          expires: 86401,
+          length: bytes.length,
+          sha256: hash(bytes),
+        },
+      ],
+      run,
+    );
+    store.put(join(folder, "released.json"), {}, run, true);
+    store.release(run);
+    return target;
+  }
+  const script = (body: string) => `import fs from 'node:fs';
+    import { Store } from '${library}store.ts';
+    import { io } from '${library}linux.ts';
+    const store = new Store(${JSON.stringify(base)}, ${JSON.stringify(config)}, true);
+    ${body}`;
+  const spawnArgs = (body: string) => [
+    "--disable-warning=ExperimentalWarning",
+    "--input-type=module",
+    "--eval",
+    script(body),
+  ];
+  return { store, setCapacity, start, log, spawnArgs };
+}
+
+test("capacity deferral and deletion restore the standing budget", (t) => {
+  const { store, setCapacity, start, log } = fixture(t);
+  const raw = log("qa-retention", Buffer.alloc(48_000, 0x78));
+  fs.writeFileSync(
+    join(store.root, "counted-metadata"),
+    Buffer.alloc(MIB - fileBytes(store.root)),
+  );
+  const standing = store.policy().deletion_budget;
+  setCapacity(1, 30, 40);
+  const status = store.capacity();
+  assert.ok(status.deferred);
+  assert.equal(status.effective.capacity_bytes, 2 * MIB);
+  assert.equal(status.retention_reserved, standing);
+  assert.equal(status.minimum_capacity_mib, 2);
+  assert.equal(
+    store.pruneCandidates(["qa-retention"], 86402).next().value?.expires,
+    86401,
+  );
+  assert.throws(() => start("qa-refused"), /deferred/);
+  store.prune("candidate", 86402);
+  assert.ok(!info(raw));
+  assert.equal(store.deletionRecords("qa-retention")[0].state, "expired");
+  assert.equal(store.capacity().retention_reserved, standing);
+  assert.equal(store.policy().capacity_bytes, 2 * MIB);
+  store.locked(() => store.gate(0));
+  assert.equal(store.policy().capacity_bytes, MIB);
+});
+
+test("ENOSPC allocating a deletion confirmation preserves the source", (t) => {
+  const { store, log } = fixture(t);
+  const raw = log("qa-enospc");
+  t.mock.method(io, "allocate", () => fail("ENOSPC"));
+  assert.throws(() => store.prune("candidate", 86402), /blocks or inodes/);
+  assert.ok(info(raw) && !info(join(store.retention, "intent.json")));
+  assert.deepEqual(store.deletionRecords("qa-enospc"), []);
+  store.reconcileDeletion();
+  assert.equal(
+    store.capacity().retention_reserved,
+    store.policy().deletion_budget,
+  );
+});
+
+test("ENOSPC creating an inode and EIO syncing intent preserve the source", (t) => {
+  const { store, log } = fixture(t);
+  const raw = log("qa-intent");
+  const open = fs.openSync;
+  const handle = t.mock.method(
+    fs,
+    "openSync",
+    (path: string, ...args: [string, number?]) => {
+      if (path === join(store.retention, "confirmation")) fail("ENOSPC");
+      return open(path, ...args);
+    },
+  );
+  assert.throws(() => store.prune("candidate", 86402), /blocks or inodes/);
+  handle.mock.restore();
+  assert.ok(info(raw));
+  const sync = io.sync;
+  t.mock.method(io, "sync", (fd: number) => {
+    if (fs.readlinkSync(`/proc/self/fd/${fd}`).includes(".intent.json."))
+      fail("EIO");
+    sync(fd);
+  });
+  assert.throws(() => store.prune("candidate", 86402), /injected EIO/);
+  assert.ok(info(raw));
+  assert.deepEqual(store.deletionRecords("qa-intent"), []);
+});
+
+test("unlinked evidence without confirmation stays unresolved", (t) => {
+  const { store, log } = fixture(t);
+  const raw = log("qa-post-unlink", undefined, "raw/stdout");
+  const sync = io.sync;
+  t.mock.method(io, "sync", (fd: number) => {
+    if (fs.readlinkSync(`/proc/self/fd/${fd}`) === dirname(raw)) fail("EIO");
+    sync(fd);
+  });
+  assert.throws(() => store.prune("candidate", 86402), /injected EIO/);
+  assert.ok(!info(raw));
+  assert.equal(store.reconcileDeletion().state, "unconfirmed");
+  assert.ok(store.capacity().retention_in_progress > 0);
+  assert.deepEqual(store.deletionRecords("qa-post-unlink"), []);
+});
+
+test("process exit after durable intent is reconcilable", (t) => {
+  const { store, log, spawnArgs } = fixture(t);
+  const raw = log("qa-intent-stop");
+  const child = spawnSync(
+    process.execPath,
+    spawnArgs(`
+    const unlink = fs.unlinkSync;
+    fs.unlinkSync = (path) => {
+      if (path === ${JSON.stringify(raw)}) process.exit(75);
+      return unlink(path);
+    };
+    store.prune("candidate", 86402);
+  `),
+    { encoding: "utf8" },
+  );
+  assert.equal(child.status, 75, child.stderr);
+  assert.ok(info(raw) && info(join(store.retention, "intent.json")));
+  assert.equal(store.reconcileDeletion().state, "resolved");
+  assert.deepEqual(store.deletionRecords("qa-intent-stop"), []);
+  assert.equal(
+    store.capacity().retention_reserved,
+    store.policy().deletion_budget,
+  );
+});
+
+test("child overflow retains actual exit and partial evidence below capacity", async (t) => {
+  const { store, setCapacity, start } = fixture(t);
+  setCapacity(1);
+  const folder = start("qa-overflow");
+  const recorder = new Recorder(store, basename(folder), folder);
+  await assert.rejects(
+    recorder.capture(
+      "output",
+      [process.execPath, "-e", "console.log('x'.repeat(1100000))"],
+      folder,
+      {},
+    ),
+    /capacity/,
+  );
+  const step = join(recorder.steps, "001-output");
+  const observed = readJson(join(step, "exit.json"));
+  const [stdout] = readJson<Evidence[]>(join(step, "evidence.json"));
+  assert.equal(observed.process_exit, 0);
+  assert.match(observed.collection_error, /capacity/);
+  assert.ok(!stdout.complete && stdout.length > 0 && stdout.length < 1_100_000);
+  assert.ok(fileBytes(store.root) <= MIB - store.policy().deletion_budget);
+});
+
+for (const stalls of [false, true]) {
+  test(
+    stalls
+      ? "stalled short write marks partial evidence and retains exit"
+      : "short write saves all bytes",
+    async (t) => {
+      const { store, start } = fixture(t);
+      const folder = start("qa-short");
+      const recorder = new Recorder(store, basename(folder), folder);
+      const write = io.write;
+      let first = true;
+      t.mock.method(
+        io,
+        "write",
+        (fd: number, data: Buffer, offset: number, length: number) => {
+          if (fs.readlinkSync(`/proc/self/fd/${fd}`).endsWith("/stdout")) {
+            if (first) {
+              first = false;
+              return write(fd, data, offset, Math.min(length, 100));
+            }
+            if (stalls) return 0;
+          }
+          return write(fd, data, offset, length);
+        },
+      );
+      const command = recorder.capture(
+        "short",
+        [process.execPath, "-e", "console.log('a'.repeat(200))"],
+        folder,
+        {},
+      );
+      if (stalls) await assert.rejects(command, /no valid progress/);
+      else {
+        const [code, bytes] = await command;
+        assert.equal(code, 0);
+        assert.equal(bytes.toString(), `${"a".repeat(200)}\n`);
+      }
+      const step = join(recorder.steps, "001-short");
+      const [stdout] = readJson<Evidence[]>(join(step, "evidence.json"));
+      const observed = readJson(join(step, "exit.json"));
+      assert.equal(stdout.complete, !stalls);
+      assert.equal(stdout.length, stalls ? 100 : 201);
+      assert.equal(observed.process_exit, 0);
+      assert.equal(fs.lstatSync(join(step, "stdout")).size, stdout.length);
+    },
+  );
+}
+
+test("atomic no-replace publication crash accounts one name", (t) => {
+  const { store, setCapacity, spawnArgs } = fixture(t);
+  setCapacity(1);
+  store.locked(() => store.gate(0));
+  const budget = store.policy().deletion_budget;
+  const free = MIB - budget - fileBytes(store.root);
+  const target = join(store.root, "maximum.json");
+  const length = free - encode({ data: "" }).length;
+  const child = spawnSync(
+    process.execPath,
+    spawnArgs(`
+    const rename = io.renameNew;
+    io.renameNew = (...args) => {
+      rename(...args);
+      if (args[1] === ${JSON.stringify(target)}) process.exit(75);
+    };
+    store.put(${JSON.stringify(target)}, { data: "a".repeat(${length}) });
+  `),
+    { encoding: "utf8" },
+  );
+  assert.equal(child.status, 75, child.stderr);
+  assert.equal(fs.lstatSync(target).size, free);
+  assert.ok(!names(store.root).some((name) => name.endsWith(".stage")));
+  assert.equal(fileBytes(store.root) + budget, MIB);
+  assert.throws(() => publish(target, Buffer.alloc(0)), { code: "EEXIST" });
+  assert.equal(fs.lstatSync(target).size, free);
+});
+
+test("reservation admission counts other runs", (t) => {
+  const { store, setCapacity, start } = fixture(t);
+  setCapacity(1);
+  const first = start("qa-first");
+  start("qa-second");
+  assert.throws(() => start("qa-third"), /exhausted/);
+  assert.ok(!info(join(store.runs, "qa-third")));
+  store.put(join(first, "released.json"), {}, "qa-first", true);
+  store.release("qa-first");
+  start("qa-third");
+  assert.equal(
+    store.capacity().retention_reserved,
+    store.policy().deletion_budget,
+  );
+});
+
+test("two processes compete for one remaining reservation", async (t) => {
+  const { setCapacity, start, spawnArgs } = fixture(t);
+  setCapacity(1);
+  start("qa-holding");
+  const outcomes = await Promise.all(
+    ["qa-left", "qa-right"].map(
+      (run) =>
+        new Promise<number | null>((resolve, reject) => {
+          const child = spawn(
+            process.execPath,
+            spawnArgs(`
+      try {
+        store.startRun(${JSON.stringify(run)}, policy => ({ policy }));
+      } catch (error) {
+        if (!error.message.includes("capacity")) throw error;
+        process.exit(21);
+      }
+    `),
+            { stdio: "ignore" },
+          );
+          child.once("error", reject);
+          child.once("close", resolve);
+        }),
+    ),
+  );
+  assert.deepEqual(outcomes.sort(), [0, 21]);
+});
+
+test("TOML rejects floats and keeps policy path bound to the current root", (t) => {
+  const { store } = fixture(t);
+  fs.writeFileSync(store.configPath, "[results]\ncapacity_mib=1.0\n");
+  assert.ok(store.capacity().deferred);
+  assert.match(
+    store.capacity().config_error ?? "",
+    /Invalid result policy value/,
+  );
+  const other = new Store(
+    dirname(store.root),
+    join(dirname(store.root), "other.toml"),
+    false,
+  );
+  assert.throws(() => other.policy(), /different configuration path/);
+});

@@ -235,16 +235,27 @@ The setup race fixture uses two active workspaces and tests that only one format
 
 ## Run a named QA sandbox
 
-Use Ubuntu WSL2, Python 3.11 or newer and an existing workspaces directory on Linux ext4. Install Hive from the reviewed source SHA and verify the pinned Dolt archive as described above. The [QA runner](../../scripts/hive-wsl-qa.py) copies those executables into the named sandbox, records their hashes and reuses them on subsequent runs. It has no installer for system or user tools. Run from a WSL process environment that can see the owned fixture PID and loopback listener across invocations.
+Use 64-bit Ubuntu WSL2 with an existing workspaces directory on Linux ext4.
+Use the repository's Node 26 toolchain with FFI support (26.1 or newer) and
+run `npm ci` in the Hive source checkout. Both QA entry points run TypeScript
+directly. They call the Ubuntu C library for Linux descriptor, locking and
+atomic publication operations. No additional native build is needed.
+[Node FFI](https://nodejs.org/api/ffi.html)
+
+Install Hive from the reviewed source SHA and verify the pinned Dolt archive
+as described above. The [QA runner](../../scripts/hive-wsl-qa.ts) copies those
+executables into the named sandbox, records their hashes and reuses them on
+subsequent runs. Run from a WSL process environment that can see the owned
+fixture PID and loopback listener across invocations.
 
 ```sh
-qa=/absolute/path/to/hive-system/scripts/hive-wsl-qa.py
+qa=/absolute/path/to/hive-system/scripts/hive-wsl-qa.ts
 base="$HOME/workspaces"
-python3 "$qa" --workspaces-root "$base" --sandbox first-brief run \
+node --experimental-ffi "$qa" --workspaces-root "$base" --sandbox first-brief run \
   --source-sha "$source_sha" --hive-bin "$hive" --dolt-bin "$dolt"
-python3 "$qa" --workspaces-root "$base" --sandbox first-brief status
-python3 "$qa" --workspaces-root "$base" --sandbox first-brief stop
-python3 "$qa" --workspaces-root "$base" --sandbox first-brief run
+node --experimental-ffi "$qa" --workspaces-root "$base" --sandbox first-brief status
+node --experimental-ffi "$qa" --workspaces-root "$base" --sandbox first-brief stop
+node --experimental-ffi "$qa" --workspaces-root "$base" --sandbox first-brief run
 ```
 
 The runner uses `<base>/hive-qa-sandboxes/<slug>/`. `HIVE_QA_WORKSPACES_ROOT` can set the default base. An optional private `.env` in that sandbox accepts only literal `HIVE_QA_WORK=sample` and `HIVE_QA_PORT=33307` entries. Blank lines and comment lines are allowed. Omit the port for an automatically selected spare loopback port. A bind conflict fails without contacting or stopping the listener. Each sandbox gets its own HOME and XDG directories, synthetic Workspace UUID, Area and Project, and `workspaces/<work>` Git root. The runner passes its environment to child commands only. This does not provide isolation from other processes running as the same UID.
@@ -252,7 +263,7 @@ The runner uses `<base>/hive-qa-sandboxes/<slug>/`. `HIVE_QA_WORKSPACES_ROOT` ca
 Use the `hive` subcommand **from the assigned session** to run the installed binary in that work root. For an Artifact already published with a valid request-bound decision, an assigned Queen can verify the exact direct Area link and read the brief with:
 
 ```sh
-python3 "$qa" --workspaces-root "$base" --sandbox first-brief hive --role queen \
+node --experimental-ffi "$qa" --workspaces-root "$base" --sandbox first-brief hive --role queen \
   artifact show "$artifact_id" --scope "area:$area_id"
 ```
 
@@ -263,8 +274,9 @@ The bridge supplies the fixture connection and invokes the selected Hive agent r
 ## Run independent local CLI QA
 
 Use a new private directory on WSL ext4 for the workspaces base. The [local QA
-entry point](../../scripts/hive-qa.py) requires Python 3.11 or newer, Git and
-the verified Linux executables from the [installation procedure](#install-from-a-reviewed-revision).
+entry point](../../scripts/hive-qa.ts) uses the Node and dependency setup
+above, Git, and the verified Linux executables from the
+[installation procedure](#install-from-a-reviewed-revision).
 It does not start an agent or require a model. An ordinary WSL terminal and a
 noninteractive WSL process run the same commands.
 
@@ -292,12 +304,12 @@ shareable_copy_retention_days = 30
 
 ```sh
 base=/absolute/path/to/new/qa-base
-qa=/absolute/path/to/hive-system/scripts/hive-qa.py
-python3 "$qa" list
-python3 "$qa" --workspaces-root "$base" --config "$base/config.toml" \
+qa=/absolute/path/to/hive-system/scripts/hive-qa.ts
+node --experimental-ffi "$qa" list
+node --experimental-ffi "$qa" --workspaces-root "$base" --config "$base/config.toml" \
   run --suite regression --synthetic-writes </dev/null
-python3 "$qa" --workspaces-root "$base" --config "$base/config.toml" report --history
-python3 "$qa" --workspaces-root "$base" --config "$base/config.toml" report "$run_id"
+node --experimental-ffi "$qa" --workspaces-root "$base" --config "$base/config.toml" report --history
+node --experimental-ffi "$qa" --workspaces-root "$base" --config "$base/config.toml" report "$run_id"
 ```
 
 The opt-in synthetic decisions apply only to the runner's own registered
@@ -346,8 +358,10 @@ instead of accumulating directories. Concurrent and retained fixtures can
 require more inodes. Unresolved claims and holders from earlier runner
 versions stay outside automatic reuse.
 An older pending cleanup first records a durable binding of the original
-intent, parent identities and generation. A missing marker or unverifiable
-directory leaves the fixture and reservation in place.
+intent, parent identities and generation. On resumption the binding file
+and its exact parent are synchronized before contents can be deleted.
+A missing marker, unverifiable directory or synchronization failure preserves
+the fixture and reservation.
 To reproduce an original case in newly generated fixtures, use
 `run --from RUN --case ID[:VARIANT]` with the same catalog and installation.
 `run --from RUN --failed` selects only completed product failures.
@@ -365,10 +379,19 @@ intent, reserved confirmation space and matching file identity. Use
 without committed deletion evidence is unresolved. Existing manual sandbox
 logs are outside this retention policy.
 
-For acceptance in a disposable WSL ext4 base, use
-`python3 tests/scripts/hive-qa-lifecycle.py --base "$base" --config "$base/config.toml"`
-from an ordinary Ubuntu terminal and
-`HIVE_QA_TEST_BASE="$base" python3 tests/scripts/hive-qa-storage.py`.
-The [reuse and legacy recovery test](../../tests/scripts/hive-qa-reuse.py)
-takes a separate new base and a local source export of the pre-binding runner
-at commit `f4e96807b75d418b505d826e8b53c3ea37269f9e` as `--legacy-source`.
+For acceptance, use separate new directories under a disposable WSL ext4
+base with the same tool configuration. Run the lifecycle test from an
+ordinary Ubuntu terminal to exercise both terminal and stdin-closed calls.
+
+```sh
+mkdir "$base/lifecycle" "$base/reuse" "$base/storage" "$base/manual"
+node --experimental-ffi tests/scripts/hive-qa-lifecycle.ts --base "$base/lifecycle" --config "$base/config.toml"
+node --experimental-ffi tests/scripts/hive-qa-reuse.ts --base "$base/reuse" --config "$base/config.toml"
+HIVE_QA_TEST_BASE="$base/storage" node --experimental-ffi --test tests/scripts/hive-qa-storage.ts
+node --experimental-ffi tests/scripts/hive-wsl-qa.ts --base "$base/manual" --config "$base/config.toml"
+```
+
+The reuse test recreates the exact legacy cleanup record layout from commit
+`f4e96807b75d418b505d826e8b53c3ea37269f9e` using synthetic installed Hive data.
+Existing evidence remains in its original format. Reproducing a historical run
+requires the frozen adapters recorded by that run.

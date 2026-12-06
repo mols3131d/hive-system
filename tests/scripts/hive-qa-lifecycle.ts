@@ -1,0 +1,449 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { CLEANUP_TAG } from "../../scripts/hive_qa/cleanup.ts";
+import { setTag } from "../../scripts/hive_qa/linux.ts";
+import { info, names } from "../../scripts/hive_qa/store.ts";
+import { json, makeHarness, read, runKey } from "./hive-qa-test-support.ts";
+
+const { base, proof, invoke, background, folder } = makeHarness("acceptance");
+const report = (label: string, run: string) =>
+  JSON.parse(invoke(label, ["report", run, "--json"]));
+const partial = ["run", "--case", "cli.scope.partial"];
+const smoke = ["run", "--suite", "smoke"];
+const regression = ["run", "--suite", "regression", "--synthetic-writes"];
+const managed = join(base, "hive-qa-sandboxes");
+
+const tty = fs.openSync("/dev/tty", "r");
+let first: string;
+try {
+  first = runKey(invoke("regression-tty", regression, { stdin: tty }));
+} finally {
+  fs.closeSync(tty);
+}
+const second = runKey(invoke("regression-stdin-closed", regression));
+const left = report("regression-tty-report", first);
+const right = report("regression-closed-report", second);
+assert.notEqual(first, second);
+for (const run of [left, right]) {
+  assert.equal(run.state, "completed");
+  assert.equal(run.cases.length, 8);
+  assert.ok(
+    run.cases.every(({ verdict }: { verdict: string }) => verdict === "passed"),
+  );
+}
+const comparison = JSON.parse(
+  invoke("version-compare", ["report", "--compare", first, second]),
+);
+assert.ok(comparison.comparable && comparison.cases.length === 8);
+
+const checkpoint = join(proof, "between-cases");
+const resume = join(proof, "resume");
+const owner = background(
+  "first-slot-owner",
+  [...smoke, "--slot", "a=managed-alpha", "--slot", "b=managed-beta"],
+  `
+  const execute = caseExecution.execute;
+  caseExecution.execute = async (...args) => {
+    if (args[4].variant === "b") {
+      fs.writeFileSync(${JSON.stringify(checkpoint)}, "");
+      const deadline = Date.now() + 60_000;
+      while (!fs.existsSync(${JSON.stringify(resume)})) {
+        if (Date.now() >= deadline) throw new Error("Timed out waiting to resume.");
+        await delay(50);
+      }
+    }
+    return execute(...args);
+  };
+`,
+);
+try {
+  const deadline = Date.now() + 120_000;
+  while (
+    !info(checkpoint) &&
+    owner.child.exitCode === null &&
+    Date.now() < deadline
+  )
+    await delay(50);
+  assert.ok(info(checkpoint));
+  const ownerKey = runKey(read(owner.output));
+  const contender = runKey(
+    invoke(
+      "same-slots-refused",
+      [...smoke, "--slot", "a=managed-alpha", "--slot", "b=managed-beta"],
+      { expected: 1 },
+    ),
+  );
+  const conflict = report("same-slots-report", contender);
+  assert.ok(
+    conflict.reason.includes(ownerKey) && conflict.reason.includes("managed-"),
+  );
+  invoke("clean-shared-slot-refused", ["clean", "managed-alpha"], {
+    expected: 1,
+  });
+  const active = JSON.parse(
+    invoke("active-evidence-protected", ["evidence", "prune", "--preview"]),
+  );
+  assert.ok(
+    active.candidates.some(
+      (item: { run: string; protected: string }) =>
+        item.run === ownerKey && item.protected === "active or unresolved",
+    ),
+  );
+} finally {
+  fs.writeFileSync(resume, "");
+  await owner.wait();
+}
+invoke("clean-named-alpha", ["clean", "managed-alpha"]);
+assert.ok(
+  !info(join(managed, "managed-alpha")) &&
+    info(join(managed, "managed-beta"))?.isDirectory(),
+);
+invoke("clean-named-beta", ["clean", "managed-beta"]);
+
+const crashed = runKey(
+  invoke(
+    "after-commit-before-exit",
+    [
+      "run",
+      "--case",
+      "cli.issue.replay",
+      "--slot",
+      "a=interrupted-issue",
+      "--synthetic-writes",
+    ],
+    {
+      expected: 75,
+      hook: `
+  const put = Store.prototype.put;
+  Store.prototype.put = function(path, record, ...args) {
+    if (basename(path) === "exit.json" && dirname(path).endsWith("-issue-create") && record.process_exit === 0) process.exit(75);
+    return put.call(this, path, record, ...args);
+  };
+`,
+    },
+  ),
+);
+const interrupted = report("interrupted-report", crashed);
+assert.equal(interrupted.state, "interrupted");
+assert.equal(interrupted.cases[0].verdict, "error");
+assert.equal(interrupted.cases[0].steps[0].exit.process_exit, "unobserved");
+assert.ok(interrupted.cases[0].steps[0].partial_files.length);
+invoke(
+  "interrupted-slot-refused",
+  [
+    "run",
+    "--case",
+    "cli.issue.replay",
+    "--slot",
+    "a=interrupted-issue",
+    "--synthetic-writes",
+  ],
+  { expected: 1 },
+);
+const [receipt] = JSON.parse(
+  invoke("interrupted-exact-reconcile", ["reconcile", crashed]),
+);
+assert.equal(receipt.state, "committed");
+const after = report("after-reconcile-report", crashed);
+assert.ok(
+  after.state === "interrupted" &&
+    after.released &&
+    after.cases[0].verdict === "error",
+);
+assert.equal(after.cases[0].steps[0].exit.process_exit, "unobserved");
+const raw = after.cases[0].steps[0].evidence[0];
+const future = { hook: "Date.now = () => 4102444800000;" };
+const preview = JSON.parse(
+  invoke("preview-expiry", ["evidence", "prune", "--preview"], future),
+);
+assert.ok(
+  preview.candidates.some(
+    (item: { id: string; protected: string | null }) =>
+      item.id === raw.id && item.protected === null,
+  ),
+);
+invoke(
+  "expire-partial-original",
+  ["evidence", "prune", "--apply", "--evidence", raw.id],
+  future,
+);
+const expired = report("post-expiry-report", crashed).cases[0].steps[0];
+assert.equal(expired.exit.process_exit, "unobserved");
+assert.equal(expired.evidence[0].state, "expired");
+const original = left.cases[0].steps[0].evidence[0];
+const shared = JSON.parse(
+  invoke("redacted-share", [
+    "evidence",
+    "share",
+    first,
+    "--evidence",
+    original.id,
+  ]),
+);
+const reread = JSON.parse(
+  invoke("redacted-share-existing", [
+    "evidence",
+    "share",
+    first,
+    "--evidence",
+    original.id,
+  ]),
+);
+assert.equal(shared.path, reread.path);
+assert.ok(!shared.already_published && reread.already_published);
+assert.deepEqual(Object.keys(json(shared.path)).sort(), [
+  "command",
+  "error_code",
+  "process_exit",
+  "redactions",
+  "source_evidence",
+]);
+const fresh = runKey(
+  invoke("fresh-reproduction", [
+    "run",
+    "--from",
+    crashed,
+    "--case",
+    "cli.issue.replay",
+    "--synthetic-writes",
+  ]),
+);
+const freshIntent = json(
+  join(
+    folder(fresh),
+    "cases/cli.issue.replay/default/attempt-0001/write-intent.json",
+  ),
+);
+for (const field of ["workspace_id", "area_id", "generation", "request_id"])
+  assert.notEqual(freshIntent[field], receipt.intent[field]);
+invoke("clean-reconciled-sandbox", ["clean", "interrupted-issue"]);
+
+const clearCrash = runKey(
+  invoke("after-A-delete-before-confirmation", smoke, {
+    expected: 76,
+    hook: `
+  const put = Store.prototype.put;
+  Store.prototype.put = function(path, record, ...args) {
+    if (basename(path) === "a.json" && basename(dirname(path)) === "cleanup" && record.outcome === "cleared") {
+      fs.rmdirSync(record.quarantine);
+      process.exit(76);
+    }
+    return put.call(this, path, record, ...args);
+  };
+`,
+  }),
+);
+const cleanup = join(folder(clearCrash), "cleanup");
+const originalIntent = json(join(cleanup, "a.intent.json"));
+assert.ok(
+  originalIntent.stop_verified &&
+    !info(originalIntent.root) &&
+    !info(originalIntent.quarantine),
+);
+assert.ok(!info(join(cleanup, "a.json")));
+fs.mkdirSync(originalIntent.root, { mode: 0o700 });
+fs.writeFileSync(
+  join(originalIntent.root, "protected"),
+  "separate directory, not the original generation\n",
+);
+invoke("replacement-cleanup-refused", ["reconcile", clearCrash], {
+  expected: 1,
+});
+assert.match(read(join(originalIntent.root, "protected")), /^separate/);
+const protectedRoot = join(base, "preserved-replacement");
+fs.renameSync(originalIntent.root, protectedRoot);
+invoke("resume-A-cleanup", ["reconcile", clearCrash]);
+assert.equal(json(join(cleanup, "a.json")).outcome, "already-absent");
+assert.equal(json(join(cleanup, "b.json")).outcome, "cleared");
+assert.ok(
+  info(join(folder(clearCrash), "released.json")) &&
+    info(join(protectedRoot, "protected")),
+);
+
+const moved = runKey(
+  invoke("after-A-quarantine-rename", partial, {
+    expected: 77,
+    hook: `
+  const rename = io.renameNew;
+  io.renameNew = (...args) => {
+    rename(...args);
+    if (/^\\.cleanup-.*-a$/.test(args[1])) process.exit(77);
+  };
+`,
+  }),
+);
+const movedIntent = json(join(folder(moved), "cleanup/a.intent.json"));
+assert.ok(
+  !info(movedIntent.root) && info(movedIntent.quarantine)?.isDirectory(),
+);
+invoke("resume-quarantined-A", ["reconcile", moved]);
+assert.ok(
+  !names(movedIntent.quarantine).length &&
+    info(join(folder(moved), "released.json")),
+);
+
+const swapped = runKey(
+  invoke("quarantine-replaced-after-pin", partial, {
+    expected: 1,
+    hook: `
+  const drain = tree.drain;
+  tree.drain = (fd, verify) => {
+    const path = fs.readlinkSync('/proc/self/fd/' + fd);
+    if (/^\\.cleanup-.*-a$/.test(basename(path))) {
+      fs.renameSync(path, path + ".displaced");
+      fs.mkdirSync(path, { mode: 0o700 });
+      fs.writeFileSync(join(path, 'protected'), 'replacement content must survive\\n');
+    }
+    drain(fd, verify);
+  };
+`,
+  }),
+);
+const swappedDir = folder(swapped);
+const swapIntent = json(join(swappedDir, "cleanup/a.intent.json"));
+const quarantine = swapIntent.quarantine;
+const displaced = `${quarantine}.displaced`;
+assert.equal(
+  read(join(quarantine, "protected")),
+  "replacement content must survive\n",
+);
+assert.ok(
+  info(join(displaced, ".local/share/hive-qa/workspace/db"))?.isDirectory(),
+);
+assert.ok(info(join(swappedDir, "cleanup/a.unresolved.json")));
+assert.ok(
+  !info(join(swappedDir, "cleanup/a.json")) &&
+    !info(join(swappedDir, "released.json")),
+);
+const replacement = join(base, "preserved-quarantine-replacement");
+fs.renameSync(quarantine, replacement);
+invoke("missing-unresolved-inode-refused", ["reconcile", swapped], {
+  expected: 1,
+});
+assert.ok(!info(join(swappedDir, "released.json")));
+fs.renameSync(displaced, quarantine);
+const fd = fs.openSync(quarantine, "r");
+try {
+  setTag(fd, CLEANUP_TAG, "different-generation", true);
+  invoke("same-inode-different-generation-refused", ["reconcile", swapped], {
+    expected: 1,
+  });
+  assert.ok(
+    !info(join(swappedDir, "cleanup/a.json")) &&
+      !info(join(swappedDir, "released.json")),
+  );
+  assert.ok(
+    info(join(quarantine, ".local/share/hive-qa/workspace/db"))?.isDirectory(),
+  );
+  setTag(fd, CLEANUP_TAG, swapIntent.inode_tag, true);
+} finally {
+  fs.closeSync(fd);
+}
+invoke("resume-only-original-inode", ["reconcile", swapped]);
+assert.ok(!names(quarantine).length && info(join(swappedDir, "released.json")));
+assert.equal(
+  read(join(replacement, "protected")),
+  "replacement content must survive\n",
+);
+
+const broken = runKey(
+  invoke("installed-Hive-short-write", smoke, {
+    expected: 1,
+    hook: `
+  const write = io.write;
+  let first = true;
+  io.write = (fd, buffer, offset, length, ...args) => {
+    if (fs.readlinkSync('/proc/self/fd/' + fd).endsWith('-issue-saved/stdout')) {
+      if (!first) return 0;
+      first = false;
+      length = Math.min(length, 100);
+    }
+    return write(fd, buffer, offset, length, ...args);
+  };
+`,
+  }),
+);
+const bad = report("installed-Hive-partial-report", broken).cases[0];
+assert.equal(bad.verdict, "error");
+assert.equal(bad.steps[0].exit.process_exit, 0);
+assert.equal(bad.steps[0].evidence[0].length, 100);
+assert.ok(
+  !bad.steps[0].evidence[0].complete &&
+    bad.steps[0].evidence[0].state === "partial",
+);
+invoke("reconcile-partial-capture", ["reconcile", broken]);
+
+const productFailure = `
+  const action = Cases.prototype.runAction;
+  async function fail(...args) {
+    await action.apply(this, args);
+    throw new ProductFailure("Synthetic assertion fault for report validation.");
+  }
+`;
+const failed = runKey(
+  invoke("original-product-failure", partial, {
+    expected: 1,
+    hook: `${productFailure}Cases.prototype.runAction = fail;`,
+  }),
+);
+const followUp = runKey(
+  invoke("reproduced-failure-passed", ["run", "--from", failed, "--failed"]),
+);
+const summary = invoke("follow-up-report-readable", ["report", followUp]);
+const history = invoke("follow-up-history-readable", ["report", "--history"]);
+assert.ok(
+  [summary, history].every((text) =>
+    text.split("\n").every((line) => line.length <= 80),
+  ),
+);
+assert.ok(
+  summary.includes(failed) && summary.includes("Original verdict failed"),
+);
+assert.ok(
+  history.includes(`Follow-up [${followUp}]`) &&
+    history.includes("Original failed cases 1"),
+);
+const recovered = report("follow-up-report-json", followUp);
+assert.deepEqual(
+  recovered.cases.map((row: { verdict: string }) => row.verdict),
+  ["passed"],
+);
+assert.deepEqual(
+  recovered.origin.cases.map((row: { verdict: string }) => row.verdict),
+  ["failed"],
+);
+
+const twice = runKey(
+  invoke("same-case-two-attempts", partial, {
+    hook:
+      productFailure +
+      `
+  const execute = caseExecution.execute;
+  caseExecution.execute = async (store, run, ...args) => {
+    Cases.prototype.runAction = fail;
+    const [path, result] = await execute(store, run, ...args);
+    store.put(join(path, "result.json"), result, run, true);
+    Cases.prototype.runAction = action;
+    return execute(store, run, ...args);
+  };
+`,
+  }),
+);
+const aggregate = report("same-case-two-attempts-report", twice);
+assert.ok(aggregate.cases.length === 1 && aggregate.cases[0].attempts === 2);
+assert.deepEqual(
+  aggregate.cases[0].attempt_history.map(
+    (item: { verdict: string }) => item.verdict,
+  ),
+  ["failed", "passed"],
+);
+const readable = invoke("same-case-two-attempts-readable", ["report", twice]);
+assert.ok(
+  readable.includes("Plan 1 · Attempts 2") &&
+    readable.includes("Attempt 1 · failed"),
+);
+assert.ok(readable.split("\n").every((line) => line.length <= 80));
+assert.deepEqual(names(managed), []);
+console.log("All WSL installed CLI acceptance checks passed.");

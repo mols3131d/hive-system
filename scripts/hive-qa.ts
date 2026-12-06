@@ -1,0 +1,306 @@
+#!/usr/bin/env node
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+import { catalog } from "./hive_qa/cases.ts";
+import { toolPaths } from "./hive_qa/fixture.ts";
+import { errorCode, message, QAError } from "./hive_qa/linux.ts";
+import { display, reports, share } from "./hive_qa/report.ts";
+import { cleanSlot, reconcile, runPlan } from "./hive_qa/runner.ts";
+import { nameCase, readRun, runDir } from "./hive_qa/runs.ts";
+import { platform } from "./hive_qa/sandbox.ts";
+import {
+  config,
+  identifier,
+  info,
+  key,
+  names,
+  now,
+  privateDir,
+  Store,
+} from "./hive_qa/store.ts";
+
+const help = `Usage: node scripts/hive-qa.ts [--workspaces-root PATH] [--config PATH] <command>
+
+  list [--suite NAME]
+  run [--suite NAME | --case NAME[:VARIANT] | --failed]
+      [--from RUN] [--slot a|b=SLUG] [--synthetic-writes]
+  status RUN
+  report [RUN | --history | --compare LEFT RIGHT] [--case NAME] [--suite NAME]
+         [--hive-sha SHA] [--hive-sha256 DIGEST] [--fixture NAME] [--since ISO] [--json]
+  reconcile RUN
+  clean SANDBOX
+  triage RUN --case NAME --reason TEXT --owner NAME [--follow-up URL]
+  evidence prune (--preview | --apply --evidence ID)
+  evidence share RUN --evidence ID
+  evidence reconcile`;
+const commands = [
+  "list",
+  "run",
+  "status",
+  "report",
+  "reconcile",
+  "clean",
+  "triage",
+  "evidence",
+];
+const string = { type: "string" } as const;
+const boolean = { type: "boolean" } as const;
+const repeat = { type: "string", multiple: true } as const;
+
+function requireArg(value: string | undefined, name: string): string {
+  if (value === undefined || value === "")
+    throw new QAError(`Missing required ${name}.`);
+  return value;
+}
+
+async function main(): Promise<number> {
+  const args = process.argv.slice(2);
+  if (args.includes("--help") || args.includes("-h")) {
+    console.log(help);
+    return 0;
+  }
+  const index = args.findIndex(
+    (value, i) =>
+      commands.includes(value) &&
+      !["--workspaces-root", "--config"].includes(args[i - 1]),
+  );
+  if (index < 0) throw new QAError("Select a QA command. See --help.");
+  const cmd = args[index];
+  const { values: globals } = parseArgs({
+    args: args.slice(0, index),
+    options: { "workspaces-root": string, config: string },
+  });
+  const rest = args.slice(index + 1);
+  process.umask(0o077);
+  if (cmd === "list") {
+    const { values } = parseArgs({ args: rest, options: { suite: string } });
+    const [catalogData, fingerprint] = catalog();
+    if (values.suite) {
+      if (!Object.hasOwn(catalogData.suites, values.suite))
+        throw new QAError("Unknown suite.");
+      const selected = catalogData.suites[values.suite];
+      catalogData.suites = { [values.suite]: selected };
+      const keys = new Set(selected.map((name) => name.split(":")[0]));
+      catalogData.cases = Object.fromEntries(
+        Object.entries(catalogData.cases).filter(([name]) => keys.has(name)),
+      );
+    }
+    display({ catalog_sha256: fingerprint, ...catalogData });
+    return 0;
+  }
+  const base = globals["workspaces-root"] ?? join(homedir(), "workspaces");
+  platform(base);
+  const path = globals.config ?? join(homedir(), ".config/hive-qa/config.toml");
+  const explicit = globals.config !== undefined;
+  if (cmd === "run") {
+    const { values } = parseArgs({
+      args: rest,
+      options: {
+        suite: string,
+        case: repeat,
+        failed: boolean,
+        from: string,
+        slot: repeat,
+        "synthetic-writes": boolean,
+      },
+    });
+    if (
+      [values.suite, values.case, values.failed].filter(Boolean).length > 1 ||
+      (values.failed && !values.from) ||
+      (values.from && values.suite)
+    ) {
+      throw new QAError(
+        "Use --failed with --from, or select named cases in the previous run.",
+      );
+    }
+    const [, tools, defaults] = config(path, explicit);
+    const store = new Store(base, path, explicit, true);
+    store.policy();
+    return runPlan(
+      {
+        suite: values.suite,
+        cases: values.case,
+        failed: !!values.failed,
+        previous: values.from,
+        slots: values.slot ?? [],
+        syntheticWrites: !!values["synthetic-writes"],
+      },
+      base,
+      store,
+      toolPaths(tools, path),
+      defaults,
+    );
+  }
+  const store = new Store(base, path, explicit);
+  store.policy();
+  switch (cmd) {
+    case "status":
+    case "reconcile":
+    case "clean": {
+      const { positionals } = parseArgs({ args: rest, allowPositionals: true });
+      if (positionals.length !== 1)
+        throw new QAError(`Supply one identifier for ${cmd}.`);
+      const id = positionals[0];
+      if (cmd === "reconcile") return reconcile(base, store, id);
+      if (cmd === "clean")
+        display(
+          await cleanSlot(
+            base,
+            store,
+            id,
+            toolPaths(config(path, explicit)[1], path),
+          ),
+        );
+      else
+        display(
+          store.locked(() => ({
+            ...readRun(store, id),
+            capacity: store.capacity(),
+          })),
+        );
+      break;
+    }
+    case "report": {
+      const { values, positionals } = parseArgs({
+        args: rest,
+        allowPositionals: true,
+        options: {
+          history: boolean,
+          compare: string,
+          case: string,
+          suite: string,
+          "hive-sha": string,
+          "hive-sha256": string,
+          fixture: string,
+          since: string,
+          json: boolean,
+        },
+      });
+      if (
+        positionals.length > 1 ||
+        (values.compare && positionals.length !== 1)
+      ) {
+        throw new QAError(
+          "Supply one run or the two exact run identifiers for --compare.",
+        );
+      }
+      store.locked(() =>
+        reports(
+          {
+            compare: values.compare
+              ? [values.compare, positionals[0]]
+              : undefined,
+            run: values.compare ? undefined : positionals[0],
+            detail: values.case,
+            suite: values.suite,
+            hiveSha: values["hive-sha"],
+            hiveHash: values["hive-sha256"],
+            fixture: values.fixture,
+            since: values.since,
+            json: values.json,
+          },
+          store,
+        ),
+      );
+      break;
+    }
+    case "triage": {
+      const { values, positionals } = parseArgs({
+        args: rest,
+        allowPositionals: true,
+        options: {
+          case: string,
+          reason: string,
+          owner: string,
+          "follow-up": string,
+        },
+      });
+      if (positionals.length !== 1)
+        throw new QAError("Triage requires one run.");
+      const name = requireArg(values.case, "--case");
+      const reason = requireArg(values.reason, "--reason");
+      const owner = requireArg(values.owner, "--owner");
+      const [folder, manifest] = runDir(store, positionals[0]);
+      if (
+        !manifest.cases.some(
+          (plan) => name === plan.case || name === nameCase(plan),
+        )
+      ) {
+        throw new QAError("Triage case is not in the original plan.");
+      }
+      const path = join(
+        privateDir(join(folder, "triage"), true),
+        `${key()}.json`,
+      );
+      store.put(path, {
+        case: name,
+        owner: owner.slice(0, 240),
+        reason: reason.slice(0, 1800),
+        follow_up: values["follow-up"] ?? null,
+        timestamp: now(),
+      });
+      console.log(path);
+      break;
+    }
+    case "evidence": {
+      const [action, ...args] = rest;
+      if (action === "reconcile" && !args.length)
+        display(store.reconcileDeletion());
+      else if (action === "share") {
+        const { values, positionals } = parseArgs({
+          args,
+          allowPositionals: true,
+          options: { evidence: string },
+        });
+        if (positionals.length !== 1)
+          throw new QAError("Share requires one run.");
+        display(
+          share(
+            store,
+            positionals[0],
+            requireArg(values.evidence, "--evidence"),
+          ),
+        );
+      } else if (action === "prune") {
+        const { values } = parseArgs({
+          args,
+          options: { preview: boolean, apply: boolean, evidence: repeat },
+        });
+        if (
+          values.preview === values.apply ||
+          (values.apply && !values.evidence?.length)
+        ) {
+          throw new QAError(
+            "Select --preview or --apply with exact evidence IDs.",
+          );
+        }
+        if (values.preview)
+          store.locked(() =>
+            display({
+              capacity: store.capacity(),
+              candidates: Array.from(
+                store.pruneCandidates(
+                  names(store.runs).filter((run) =>
+                    info(join(store.runs, run, "manifest.json")),
+                  ),
+                ),
+              ),
+            }),
+          );
+        else
+          for (const id of values.evidence ?? [])
+            display(store.prune(identifier(id)));
+      } else throw new QAError("Select evidence prune, share or reconcile.");
+      break;
+    }
+  }
+  return 0;
+}
+
+try {
+  process.exitCode = await main();
+} catch (error) {
+  console.error(`Hive QA: ${message(error)}`);
+  process.exitCode = errorCode(error)?.startsWith("ERR_PARSE_ARGS_") ? 2 : 1;
+}
