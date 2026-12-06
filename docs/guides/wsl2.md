@@ -259,3 +259,94 @@ python3 "$qa" --workspaces-root "$base" --sandbox first-brief hive --role queen 
 The bridge supplies the fixture connection and invokes the selected Hive agent role. It cannot authorize a write. Follow [the Artifact brief procedure](getting-started.md#publish-a-work-brief-and-assign-the-drone) to get approval for the Overlord's exact Markdown bytes and request. An ordinary WSL run alone cannot verify the Orca session's PID and socket access.
 
 `run` leaves a started fixture available. `stop` requires Hive's PID-verified exit. Each command writes private evidence under `evidence/`, with original CLI stdout, stderr and exit status and the nonsecret invocation details. Keep this directory private and inspect or redact the files before sharing them. After a verified stop, `clean` removes the selected sandbox's generated work and runtime data and retains its executables, `.env` and evidence. Incomplete initialization, boot changes with an active launch, unverifiable runtimes and pending writes preserve local state for inspection. Rerun with a new name if the previous fixture needs investigation.
+
+## Run independent local CLI QA
+
+Use a new private directory on WSL ext4 for the workspaces base. The [local QA
+entry point](../../scripts/hive-qa.py) requires Python 3.11 or newer, Git and
+the verified Linux executables from the [installation procedure](#install-from-a-reviewed-revision).
+It does not start an agent or require a model. An ordinary WSL terminal and a
+noninteractive WSL process run the same commands.
+
+Create `$base/config.toml` mode 0600 with the exact approved executables and
+hashes. Relative tool paths are relative to the configuration file. The
+default config path is `~/.config/hive-qa/config.toml`. Use
+`sha256sum "$hive" "$dolt"` to check the installed executables.
+
+```toml
+[tools]
+hive = "/path/to/installed/bin/hive"
+hive_sha256 = "<64 hex digits>"
+hive_source_sha = "<40 hex digits>"
+dolt = "/path/to/dolt/bin/dolt"
+dolt_sha256 = "<64 hex digits>"
+
+[qa]
+suite = "regression"
+
+[results]
+capacity_mib = 1024
+private_raw_retention_days = 7
+shareable_copy_retention_days = 30
+```
+
+```sh
+base=/absolute/path/to/new/qa-base
+qa=/absolute/path/to/hive-system/scripts/hive-qa.py
+python3 "$qa" list
+python3 "$qa" --workspaces-root "$base" --config "$base/config.toml" \
+  run --suite regression --synthetic-writes </dev/null
+python3 "$qa" --workspaces-root "$base" --config "$base/config.toml" report --history
+python3 "$qa" --workspaces-root "$base" --config "$base/config.toml" report "$run_id"
+```
+
+The opt-in synthetic decisions apply only to the runner's own registered
+fixture. They use Hive's normal request binding and never authorize an
+operator's or agent's work in a real workspace. Omit `--synthetic-writes`
+to keep approval-requiring cases blocked. Use `--case ID[:VARIANT]` to
+select individual [catalog cases](../../scripts/hive_qa/catalog.toml).
+The catalog selects registered actions and accepts no arbitrary commands.
+
+The runner reserves every A/B slot before starting a fixture. It records and
+holds ownership through all cases and normal cleanup or reconciliation.
+Default slots are per-run and removed after verified stop. To retain named
+fixtures, supply `--slot a=local-a --slot b=local-b` for the selected targets.
+Use `clean local-a` only after the run has released its reservation. Named
+fixtures stay in the state verified at the end of each run. Use fresh slots
+for write cases that depend on initial record revisions. Do not run the
+manual sandbox driver against managed names. The lock coordinates supported
+commands on this WSL host. Processes under the same Linux UID can still
+access fixture files.
+
+Results stay private at `<base>/hive-qa-results/runs/<run-id>/`, separately
+from the fixture roots. Use `status RUN` or `report RUN --case ID` for a
+verdict and step paths, and `report --compare RUN1 RUN2` for a comparison.
+The fixed plan and original raw files are the source of truth. View commands
+do not update disk indexes. Logs exclude reader credentials from the
+recorded environment. Keep raw files private. `evidence share RUN --evidence ID`
+publishes a local redacted summary identified by its source evidence ID.
+
+A crashed runner leaves the original reservations in place. Run
+`reconcile RUN` from the ordinary WSL environment that can see the selected
+runtime. It verifies the same generation and request. A verified receipt
+does not change a previous interruption or missing exit status. If the
+installed CLI cannot prove the result, preserve the fixture and evidence.
+To reproduce an original case in newly generated fixtures, use
+`run --from RUN --case ID[:VARIANT]` with the same catalog and installation.
+`run --from RUN --failed` selects only completed product failures.
+
+Result capacity counts logical bytes of raw files, metadata, staging and
+shared copies. Run reservations and a standing deletion reserve also reduce
+admission capacity. A lower cap applies when all commitments fit. Existing
+expiry dates stay fixed. `evidence prune --preview` lists expired and
+protected files. To remove an eligible original or copy, use
+`evidence prune --apply --evidence ID`. Each deletion requires a durable
+intent, reserved confirmation space and matching file identity. Use
+`evidence reconcile` to inspect an interrupted deletion. An absent file
+without committed deletion evidence is unresolved. Existing manual sandbox
+logs are outside this retention policy.
+
+For acceptance in a disposable WSL ext4 base, use
+`python3 tests/scripts/hive-qa-lifecycle.py --base "$base" --config "$base/config.toml"`
+from an ordinary Ubuntu terminal and
+`HIVE_QA_TEST_BASE="$base" python3 tests/scripts/hive-qa-storage.py`.

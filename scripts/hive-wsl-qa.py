@@ -119,7 +119,7 @@ def loopback_port(requested):
 
 
 class Sandbox:
-    def __init__(self, root, name, command):
+    def __init__(self, root, name, command, record=None, fixture=None):
         self.root = root
         self.marker = root / ".hive-qa.json"
         self.origin = {"format": 1, "slug": name, "root": str(root), "identity": identity(root), "uid": UID}
@@ -129,11 +129,17 @@ class Sandbox:
                 raise QAError("Sandbox metadata belongs to a different root or name.")
         else:
             self.meta = {**self.origin, "phase": "empty"}
-        self.evidence = private_dir(root / "evidence", create=True)
-        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        self.log = private_dir(self.evidence / f"{stamp}-{uuid.uuid4().hex[:10]}-{command}", create=True)
+        self.record = record
+        self.fixture = fixture or {"area": AREA, "project": PROJECT, "revision": REVISION}
+        if self.meta["phase"] != "empty":
+            self.fixture = self.meta.get("fixture", self.fixture)
+        self.evidence = None
+        if self.record is None:
+            self.evidence = private_dir(root / "evidence", create=True)
+            stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            self.log = private_dir(self.evidence / f"{stamp}-{uuid.uuid4().hex[:10]}-{command}", create=True)
+            print(f"Private evidence: {self.log}", file=sys.stderr)
         self.index = 0
-        print(f"Private evidence: {self.log}", file=sys.stderr)
         self.workspace = self.root / ".local/share/hive-qa/workspace"
         self.env = {
             "HOME": str(self.root / "home"),
@@ -163,6 +169,8 @@ class Sandbox:
 
     def invoke(self, name, argv, cwd=None, credentials=None):
         self.index += 1
+        if self.record is not None:
+            return self.record(name, argv, cwd or self.root, self.env, credentials)
         prefix = self.log / f"{self.index:02d}-{name}"
         args = [str(arg) for arg in argv]
         cwd = canonical(cwd or self.root)
@@ -209,7 +217,7 @@ class Sandbox:
             if digest(path) != self.meta["binary_sha256"][name]:
                 raise QAError(f"The pinned {name} executable changed.")
 
-    def prepare(self, args, work):
+    def prepare(self, args, work, extra_seed=""):
         if not (args.source_sha and SHA.fullmatch(args.source_sha) and args.hive_bin and args.dolt_bin):
             raise QAError("A new sandbox needs --source-sha, --hive-bin and --dolt-bin from a verified installation.")
         for path in (args.hive_bin, args.dolt_bin):
@@ -217,7 +225,7 @@ class Sandbox:
             if not os.access(path, os.X_OK):
                 raise QAError(f"Tool is not executable: {path}")
         self.work = self.root / "workspaces" / work
-        self.save(phase="initializing", work=work, source_sha=args.source_sha)
+        self.save(phase="initializing", work=work, source_sha=args.source_sha, fixture=self.fixture)
         private_dir(self.root / ".local", create=True)
         for key in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
                     "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "TMPDIR"):
@@ -249,12 +257,13 @@ class Sandbox:
                                   "Synthetic work root", "--allow-empty"], cwd=self.work)
         data = json.loads(self.checked("workspace-init", [self.hive, "--json", "workspace", "init",
                                                           "--target", self.workspace, "--register-runtime"]))["data"]
-        seed = SEED.read_text(encoding="utf-8").format(area=AREA, project=PROJECT, revision=REVISION)
+        seed = SEED.read_text(encoding="utf-8").format(**self.fixture)
+        seed += extra_seed
         self.checked("seed", [self.dolt, "sql", "-q", seed], cwd=self.workspace / "db")
         self.save(phase="stopped", workspace_id=str(uuid.UUID(data["workspace_id"])),
                   workspace_identity=identity(self.workspace), work_identity=identity(self.work),
-                  binary_sha256=pinned, tool_versions=versions, area_id=AREA, area_revision=REVISION,
-                  project_id=PROJECT, configured=False)
+                  binary_sha256=pinned, tool_versions=versions, area_id=self.fixture["area"],
+                  area_revision=self.fixture["revision"], project_id=self.fixture["project"], configured=False)
 
     def reader(self):
         launch = read_json(self.root / ".reader.json")
@@ -298,8 +307,8 @@ class Sandbox:
         credentials = self.reader()
         if not self.meta["configured"]:
             self.checked("config-setup", [self.hive, "--json", "--work-root", self.work, "--workspace",
-                                           self.workspace, "config", "setup", "--area", AREA, "--project",
-                                           PROJECT, *self.target()], cwd=self.work, credentials=credentials)
+                                           self.workspace, "config", "setup", "--area", self.fixture["area"], "--project",
+                                           self.fixture["project"], *self.target()], cwd=self.work, credentials=credentials)
             self.save(configured=True)
         self.verify_scope(credentials)
         return self.status()
@@ -310,7 +319,7 @@ class Sandbox:
                               cwd=self.work, credentials=credentials)
         scope = json.loads(output)["data"]
         expected = {"workspace_root": str(self.workspace), "workspace_id": self.meta["workspace_id"],
-                    "work_root": str(self.work), "area_id": AREA, "project_id": PROJECT}
+                    "work_root": str(self.work), "area_id": self.fixture["area"], "project_id": self.fixture["project"]}
         if any(scope.get(key) != value for key, value in expected.items()):
             raise QAError("Configured scope differs from the fixture workspace, work root, Area or Project.")
         if not canonical(Path(scope["work_root_config"])).is_relative_to(self.root):
@@ -324,7 +333,8 @@ class Sandbox:
                     or data["committed_identity"]["workspace_id"] != self.meta["workspace_id"]):
                 raise QAError("Hive could not verify the selected process and committed workspace UUID.")
         return {"phase": self.meta["phase"], "work_root": str(self.work), "workspace_id": self.meta["workspace_id"],
-                "area_id": AREA, "project_id": PROJECT, "port": self.meta.get("port"), "hive": data}
+                "area_id": self.fixture["area"], "project_id": self.fixture["project"],
+                "port": self.meta.get("port"), "hive": data}
 
     def stop(self):
         if self.meta["phase"] == "stopped":
@@ -352,9 +362,10 @@ class Sandbox:
         self.save(phase="cleaning")
         for path in owned:
             shutil.rmtree(path)
-        write_json(self.log / "cleaned.json", self.meta)
+        if self.evidence is not None:
+            write_json(self.log / "cleaned.json", self.meta)
         write_json(self.marker, {**self.origin, "phase": "empty"})
-        return {"state": "cleaned", "retained_evidence": str(self.evidence)}
+        return {"state": "cleaned", "retained_evidence": str(self.evidence) if self.evidence is not None else None}
 
     def agent_hive(self, role, argv):
         pair = tuple(argv[:2])
@@ -449,6 +460,8 @@ def main():
             raise QAError("The workspaces root must be on the WSL Linux ext4 filesystem.")
         parent = private_dir(base / "hive-qa-sandboxes", create=args.command == "run")
         root = private_dir(parent / name, create=args.command == "run")
+        if (root / ".managed-qa.json").exists() or (root / ".managed-qa.json").is_symlink():
+            raise QAError("This slot is managed by hive-qa.py. Use its reservation-aware commands.")
         descriptor = os.open(root / ".hive-qa.lock", os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR | os.O_NONBLOCK, 0o600)
         with os.fdopen(descriptor, "rb") as lock:
             if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode):
