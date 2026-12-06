@@ -232,3 +232,30 @@ HIVE_RUNTIME_TEST_BIN="$root/install/bin/hive" HIVE_DOLT_BIN="$dolt" \
 The first environment exercises readable setup, legacy reuse, ordinary nested access, a request-bound Artifact write and replay, and export/apply against an active registered root. The second restores to a different root, matches exact committed rows and Dolt and Git history, and checks that the CLI refuses apply, start and write for the inactive copy. The fixture reads committed data through Dolt's detached commit database and verifies its read-only enforcement. This procedure demonstrates scope and restore continuity. Installed runtime reads and write resumption on the destination require a separately authorized active workspace.
 
 The setup race fixture uses two active workspaces and tests that only one format can configure the same work root. It also checks independent setup on an unrelated root and verifies that an explicit CLI workspace and scope override preserves the reported attachment path.
+
+## Run a named QA sandbox
+
+Use Ubuntu WSL2, Python 3.11 or newer and an existing workspaces directory on Linux ext4. Install Hive from the reviewed source SHA and verify the pinned Dolt archive as described above. The [QA runner](../../scripts/hive-wsl-qa.py) copies those executables into the named sandbox, records their hashes and reuses them on subsequent runs. It has no installer for system or user tools. Run from a WSL process environment that can see the owned fixture PID and loopback listener across invocations.
+
+```sh
+qa=/absolute/path/to/hive-system/scripts/hive-wsl-qa.py
+base="$HOME/workspaces"
+python3 "$qa" --workspaces-root "$base" --sandbox first-brief run \
+  --source-sha "$source_sha" --hive-bin "$hive" --dolt-bin "$dolt"
+python3 "$qa" --workspaces-root "$base" --sandbox first-brief status
+python3 "$qa" --workspaces-root "$base" --sandbox first-brief stop
+python3 "$qa" --workspaces-root "$base" --sandbox first-brief run
+```
+
+The runner uses `<base>/hive-qa-sandboxes/<slug>/`. `HIVE_QA_WORKSPACES_ROOT` can set the default base. An optional private `.env` in that sandbox accepts only literal `HIVE_QA_WORK=sample` and `HIVE_QA_PORT=33307` entries. Blank lines and comment lines are allowed. Omit the port for an automatically selected spare loopback port. A bind conflict fails without contacting or stopping the listener. Each sandbox gets its own HOME and XDG directories, synthetic Workspace UUID, Area and Project, and `workspaces/<work>` Git root. The runner passes its environment to child commands only. This does not provide isolation from other processes running as the same UID.
+
+Use the `hive` subcommand **from the assigned session** to run the installed binary in that work root. For an Artifact already published with a valid request-bound decision, an assigned Queen can verify the exact direct Area link and read the brief with:
+
+```sh
+python3 "$qa" --workspaces-root "$base" --sandbox first-brief hive --role queen \
+  artifact show "$artifact_id" --scope "area:$area_id"
+```
+
+The bridge supplies the fixture connection and invokes the selected Hive agent role. It cannot authorize a write. Follow [the Artifact brief procedure](getting-started.md#publish-a-work-brief-and-assign-the-drone) to get approval for the Overlord's exact Markdown bytes and request. An ordinary WSL run alone cannot verify the Orca session's PID and socket access.
+
+`run` leaves a started fixture available. `stop` requires Hive's PID-verified exit. Each command writes private evidence under `evidence/`, with original CLI stdout, stderr and exit status and the nonsecret invocation details. Keep this directory private and inspect or redact the files before sharing them. After a verified stop, `clean` removes the selected sandbox's generated work and runtime data and retains its executables, `.env` and evidence. Incomplete initialization, boot changes with an active launch, unverifiable runtimes and pending writes preserve local state for inspection. Rerun with a new name if the previous fixture needs investigation.
