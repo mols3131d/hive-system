@@ -46,6 +46,7 @@ import {
   publish,
   readJson,
   type Store,
+  syncDir,
   type Tools,
 } from "./store.ts";
 
@@ -321,6 +322,7 @@ function endRun(
   run: string,
   folder: string,
   outcome: { state: string; reason?: string; reconciled?: boolean },
+  releaseReason?: "execution-not-started",
 ) {
   const result = join(folder, "result.json");
   if (!info(result))
@@ -330,7 +332,28 @@ function endRun(
       run,
       true,
     );
-  store.put(join(folder, "released.json"), { timestamp: now() }, run, true);
+  store.put(
+    join(folder, "released.json"),
+    { timestamp: now(), reason: releaseReason },
+    run,
+    true,
+  );
+}
+
+function recordInterruption(
+  store: Store,
+  run: string,
+  folder: string,
+  reason: string,
+) {
+  const path = join(folder, "interrupted.json");
+  if (!info(path))
+    store.put(
+      path,
+      { state: "interrupted", reason: reason.slice(0, 1000), finished: now() },
+      run,
+      true,
+    );
 }
 
 export async function runPlan(
@@ -358,8 +381,8 @@ export async function runPlan(
           throw new QAError(`Refusing to adopt the existing sandbox ${name}.`);
         }
       }
-      reservation.claim();
       try {
+        reservation.claim();
         const fixtures = await setupFixtures(
           base,
           store,
@@ -408,16 +431,8 @@ export async function runPlan(
           ? 0
           : 1;
       } catch (error) {
-        store.put(
-          join(folder, "interrupted.json"),
-          {
-            state: "interrupted",
-            reason: message(error).slice(0, 1800),
-            finished: now(),
-          },
-          run,
-          true,
-        );
+        if (!info(reservation.publication)) throw error;
+        recordInterruption(store, run, folder, message(error));
         console.error(`${run} interrupted: ${message(error)}`);
         return 1;
       }
@@ -425,12 +440,7 @@ export async function runPlan(
       unlock();
     }
   } catch (error) {
-    if (
-      Object.values(reservation.paths).some(
-        (path) => info(path) && readJson<Reservation>(path).run === run,
-      )
-    )
-      throw error;
+    if (info(reservation.publication)) throw error;
     endRun(store, run, folder, { state: "blocked", reason: message(error) });
     console.error(`${run} blocked: ${message(error)}`);
     return 1;
@@ -590,7 +600,6 @@ export async function cleanSlot(
   };
   const folder = store.startRun(run, (policy) => ({ ...manifest, policy }));
   const reservation = new Reservations(store, base, slots, run);
-  let claimed = false;
   try {
     const unlock = reservation.acquire();
     try {
@@ -612,42 +621,30 @@ export async function cleanSlot(
         throw new QAError(
           "Explicit clean requires an already stopped managed sandbox.",
         );
-      reservation.claim();
-      claimed = true;
-      fixture.bind();
-      await cleanupFixtures(
-        base,
-        store,
-        run,
-        folder,
-        { a: fixture },
-        manifest,
-        reservation,
-      );
-      endRun(store, run, folder, { state: "completed" });
+      try {
+        reservation.claim();
+        fixture.bind();
+        await cleanupFixtures(
+          base,
+          store,
+          run,
+          folder,
+          { a: fixture },
+          manifest,
+          reservation,
+        );
+        endRun(store, run, folder, { state: "completed" });
+      } catch (error) {
+        if (info(reservation.publication))
+          recordInterruption(store, run, folder, message(error));
+        throw error;
+      }
     } finally {
       unlock();
     }
   } catch (error) {
-    if (
-      claimed ||
-      Object.values(reservation.paths).some(
-        (path) => info(path) && readJson<Reservation>(path).run === run,
-      )
-    ) {
-      store.put(
-        join(folder, "interrupted.json"),
-        {
-          state: "interrupted",
-          reason: message(error).slice(0, 1800),
-          finished: now(),
-        },
-        run,
-        true,
-      );
-    } else {
+    if (!info(reservation.publication))
       endRun(store, run, folder, { state: "blocked", reason: message(error) });
-    }
     throw error;
   }
   return { run, cleaned: name };
@@ -659,12 +656,38 @@ export async function reconcile(
   run: string,
 ): Promise<number> {
   const [folder, manifest] = runDir(store, run);
-  if (info(join(folder, "released.json")))
+  if (manifest.run !== run)
+    throw new QAError("Run manifest does not match its directory.");
+  const released = join(folder, "released.json");
+  function alreadyReleased(): boolean {
+    if (!info(released)) return false;
+    if (readJson(released).reason === "execution-not-started") {
+      syncDir(folder);
+      console.log("[]");
+      return true;
+    }
     throw new QAError("The original reservations have already been released.");
+  }
+  if (alreadyReleased()) return 0;
   const reservation = new Reservations(store, base, manifest.slots, run);
   const unlock = reservation.acquire();
   try {
-    reservation.claim(true);
+    if (alreadyReleased()) return 0;
+    if (reservation.verifyUnstarted(manifest.owner)) {
+      const reason =
+        "Reservation publication was interrupted before fixture execution.";
+      recordInterruption(store, run, folder, reason);
+      endRun(
+        store,
+        run,
+        folder,
+        { state: "interrupted", reason, reconciled: true },
+        "execution-not-started",
+      );
+      console.log("[]");
+      return 0;
+    }
+    reservation.requireClaims();
     const directory = privateDir(join(folder, "reconciliation"), true);
     const attempt = privateDir(join(directory, key()), true);
     const recorder = new Recorder(store, run, attempt, true);
@@ -684,18 +707,12 @@ export async function reconcile(
       fixture.verify(manifest.tools);
       fixtures[target] = fixture;
     }
-    const interrupted = join(folder, "interrupted.json");
-    if (!info(interrupted))
-      store.put(
-        interrupted,
-        {
-          state: "interrupted",
-          finished: now(),
-          reason: "Original runner released its lock without a result.",
-        },
-        run,
-        true,
-      );
+    recordInterruption(
+      store,
+      run,
+      folder,
+      "Original runner released its lock without a result.",
+    );
     const paths = manifest.cases
       .flatMap((plan) => attempts(folder, plan))
       .filter((path) => info(join(path, "attempt.json")));

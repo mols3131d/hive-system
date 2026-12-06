@@ -99,21 +99,35 @@ export interface Reservation {
   run: string;
   slug: string;
   phase: "reserved" | "bound";
+  owner?: ReturnType<typeof ownerIdentity>;
   scope?: Scope;
   generation?: string;
   directory_identity?: Identity;
 }
 
+interface Publication {
+  schema: 1;
+  base: string;
+  run: string;
+  slots: Slots;
+  owner: ReturnType<typeof ownerIdentity>;
+  phase: "publishing" | "execution";
+}
+
 export class Reservations {
   readonly store: Store;
+  readonly base: string;
   readonly slots: Slots;
   readonly run: string;
   readonly paths: Record<string, string>;
+  readonly publication: string;
 
   constructor(store: Store, base: string, slots: Slots, run: string) {
     this.store = store;
+    this.base = base;
     this.slots = slots;
     this.run = run;
+    this.publication = join(store.runs, run, "reservation-publication.json");
     this.paths = Object.fromEntries(
       Object.values(slots).map((slot) => [
         slot,
@@ -150,34 +164,97 @@ export class Reservations {
     }
   }
 
-  claim(recover = false): void {
+  private record(slug: string, owner: Publication["owner"]): Reservation {
+    return { slug, run: this.run, phase: "reserved", owner };
+  }
+
+  private publicationRecord(
+    { boot, pid, ticks }: Publication["owner"],
+    phase: Publication["phase"],
+  ): Publication {
+    return {
+      schema: 1,
+      base: this.base,
+      run: this.run,
+      slots: this.slots,
+      owner: { boot, pid, ticks },
+      phase,
+    };
+  }
+
+  claim(): void {
+    this.store.locked(() => {
+      const intent = this.publicationRecord(ownerIdentity(), "publishing");
+      const records = Object.entries(this.paths).map(([slug, path]) => {
+        const current = info(path) ? readJson<Reservation>(path) : undefined;
+        if (
+          current &&
+          !info(join(this.store.runs, current.run, "released.json"))
+        )
+          throw new QAError(
+            `Slot ${slug} has an unresolved reservation for ${current.run}.`,
+          );
+        return {
+          path,
+          replace: !!current,
+          bytes: encode(this.record(slug, intent.owner)),
+        };
+      });
+      const publishing = encode(intent);
+      const execution = encode({ ...intent, phase: "execution" });
+      // Slot files live outside the run and cannot draw on its reservation.
+      // Account for the whole batch and the overlapping phase replacement
+      // before publishing anything, under the same store and slot locks.
+      this.store.gate(publishing.length + execution.length, {
+        run: this.run,
+        path: this.publication,
+        addReserve: records.reduce(
+          (total, { bytes }) => total + bytes.length,
+          0,
+        ),
+      });
+      publish(this.publication, publishing);
+      for (const { path, bytes, replace } of records)
+        publish(path, bytes, replace);
+      // The caller may begin fixture operations only after this is durable.
+      publish(this.publication, execution, true);
+    });
+  }
+
+  requireClaims(): void {
     for (const [slug, path] of Object.entries(this.paths)) {
       const current = info(path) ? readJson<Reservation>(path) : undefined;
-      if (recover) {
-        if (current?.run !== this.run)
-          throw new QAError(
-            `Slot ${slug} has no matching unresolved reservation.`,
-          );
-      } else if (
-        current &&
-        !info(join(this.store.runs, current.run, "released.json"))
-      ) {
+      if (current?.run !== this.run || current.slug !== slug)
         throw new QAError(
-          `Slot ${slug} has an unresolved reservation for ${current.run}.`,
+          `Slot ${slug} has no matching unresolved reservation.`,
         );
-      }
     }
-    if (!recover) {
-      for (const [slug, path] of Object.entries(this.paths)) {
-        this.store.put(
-          path,
-          { slug, run: this.run, phase: "reserved", owner: ownerIdentity() },
-          this.run,
-          false,
-          !!info(path),
+  }
+
+  verifyUnstarted(owner: Publication["owner"]): boolean {
+    if (!info(this.publication)) return false;
+    const publication = readJson<Publication>(this.publication);
+    if (!equal(publication, this.publicationRecord(owner, publication.phase)))
+      throw new QAError(
+        "Reservation publication does not match its original run and owner.",
+      );
+    if (publication.phase === "execution") return false;
+    if (publication.phase !== "publishing")
+      throw new QAError("Reservation publication has an unknown phase.");
+    for (const [slug, path] of Object.entries(this.paths)) {
+      const current = info(path) ? readJson<Reservation>(path) : undefined;
+      if (
+        current &&
+        (typeof current.run !== "string" ||
+          current.slug !== slug ||
+          (current.run === this.run &&
+            !equal(current, this.record(slug, publication.owner))))
+      )
+        throw new QAError(
+          `Slot ${slug} no longer matches its unstarted reservation.`,
         );
-      }
     }
+    return true;
   }
 
   bind(

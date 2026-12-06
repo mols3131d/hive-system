@@ -323,6 +323,9 @@ The catalog selects registered actions and accepts no arbitrary commands.
 
 The runner reserves every A/B slot before starting a fixture. It records and
 holds ownership through all cases and normal cleanup or reconciliation.
+The runner checks capacity for the entire reservation batch before publishing
+any slot. If publication is interrupted, `reconcile RUN` releases that run's
+slots when the durable reservation record proves fixture execution never began.
 Default slots are per-run and removed after verified stop. To retain named
 fixtures, supply `--slot a=local-a --slot b=local-b` for the selected targets.
 Use `clean local-a` only after the run has released its reservation. Named
@@ -396,6 +399,14 @@ node --experimental-ffi tests/scripts/hive-qa-lifecycle.ts --base "$base/lifecyc
 node --experimental-ffi tests/scripts/hive-qa-reuse.ts --base "$base/reuse" --config "$base/config.toml"
 HIVE_QA_TEST_BASE="$base/storage" node --experimental-ffi --test tests/scripts/hive-qa-storage.ts
 node --experimental-ffi tests/scripts/hive-wsl-qa.ts --base "$base/manual" --config "$base/config.toml"
+```
+
+To verify interruption during A/B reservation publication, use a separate
+fresh base and set `results.capacity_mib = 1` in its tool configuration.
+
+```sh
+mkdir -m 700 "$base/reservations"
+node --experimental-ffi tests/scripts/hive-qa-reservations.ts --base "$base/reservations" --config "$base/small.toml" </dev/null
 ```
 
 The reuse test recreates the exact legacy cleanup record layout from commit

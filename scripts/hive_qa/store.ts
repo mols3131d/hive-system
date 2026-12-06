@@ -739,6 +739,10 @@ export class Store {
         encode({ active: true, bytes: reserve }),
       );
       publish(join(directory, "manifest.json"), bytes);
+      // A slot reservation may refer to this run from a sibling directory.
+      syncDir(this.runs);
+      syncDir(this.root);
+      syncDir(dirname(this.root));
     });
     return directory;
   }
