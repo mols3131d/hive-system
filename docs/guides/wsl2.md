@@ -333,9 +333,10 @@ does not change a previous interruption or missing exit status. If the
 installed CLI cannot prove the result, preserve the fixture and evidence.
 Fixture removal records the verified stop and exact directory identity
 before moving the directory to a private cleanup path. A directory descriptor
-pins that inode throughout recursive cleanup. Reconciliation uses the intent
-and the original parent identities to finish cleanup or recognize that the
-original directory is already absent. An observed replacement keeps the
+pins that inode throughout recursive cleanup. A user extended attribute also
+binds the generation across restarts so a reused inode number is insufficient.
+Reconciliation uses the intent and original parent identities to finish cleanup
+or recognize that the original directory is already absent. A replacement keeps the
 reservation unresolved until the original directory can be verified.
 The empty root inode is retained under `.hive-qa-cleanup` outside the sandbox
 collection because Linux removes a directory name rather than a pinned inode.

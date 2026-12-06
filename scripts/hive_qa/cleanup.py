@@ -1,12 +1,17 @@
 """Retire an exactly bound, stopped sandbox under the run's slot reservation."""
 
 from contextlib import contextmanager
+import errno
+import json
 import os
 from pathlib import Path
 import stat
 
 from .fixture import manual
 from .store import QAError, canonical, now, private, read_json, rename_new
+
+
+CLEANUP_TAG = "user.hive_qa_cleanup_generation"
 
 
 def intent_path(folder, target):
@@ -60,6 +65,37 @@ def directory_fd(path, *, parent_fd=None, identity=None):
         os.close(fd)
 
 
+def require_generation(fd, generation):
+    marker = os.open(".managed-qa.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    with os.fdopen(marker, "rb") as record:
+        if not stat.S_ISREG(os.fstat(record.fileno()).st_mode):
+            raise QAError("Cleanup directory generation marker is not a regular file.")
+        try:
+            value = json.loads(record.read(4097))
+        except ValueError as error:
+            raise QAError("Cleanup directory generation marker is invalid.") from error
+        if not isinstance(value, dict) or value.get("generation") != generation:
+            raise QAError("Cleanup directory does not have the reserved generation marker.")
+
+
+def bind_generation(fd, generation, *, prepare=False):
+    if prepare:
+        require_generation(fd, generation)
+    try:
+        tag = os.getxattr(fd, CLEANUP_TAG)
+    except OSError as error:
+        if error.errno != errno.ENODATA:
+            raise
+        if not prepare:
+            raise QAError("Cleanup directory has no reserved inode generation tag.") from error
+        tag = generation.encode("ascii")
+        os.setxattr(fd, CLEANUP_TAG, tag, flags=os.XATTR_CREATE)
+    if tag != generation.encode("ascii"):
+        raise QAError("Cleanup directory has a different inode generation tag.")
+    if prepare:
+        os.fsync(fd)
+
+
 def drain_tree(fd, verify):
     """Delete entries beneath the pinned inode without reopening it by name."""
     verify()
@@ -98,7 +134,7 @@ def drain_tree(fd, verify):
     os.fsync(fd)
 
 
-def record_intent(store, folder, binding, fixture, recorder, parents):
+def record_intent(store, folder, binding, fixture, recorder, parents, source_fd):
     fixture.qa.record = recorder
     if fixture.qa.meta["phase"] in {"running", "starting"}:
         stop = fixture.qa.stop()
@@ -109,8 +145,14 @@ def record_intent(store, folder, binding, fixture, recorder, parents):
     stopped = fixture.qa.assert_stopped()
     if not fixture.qa.meta.get("stop_verified"):
         raise QAError("Cleanup requires a recorded Hive pidfd-verified stop.")
-    intent = {**binding, "parents": parents, "stop": stop, "stopped": stopped, "stop_verified": True,
-              "timestamp": now()}
+    inode_tag = None
+    if binding["temporary"]:
+        root = Path(binding["root"])
+        with directory_fd(root.name, parent_fd=source_fd, identity=binding["directory_identity"]) as fd:
+            bind_generation(fd, binding["generation"], prepare=True)
+        inode_tag = binding["generation"]
+    intent = {**binding, "parents": parents, "inode_tag": inode_tag, "stop": stop, "stopped": stopped,
+              "stop_verified": True, "timestamp": now()}
     store.put(intent_path(folder, binding["target"]), intent, binding["run"], essential=True)
 
 
@@ -142,7 +184,7 @@ def finish_cleanup(base, store, folder, reservation, target, temporary, fixture,
                 raise QAError("Missing original stopped fixture or cleanup intent.")
             with fixture.command_lock():
                 fixture.reconcile_binding(read_json(reservation.paths[fixture.slug]))
-                record_intent(store, folder, binding, fixture, recorder, parents)
+                record_intent(store, folder, binding, fixture, recorder, parents, source_fd)
             intent = read_json(path)
         if (any(intent.get(key) != value for key, value in binding.items()) or not intent.get("stop_verified")
                 or intent.get("parents", parents) != parents):
@@ -152,8 +194,19 @@ def finish_cleanup(base, store, folder, reservation, target, temporary, fixture,
             staged = owned_tree(holding_fd, quarantine.name, identity)
             if not (present or staged) and ("parents" not in intent or unresolved.exists()):
                 raise QAError("An absent path cannot resolve this cleanup intent without the original directory.")
+            tag = intent.get("inode_tag")
+            if tag is not None and tag != binding["generation"]:
+                raise QAError("Cleanup intent names a different inode generation tag.")
+
+            def verify_inode(fd):
+                if tag is None:
+                    require_generation(fd, binding["generation"])
+                else:
+                    bind_generation(fd, tag)
+
             outcome = clean_bound(root, quarantine, source_fd, holding_fd, identity, verify_parents,
-                                  present, staged, done.exists(), fixture, reservation, recorder, temporary)
+                                  verify_inode, present, staged, done.exists(), fixture, reservation,
+                                  recorder, temporary)
             verify_parents()
             if outcome == "cleared" and (lookup(source_fd, root.name) is not None
                                         or not owned_tree(holding_fd, quarantine.name, identity)):
@@ -171,7 +224,7 @@ def finish_cleanup(base, store, folder, reservation, target, temporary, fixture,
                 raise QAError("Cleanup confirmation belongs to a different fixture.")
 
 
-def clean_bound(root, quarantine, source_fd, holding_fd, identity, verify_parents,
+def clean_bound(root, quarantine, source_fd, holding_fd, identity, verify_parents, verify_inode,
                 present, staged, confirmed, fixture, reservation, recorder, temporary):
     if not temporary:
         if staged or not present:
@@ -183,6 +236,8 @@ def clean_bound(root, quarantine, source_fd, holding_fd, identity, verify_parent
         raise QAError("A confirmed cleanup path became occupied.")
 
     def clear(fd):
+        verify_inode(fd)
+
         def verify():
             verify_parents()
             if (lookup(source_fd, root.name) is not None
@@ -196,6 +251,7 @@ def clean_bound(root, quarantine, source_fd, holding_fd, identity, verify_parent
                 raise QAError("A confirmed cleanup directory gained entries.")
         else:
             drain_tree(fd, verify)
+        verify_inode(fd)
         verify()
         return "cleared"
 
@@ -203,6 +259,7 @@ def clean_bound(root, quarantine, source_fd, holding_fd, identity, verify_parent
         if fixture is None:
             raise QAError("The live cleanup target needs exact fixture verification.")
         with directory_fd(root.name, parent_fd=source_fd, identity=identity) as fd:
+            verify_inode(fd)
             with fixture.command_lock():
                 fixture.reconcile_binding(read_json(reservation.paths[fixture.slug]))
                 fixture.qa.record = recorder

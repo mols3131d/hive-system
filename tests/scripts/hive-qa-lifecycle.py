@@ -227,6 +227,12 @@ cleanup.drain_tree = swap
     invoke("missing-unresolved-inode-refused", "reconcile", swapped, expected=1)
     assert not (swapped_path / "released.json").exists()
     displaced.rename(quarantine)
+    tag = "user.hive_qa_cleanup_generation"
+    os.setxattr(quarantine, tag, b"different-generation")
+    invoke("same-inode-different-generation-refused", "reconcile", swapped, expected=1)
+    assert not (swapped_path / "cleanup/a.json").exists() and not (swapped_path / "released.json").exists()
+    assert (quarantine / ".local/share/hive-qa/workspace/db").is_dir()
+    os.setxattr(quarantine, tag, swap_intent["inode_tag"].encode())
     invoke("resume-only-original-inode", "reconcile", swapped)
     assert not any(quarantine.iterdir()) and (swapped_path / "released.json").is_file()
     assert (replacement / "protected").read_text() == "replacement content must survive\n"
