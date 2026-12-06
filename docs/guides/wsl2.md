@@ -372,11 +372,14 @@ without counting the same case twice.
 
 Result capacity counts logical bytes of raw files, metadata, staging and
 shared copies. Run reservations and a standing deletion reserve also reduce
-admission capacity. Ordinary output leaves each run's exit and recovery
-budget available. Recovery capture is bounded separately from the records
-that report its outcome. A lower cap applies when all commitments fit. Existing
-expiry dates stay fixed. `evidence prune --preview` lists expired and
-protected files. To remove an eligible original or copy, use
+admission capacity. Before spawning a command, the runner reserves space for
+its exit and evidence records. Case verdicts reserve space before the case
+runs. These records and step output leave the run's final verdict, release,
+and cleanup budgets available. If the next command cannot reserve its records
+or its output exceeds the cap, the run records the interruption and keeps its
+slots until reconciliation verifies cleanup. A lower cap applies when all
+commitments fit. Existing expiry dates stay fixed. `evidence prune --preview`
+lists expired and protected files. To remove an eligible original or copy, use
 `evidence prune --apply --evidence ID`. Each deletion requires a durable
 intent, reserved confirmation space and matching file identity. Use
 `evidence reconcile` to inspect an interrupted deletion. An absent file

@@ -249,7 +249,7 @@ async function executeCase(
     ];
   }
   const [path, number] = newAttempt(folder, plan);
-  store.put(
+  store.beginRecord(
     join(path, "attempt.json"),
     {
       case: plan.case,
@@ -279,7 +279,7 @@ async function executeCase(
       path,
       {
         verdict: error instanceof ProductFailure ? "failed" : "error",
-        reason: message(error).slice(0, 1800),
+        reason: message(error).slice(0, 1000),
       },
     ];
   }
@@ -324,7 +324,12 @@ function endRun(
 ) {
   const result = join(folder, "result.json");
   if (!info(result))
-    store.put(result, { ...outcome, finished: now() }, run, true);
+    store.put(
+      result,
+      { ...outcome, reason: outcome.reason?.slice(0, 1000), finished: now() },
+      run,
+      true,
+    );
   store.put(join(folder, "released.json"), { timestamp: now() }, run, true);
 }
 

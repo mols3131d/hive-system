@@ -8,6 +8,7 @@ import {
   digest,
   type Evidence,
   hash,
+  identifier,
   info,
   key,
   names,
@@ -44,13 +45,14 @@ export class Recorder {
   }
 
   readonly capture: Capture = async (name, argv, cwd, env, credentials) => {
+    identifier(name);
     const step = join(
       this.steps,
       `${String(++this.count).padStart(3, "0")}-${name}`,
     );
     fs.mkdirSync(step, { mode: 0o700 });
     syncDir(this.steps);
-    this.store.put(
+    this.store.beginRecord(
       join(step, "invocation.json"),
       {
         argv,
@@ -155,6 +157,9 @@ export class Recorder {
         collection ??= `${output} evidence verification: ${message(error)}`;
       }
     }
+    // JSON escaping can expand one character to six bytes. Bound diagnostic
+    // text so exit and evidence fit the reservation made before spawn.
+    collection = collection?.slice(0, 512) ?? null;
     this.store.put(
       join(step, "exit.json"),
       {

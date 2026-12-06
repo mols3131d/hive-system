@@ -47,9 +47,13 @@ const DELETE_RECORD = 2048;
 const DELETE_BUDGET = 3 * DELETE_RECORD;
 const RUN_RESERVE = 384 * 1024;
 const FINISH_RESERVE = 64 * 1024;
-// Recovery commands need bounded raw capture even when ordinary output is
-// full. Keep the other half available for exit, evidence and verdict records.
-const RECOVERY_OUTPUT_RESERVE = FINISH_RESERVE / 2;
+const RECOVERY_RESERVE = FINISH_RESERVE / 2;
+const TERMINAL_RESERVE = 8 * 1024;
+const CLEANUP_RESERVE = FINISH_RESERVE - RECOVERY_RESERVE - TERMINAL_RESERVE;
+// Sized for the encoded records, including quoted diagnostics and both
+// evidence paths. The reservation covers the temporary name until rename.
+const STEP_RECORDS = { "exit.json": 4096, "evidence.json": 8192 };
+const ATTEMPT_RECORDS = { "result.json": 8192 };
 export const uid = process.getuid?.() ?? -1;
 
 export interface Policy {
@@ -410,75 +414,103 @@ export function fileBytes(path: string): number {
 const sum = (values: Iterable<number>) =>
   Array.from(values).reduce((total, value) => total + value, 0);
 
-type RunBudget = { ordinary: number; recovery: number; finish: number };
-type BudgetClass = keyof RunBudget;
+type BudgetClass = "ordinary" | "recovery" | "cleanup" | "terminal";
+type RunBudget = {
+  available: Record<BudgetClass, number>;
+  pending: Map<string, number>;
+  total: number;
+};
 
 function budgetClass(path: string): BudgetClass {
   const parts = path.split("/");
-  const staged = /^\.(.+)\.[a-f0-9]{32}\.stage$/.exec(basename(path));
-  const name = staged?.[1] ?? basename(path);
-  // A partially written staging file is charged to the same class as its
-  // intended publication. Compute this from disk so a restart needs no ledger.
-  const step = parts.at(-3) === "steps";
-  const recoveryStep =
-    step &&
-    ((parts.length === 4 && parts[0] === "cleanup") ||
-      (parts.length === 5 && parts[0] === "reconciliation"));
-  if (recoveryStep && (name === "stdout" || name === "stderr"))
+  const name = parts.at(-1);
+  if (
+    parts.length === 1 &&
+    ["interrupted.json", "released.json", "result.json"].includes(path)
+  )
+    return "terminal";
+  if (
+    parts[0] === "cleanup" &&
+    parts.length === 2 &&
+    /^[ab](\.(?:intent|binding|unresolved))?\.json$/.test(name ?? "")
+  )
+    return "cleanup";
+  if (parts[0] === "cleanup" || parts[0] === "reconciliation")
     return "recovery";
-  if (
-    step &&
-    (name === "exit.json" ||
-      name === "evidence.json" ||
-      (recoveryStep && name === "invocation.json"))
-  )
-    return "finish";
-  if (
-    (parts.length === 1 &&
-      ["interrupted.json", "released.json", "result.json"].includes(name)) ||
-    (parts[0] === "cases" &&
-      (parts.length === 4 || parts.length === 5) &&
-      name === "result.json") ||
-    (parts[0] === "reconciliation" &&
-      parts.length === 3 &&
-      name === "result.json") ||
-    (parts[0] === "cleanup" &&
-      parts.length === 2 &&
-      /^[ab](\.(?:intent|binding|unresolved))?\.json$/.test(name))
-  )
-    return "finish";
   return "ordinary";
 }
 
+function completionRecords(path: string): Record<string, number> | undefined {
+  const parts = path.split("/");
+  const name = parts.at(-1);
+  if (parts.at(-3) === "steps" && name === "invocation.json")
+    return STEP_RECORDS;
+  if (parts[0] === "cases" && parts.length === 5 && name === "attempt.json")
+    return ATTEMPT_RECORDS;
+}
+
 function remainingBudget(run: string, reserved: number): RunBudget {
-  const used: RunBudget = { ordinary: 0, recovery: 0, finish: 0 };
+  const used = { ordinary: 0, recovery: 0, cleanup: 0, terminal: 0 };
+  const published = new Set<string>();
+  const staged = new Map<string, number>();
   for (const file of files(run)) {
-    used[budgetClass(relative(run, file))] += fs.lstatSync(file).size;
+    const path = relative(run, file);
+    const stage = /^\.(.+)\.[a-f0-9]{32}\.stage$/.exec(basename(path));
+    const destination = stage ? join(dirname(path), stage[1]) : path;
+    const size = fs.lstatSync(file).size;
+    used[budgetClass(destination)] += size;
+    if (stage) staged.set(destination, (staged.get(destination) ?? 0) + size);
+    else published.add(destination);
   }
-  const recovery = RECOVERY_OUTPUT_RESERVE - used.recovery;
-  const finish = FINISH_RESERVE - RECOVERY_OUTPUT_RESERVE - used.finish;
-  // Protected work can also use uncommitted ordinary space. Ordinary output
-  // never makes either protected obligation shrink.
-  const ordinary =
-    reserved -
-    FINISH_RESERVE -
-    used.ordinary +
-    Math.min(0, recovery) +
-    Math.min(0, finish);
-  return {
-    ordinary: Math.max(0, ordinary),
+  // Only a published admission reserves completion space. Staged bytes are
+  // already charged above, so each pending record reserves its unwritten part.
+  const pending = new Map<string, number>();
+  for (const marker of published) {
+    const records = completionRecords(marker);
+    if (!records) continue;
+    const missing = Object.entries(records)
+      .map(([name, bound]) => [join(dirname(marker), name), bound] as const)
+      .filter(([name]) => !published.has(name));
+    if (
+      !missing.length ||
+      readJson<{ completion_reserved?: boolean }>(join(run, marker))
+        .completion_reserved !== true
+    )
+      continue;
+    for (const [name, bound] of missing) {
+      const balance = Math.max(0, bound - (staged.get(name) ?? 0));
+      pending.set(name, balance);
+      used[budgetClass(name)] += balance;
+    }
+  }
+  const recovery = RECOVERY_RESERVE - used.recovery;
+  const cleanup = CLEANUP_RESERVE - used.cleanup;
+  const terminal = TERMINAL_RESERVE - used.terminal;
+  // Protected work can use free ordinary space. Excess in one protected
+  // class never reduces credit in another class.
+  const available = {
+    ordinary: Math.max(
+      0,
+      reserved -
+        FINISH_RESERVE -
+        used.ordinary +
+        Math.min(0, recovery) +
+        Math.min(0, cleanup) +
+        Math.min(0, terminal),
+    ),
     recovery: Math.max(0, recovery),
-    finish: Math.max(0, finish),
+    cleanup: Math.max(0, cleanup),
+    terminal: Math.max(0, terminal),
+  };
+  return {
+    available,
+    pending,
+    total: sum(Object.values(available)) + sum(pending.values()),
   };
 }
 
 function totalReserved(reserves: Map<string, RunBudget>): number {
-  return sum(
-    Array.from(
-      reserves.values(),
-      ({ ordinary, recovery, finish }) => ordinary + recovery + finish,
-    ),
-  );
+  return sum(Array.from(reserves.values(), ({ total }) => total));
 }
 
 const changed = (wanted: Policy, effective: Policy) =>
@@ -661,8 +693,8 @@ export class Store {
       run === undefined ? undefined : join(this.runs, identifier(run));
     const insideRun =
       directory !== undefined && path?.startsWith(`${directory}/`);
-    const category =
-      insideRun && path ? budgetClass(relative(directory, path)) : "ordinary";
+    const local = insideRun && path ? relative(directory, path) : undefined;
+    const category = local ? budgetClass(local) : "ordinary";
     if (category !== "ordinary" && !essential) {
       throw new QAError(
         "Only required exit and recovery writes may use the protected result budget.",
@@ -671,9 +703,12 @@ export class Store {
     // Bytes published outside the run cannot consume that run's reservation:
     // they would increase physical usage without reducing its on-disk balance.
     const own = insideRun && run !== undefined ? reserves.get(run) : undefined;
-    const spendable = own
-      ? own.ordinary + (category === "ordinary" ? 0 : own[category])
-      : 0;
+    const spendable =
+      own && local
+        ? own.available.ordinary +
+          (category === "ordinary" ? 0 : own.available[category]) +
+          (own.pending.get(local) ?? 0)
+        : 0;
     const needed =
       fileBytes(this.root) +
       totalReserved(reserves) +
@@ -706,6 +741,31 @@ export class Store {
       publish(join(directory, "manifest.json"), bytes);
     });
     return directory;
+  }
+
+  beginRecord(
+    path: string,
+    value: Record<string, unknown>,
+    run: string,
+    essential = false,
+  ): void {
+    const directory = join(this.runs, identifier(run));
+    const local = relative(directory, path);
+    const records = completionRecords(local);
+    if (!records || within(directory, local) !== path)
+      throw new QAError("Invalid QA record admission path.");
+    const bytes = encode({ ...value, completion_reserved: true });
+    this.locked(() => {
+      // Publish the invocation or attempt only after the stage and all its
+      // terminal records fit. The published marker carries the reservation
+      // across process death and is visible to every writer under this lock.
+      this.gate(bytes.length + sum(Object.values(records)), {
+        run,
+        path,
+        essential,
+      });
+      publish(path, bytes);
+    });
   }
 
   put(
