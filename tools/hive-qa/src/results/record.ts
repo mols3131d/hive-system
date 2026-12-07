@@ -189,6 +189,57 @@ export class Recorder {
   };
 }
 
+// Only fixed Hive envelope values can cross into the shareable summary.
+const shareableCommands = new Set([
+  "artifact create",
+  "artifact list",
+  "artifact show",
+  "config setup",
+  "config show",
+  "issue create",
+  "issue show",
+  "operation show",
+  "workspace doctor",
+  "workspace init",
+  "workspace recover",
+  "workspace start",
+  "workspace status",
+  "workspace stop",
+]);
+const shareableErrorCodes = new Set([
+  "INTERNAL_ERROR",
+  "INVALID_ARGUMENT",
+  "INVALID_CONFIG",
+  "AMBIGUOUS_SCOPE",
+  "CONTEXT_LIMIT",
+  "NOT_FOUND",
+  "INVALID_RECORD",
+  "INVALID_TRANSITION",
+  "BLOCKED",
+  "INCOMPATIBLE_POLICY",
+  "SCHEMA_INCOMPATIBLE",
+  "CONSTRAINT_VIOLATION",
+  "ALREADY_EXISTS",
+  "REQUEST_CONFLICT",
+  "ALREADY_CLAIMED",
+  "CLAIM_CONFLICT",
+  "CLAIM_MISMATCH",
+  "STALE_REVISION",
+  "STALE_CURSOR",
+  "CONCURRENT_CHANGE",
+  "LOCK_BUSY",
+  "DIRTY_CONFLICT",
+  "UNAUTHORIZED",
+  "AUTHORITY_UNVERIFIED",
+  "RUNTIME_UNAVAILABLE",
+  "OBJECT_UNAVAILABLE",
+  "POLICY_UNAVAILABLE",
+  "IO_ERROR",
+  "NOT_IMPLEMENTED",
+  "UNKNOWN_WRITE_OUTCOME",
+  "COMMIT_UNCERTAIN",
+]);
+
 export function share(store: Store, run: string, evidenceId: string) {
   const [folder, manifest] = runDir(store, run);
   return store.publishBatch<{ path: string; already_published: boolean }>(
@@ -215,17 +266,32 @@ export function share(store: Store, run: string, evidenceId: string) {
       const original = within(folder, item.path);
       if (digest(original) !== item.sha256)
         throw new QAError("Raw evidence digest changed.");
-      let payload: { command?: string; error?: { code?: string } };
+      let payload: { command?: unknown; error?: { code?: unknown } } | null;
       try {
         payload = JSON.parse(fs.readFileSync(original, "utf8"));
       } catch {
         payload = {};
       }
-      const code = readJson(join(dirname(original), "exit.json"));
+      const { process_exit: exit } = readJson<{ process_exit?: unknown }>(
+        join(dirname(original), "exit.json"),
+      );
+      const command = payload?.command;
+      const errorCode = payload?.error?.code;
+      const observedExit =
+        typeof exit === "number" &&
+        Number.isInteger(exit) &&
+        ((exit >= 0 && exit <= 255) ||
+          Object.values(constants.signals).includes(-exit));
       const bytes = encode({
-        command: payload?.command ?? null,
-        error_code: payload?.error?.code ?? null,
-        process_exit: code.process_exit,
+        command:
+          typeof command === "string" && shareableCommands.has(command)
+            ? command
+            : null,
+        error_code:
+          typeof errorCode === "string" && shareableErrorCodes.has(errorCode)
+            ? errorCode
+            : null,
+        process_exit: observedExit ? exit : "unobserved",
         source_evidence: evidenceId,
         redactions: [
           "raw arguments, paths, body, credentials and diagnostic text omitted",

@@ -17,7 +17,7 @@ import {
   readJson,
 } from "../src/platform/files.ts";
 import { io, owner } from "../src/platform/linux.ts";
-import { Recorder } from "../src/results/record.ts";
+import { Recorder, share } from "../src/results/record.ts";
 import {
   config,
   type Evidence,
@@ -48,7 +48,7 @@ function fixture(t: TestContext) {
   const start = (run: string) => store.startRun(run, (policy) => ({ policy }));
   function log(
     run: string,
-    bytes = Buffer.from("private evidence"),
+    bytes: Buffer = Buffer.from("private evidence"),
     path = "stdout",
   ) {
     const folder = start(run);
@@ -116,6 +116,50 @@ test("capacity deferral and deletion restore the standing budget", (t) => {
   assert.equal(store.policy().capacity_bytes, 2 * MIB);
   store.locked(() => store.gate(0));
   assert.equal(store.policy().capacity_bytes, MIB);
+});
+
+test("shared summaries only retain known command and error values", (t) => {
+  const { store, log } = fixture(t);
+  const examples = [
+    {
+      envelope: {
+        command: "issue show",
+        error: { code: "NOT_FOUND", message: "PRIVATE" },
+      },
+      exit: 3,
+      expected: ["issue show", "NOT_FOUND", 3],
+    },
+    {
+      envelope: { command: "PRIVATE", error: { code: "PRIVATE" } },
+      exit: "unobserved",
+      expected: [null, null, "unobserved"],
+    },
+    {
+      envelope: {
+        command: ["issue show", "PRIVATE"],
+        error: { code: { detail: "PRIVATE" } },
+      },
+      exit: { detail: "PRIVATE" },
+      expected: [null, null, "unobserved"],
+    },
+  ];
+  for (const [index, { envelope, exit, expected }] of examples.entries()) {
+    const run = `qa-sharing-${index}`;
+    const raw = log(run, encode(envelope));
+    fs.writeFileSync(
+      join(dirname(raw), "exit.json"),
+      encode({ process_exit: exit }),
+    );
+    const { path } = share(store, run, "candidate");
+    const text = fs.readFileSync(path, "utf8");
+    assert.doesNotMatch(text, /PRIVATE/);
+    const result = JSON.parse(text);
+    assert.deepEqual(
+      [result.command, result.error_code, result.process_exit],
+      expected,
+    );
+    assert.equal(result.source_evidence, "candidate");
+  }
 });
 
 test("ENOSPC allocating a deletion confirmation preserves the source", (t) => {
