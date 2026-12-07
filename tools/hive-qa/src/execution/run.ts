@@ -49,6 +49,7 @@ import {
   EXTRA,
   Fixture,
   type Fixtures,
+  syntheticCreateInput,
   verifyTools,
 } from "./fixture.ts";
 import { type Reservation, Reservations } from "./reservations.ts";
@@ -472,50 +473,109 @@ interface ObservedWrite {
   receipt?: Product;
   recovery?: Product | null;
 }
+type ReconciledWrite = ObservedWrite & { intent: WriteIntent };
+type PriorWrite = { attempt: string; write: ReconciledWrite };
 
-function originalIssueCandidate(
-  fixture: Fixture,
+function recoveryRecord<T = Product>(path: string): T {
+  const file = info(path);
+  if (!file?.isFile() || file.size > 64 * 1024)
+    throw new QAError("Cannot read the original recovery record.");
+  return readJson<T>(path);
+}
+
+function verifyIssueIntent(
+  root: string,
+  binding: Reservation | undefined,
+  fixture: Fixture | undefined,
   intent: WriteIntent,
   attempt: string,
-) {
+): string {
+  const scope = binding?.scope;
+  if (
+    intent.kind !== "issue" ||
+    intent.purpose !== "replay" ||
+    intent.actor !== ACTOR ||
+    uuid(intent.request_id) !== intent.request_id ||
+    binding?.phase !== "bound" ||
+    binding.generation !== intent.generation ||
+    !scope ||
+    scope.workspace_id !== intent.workspace_id ||
+    scope.records.area !== intent.area_id ||
+    scope.workspace_root !== join(root, ".local/share/hive-qa/workspace")
+  )
+    throw new QAError(
+      "The Issue write intent does not match its original bound slot.",
+    );
+  const input = syntheticCreateInput(
+    root,
+    "issue",
+    intent.request_id,
+    intent.workspace_id,
+    intent.area_id,
+  );
   const steps = join(attempt, "steps");
   const creates = names(steps).filter((name) =>
     /^\d+-issue-create$/.test(name),
   );
-  if (creates.length !== 1) return;
-  const step = join(steps, creates[0]);
-  const invocation = join(step, "invocation.json");
-  const stdout = join(step, "stdout");
-  const capture = info(stdout);
-  if (
-    !info(invocation)?.isFile() ||
-    !capture?.isFile() ||
-    capture.size > 64 * 1024
-  )
-    return;
-  const { argv } = readJson<{ argv?: unknown }>(invocation);
-  if (
-    !Array.isArray(argv) ||
-    argv[0] !== fixture.qa.hive ||
-    argv[1] !== "--json"
-  )
-    return;
-  const bound = (flag: string, value: string) => {
-    const index = argv.indexOf(flag);
-    return (
-      index >= 0 &&
-      index === argv.lastIndexOf(flag) &&
-      argv[index + 1] === value
+  if (creates.length !== 1)
+    throw new QAError(
+      "Cannot identify the original Issue creation invocation.",
     );
-  };
+  const step = join(steps, creates[0]);
+  const { argv } = recoveryRecord(join(step, "invocation.json"));
   if (
-    !bound("--request-id", intent.request_id) ||
-    !bound("--area", intent.area_id) ||
-    !bound("--actor", intent.actor)
+    intent.fingerprint !== input.fingerprint ||
+    intent.body_sha256 !== input.bodyHash ||
+    !equal(argv, [
+      join(root, "bin/hive"),
+      "--json",
+      "--agent",
+      "--agent-role",
+      "overlord",
+      ...input.args,
+    ])
   )
-    return;
+    throw new QAError(
+      "The Issue write intent does not match the original request input.",
+    );
+  // Cleanup may already have removed the fixture. Its recorded invocation
+  // still binds the fixed synthetic body and its request fingerprint.
+  if (fixture) {
+    const { decision, evidence } = recoveryRecord(input.evidencePath);
+    const body = info(input.bodyPath);
+    if (
+      !body?.isFile() ||
+      body.size > 64 * 1024 ||
+      digest(input.bodyPath) !== input.bodyHash ||
+      decision !== "allow" ||
+      evidence?.version !== 1 ||
+      evidence.operation !== "issue.create" ||
+      evidence.workspace_id !== intent.workspace_id ||
+      evidence.area_id !== intent.area_id ||
+      evidence.actor_ref !== intent.actor ||
+      evidence.issuer_ref !== ACTOR ||
+      evidence.withdrawn !== false ||
+      evidence.request_id !== intent.request_id ||
+      evidence.evidence_id !== intent.request_id ||
+      evidence.fingerprint !== input.fingerprint
+    )
+      throw new QAError(
+        "The original Issue body or approval does not match the request.",
+      );
+  }
+  return step;
+}
 
-  const recorded = readJson(stdout);
+function originalIssueCandidate(intent: WriteIntent, step: string) {
+  const stdout = join(step, "stdout");
+  if (!info(stdout)) return;
+  let recorded: Product;
+  try {
+    recorded = recoveryRecord(stdout);
+  } catch (error) {
+    if (error instanceof SyntaxError) return;
+    throw error;
+  }
   const { data, context } = recorded;
   if (
     recorded.ok !== true ||
@@ -538,10 +598,176 @@ function originalIssueCandidate(
   };
 }
 
+type IssueCandidate = NonNullable<ReturnType<typeof originalIssueCandidate>>;
+
+function matchesIssueReceipt(
+  receipt: Product | undefined,
+  intent: WriteIntent,
+  candidate: IssueCandidate,
+): boolean {
+  return (
+    receipt?.outcome === "confirmed" &&
+    receipt.kind === "issue.create" &&
+    receipt.request_id === intent.request_id &&
+    receipt.confirmed_commit === candidate.commit &&
+    equal(receipt.result, candidate.result)
+  );
+}
+
+function matchesIssueContext(
+  context: Product | undefined,
+  intent: WriteIntent,
+  candidate: IssueCandidate,
+): boolean {
+  return (
+    context?.workspace_id === intent.workspace_id &&
+    context.scope?.area_id === intent.area_id &&
+    context.scope.issue_id === candidate.issue
+  );
+}
+
+function recordedRecoveryOutput(
+  folder: string,
+  attempt: string,
+  name: string,
+  argvPrefix: string[],
+): Product | undefined {
+  const steps = join(attempt, "steps");
+  const recorded = names(steps).filter((step) => step.endsWith(`-${name}`));
+  // A later result can carry forward a receipt from an earlier attempt.
+  if (!recorded.length) return;
+  if (recorded.length !== 1)
+    throw new QAError("The prior recovery command is ambiguous.");
+  const step = join(steps, recorded[0]);
+  const stdout = join(step, "stdout");
+  const { argv } = recoveryRecord(join(step, "invocation.json"));
+  const exit = recoveryRecord(join(step, "exit.json"));
+  const evidence = recoveryRecord(join(step, "evidence.json"));
+  const capture = info(stdout);
+  if (
+    !Array.isArray(argv) ||
+    !equal(argv.slice(0, argvPrefix.length), argvPrefix) ||
+    exit.process_exit !== 0 ||
+    exit.collection_error !== null ||
+    !capture?.isFile() ||
+    capture.size > 64 * 1024 ||
+    !Array.isArray(evidence) ||
+    !evidence.some(
+      (item) =>
+        item?.path === relative(folder, stdout) &&
+        item.grade === "private_raw" &&
+        item.complete === true &&
+        item.length === capture.size &&
+        item.sha256 === digest(stdout),
+    )
+  )
+    throw new QAError("Cannot verify the prior recovery command capture.");
+  return recoveryRecord(stdout);
+}
+
+function verifiedPriorIssue(
+  folder: string,
+  root: string,
+  intent: WriteIntent,
+  issueStep: string,
+  prior: PriorWrite[],
+): ObservedWrite {
+  const candidate = originalIssueCandidate(intent, issueStep);
+  const hive = join(root, "bin/hive");
+  const workspace = join(root, ".local/share/hive-qa/workspace");
+  let verified: ObservedWrite | undefined;
+  const state = prior[0].write.state;
+  for (const { attempt, write } of prior) {
+    if (!equal(write.intent, intent) || write.state !== state)
+      throw new QAError(
+        "The prior reconciliation differs from the original Issue request.",
+      );
+    if (
+      state === "committed" &&
+      candidate &&
+      matchesIssueReceipt(write.receipt, intent, candidate)
+    ) {
+      const output = recordedRecoveryOutput(
+        folder,
+        attempt,
+        "inspect-original-receipt",
+        [
+          hive,
+          "--json",
+          "operation",
+          "show",
+          intent.request_id,
+          "--area",
+          intent.area_id,
+          "--issue",
+          candidate.issue,
+          "--actor",
+          intent.actor,
+        ],
+      );
+      if (output) {
+        if (
+          output.ok !== true ||
+          output.command !== "operation show" ||
+          !matchesIssueContext(output.context, intent, candidate) ||
+          !equal(output.data, write.receipt)
+        )
+          throw new QAError(
+            "The prior receipt differs from the captured Issue inspection.",
+          );
+        verified = write;
+      }
+    } else if (state === "not_committed" && !candidate) {
+      const recovery = write.recovery;
+      if (
+        recovery?.outcome !== "rolled_back" ||
+        recovery.workspace_id !== intent.workspace_id ||
+        recovery.workspace_root !== workspace ||
+        recovery.state !== "stopped" ||
+        recovery.process_exit !== "pidfd_verified" ||
+        recovery.pending_request !== "unrecorded"
+      )
+        throw new QAError(
+          "The prior rollback differs from the original Workspace recovery.",
+        );
+      const output = recordedRecoveryOutput(folder, attempt, "recover", [
+        hive,
+        "--json",
+        "--workspace",
+        workspace,
+        "workspace",
+        "recover",
+        "--dolt-bin",
+        join(root, "bin/dolt"),
+      ]);
+      if (output) {
+        if (
+          output.ok !== true ||
+          output.command !== "workspace recover" ||
+          !equal(output.data, recovery)
+        )
+          throw new QAError(
+            "The prior rollback differs from the captured Workspace recovery.",
+          );
+        verified = write;
+      }
+    } else {
+      throw new QAError(
+        "The prior receipt does not match the original Issue request, result and commit.",
+      );
+    }
+  }
+  if (!verified)
+    throw new QAError(
+      "The original capture for the prior Issue recovery is unavailable.",
+    );
+  return verified;
+}
+
 async function observeReceipt(
   fixture: Fixture,
   intent: WriteIntent,
-  attempt: string,
+  issueStep?: string,
 ): Promise<ObservedWrite> {
   const qa = fixture.qa;
   const pending = join(qa.workspaceState(), "pending-request.json");
@@ -570,7 +796,7 @@ async function observeReceipt(
       unlock();
     }
   }
-  if (intent.kind !== "issue" || intent.purpose !== "replay") {
+  if (!issueStep) {
     return {
       state: "unresolved",
       recovery,
@@ -579,7 +805,7 @@ async function observeReceipt(
   }
   // Captured stdout only locates the target. Hive must verify the exact
   // request and its committed effect before this attempt can release anything.
-  const candidate = originalIssueCandidate(fixture, intent, attempt);
+  const candidate = originalIssueCandidate(intent, issueStep);
   if (!candidate)
     return {
       state: "unresolved",
@@ -652,15 +878,9 @@ async function observeReceipt(
     { explicit: true },
   );
   const verified =
-    context?.workspace_id === intent.workspace_id &&
+    matchesIssueContext(context, intent, candidate) &&
     context.db_commit === commit &&
-    context.scope?.area_id === intent.area_id &&
-    context.scope.issue_id === candidate.issue &&
-    data?.outcome === "confirmed" &&
-    data.kind === "issue.create" &&
-    data.request_id === intent.request_id &&
-    data.confirmed_commit === candidate.commit &&
-    equal(data.result, candidate.result);
+    matchesIssueReceipt(data, intent, candidate);
   return {
     state: verified ? "committed" : "unresolved",
     ...(verified
@@ -800,8 +1020,10 @@ export async function reconcile(
     const attempt = privateDir(join(directory, key()), true);
     const recorder = new Recorder(store, run, attempt, true);
     const fixtures: Fixtures = {};
+    const bindings: Partial<Record<Target, Reservation>> = {};
     for (const [target, slot] of slotEntries(manifest.slots)) {
       const original = readJson<Reservation>(reservation.paths[slot]);
+      bindings[target] = original;
       const root = join(base, "hive-qa-sandboxes", slot);
       if (info(intentPath(folder, target))?.isFile() && !info(root)) continue;
       const fixture = new Fixture(
@@ -822,9 +1044,9 @@ export async function reconcile(
       "Original runner released its lock without a result.",
     );
     const paths = manifest.cases
-      .flatMap((plan) => attempts(folder, plan))
-      .filter((path) => info(join(path, "attempt.json")));
-    for (const path of paths) {
+      .flatMap((plan) => attempts(folder, plan).map((path) => ({ path, plan })))
+      .filter(({ path }) => info(join(path, "attempt.json")));
+    for (const { path } of paths) {
       for (const name of names(join(path, "steps"))) {
         const step = join(path, "steps", name);
         const metadata = join(step, "evidence.json");
@@ -862,14 +1084,11 @@ export async function reconcile(
           true,
         );
     }
-    type Write = ObservedWrite & { intent: WriteIntent };
     const prior = names(directory)
-      .map((name) => join(directory, name, "result.json"))
-      .filter((file) => info(file)?.isFile())
-      .flatMap((file) => readJson<{ writes: Write[] }>(file).writes)
-      .filter((item) => ["committed", "not_committed"].includes(item.state));
-    const results: Write[] = [];
-    for (const path of paths) {
+      .map((name) => join(directory, name))
+      .filter((attempt) => info(join(attempt, "result.json")));
+    const results: ReconciledWrite[] = [];
+    for (const { path, plan } of paths) {
       const written = join(path, "write-intent.json");
       if (
         !info(written) ||
@@ -878,22 +1097,65 @@ export async function reconcile(
         )
       )
         continue;
-      const intent = readJson<WriteIntent>(written);
-      const previous = prior.find((item) => equal(item.intent, intent));
-      if (previous) {
-        results.push(previous);
-        continue;
-      }
-      const original = Object.values(fixtures).find(
-        (fixture) =>
-          fixture.generation === intent.generation &&
-          fixture.qa.meta.workspace_id === intent.workspace_id,
-      );
+      const intent = recoveryRecord<WriteIntent>(written);
       let observation: ObservedWrite;
       try {
-        if (!original)
-          throw new QAError("Original generation or Workspace unavailable.");
-        observation = await observeReceipt(original, intent, path);
+        const previous = prior.flatMap((attempt) => {
+          const { writes } = recoveryRecord<{ writes: ReconciledWrite[] }>(
+            join(attempt, "result.json"),
+          );
+          if (!Array.isArray(writes))
+            throw new QAError("Cannot read the prior reconciliation results.");
+          return writes
+            .filter(
+              (write) =>
+                ["committed", "not_committed"].includes(write?.state) &&
+                write.intent?.request_id === intent.request_id,
+            )
+            .map((write) => ({ attempt, write }));
+        });
+        if (plan.action === "issue_replay") {
+          const slot = manifest.slots.a;
+          if (!slot || manifest.synthetic_writes !== true)
+            throw new QAError(
+              "The original plan does not bind an approved Issue replay slot.",
+            );
+          const root = join(base, "hive-qa-sandboxes", slot);
+          const step = verifyIssueIntent(
+            root,
+            bindings.a,
+            fixtures.a,
+            intent,
+            path,
+          );
+          if (previous.length)
+            observation = verifiedPriorIssue(
+              folder,
+              root,
+              intent,
+              step,
+              previous,
+            );
+          else if (fixtures.a)
+            observation = await observeReceipt(fixtures.a, intent, step);
+          else
+            throw new QAError("Original generation or Workspace unavailable.");
+        } else {
+          const completed = previous.find(
+            ({ write }) =>
+              write.state === "not_committed" && equal(write.intent, intent),
+          );
+          const original = Object.values(fixtures).find(
+            (fixture) =>
+              fixture.generation === intent.generation &&
+              fixture.qa.meta.workspace_id === intent.workspace_id,
+          );
+          if (completed) observation = completed.write;
+          else if (original)
+            observation = await observeReceipt(original, intent);
+          else
+            throw new QAError("Original generation or Workspace unavailable.");
+        }
       } catch (error) {
         observation = {
           state: "unresolved",

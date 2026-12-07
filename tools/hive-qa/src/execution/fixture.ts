@@ -23,7 +23,7 @@ import {
 } from "../platform/files.ts";
 import { message } from "../platform/linux.ts";
 import { type Capture, type Product, QAError } from "../platform/runtime.ts";
-import type { Store, Tools } from "../results/store.ts";
+import type { Tools } from "../results/store.ts";
 import { readSettings, Sandbox, SHA, seed, slug } from "../sandbox/sandbox.ts";
 import type { Reservation, Reservations } from "./reservations.ts";
 import { createManagedSlot } from "./reuse.ts";
@@ -31,6 +31,65 @@ import { createManagedSlot } from "./reuse.ts";
 export const EXTRA = join(import.meta.dirname, "./qa-synthetic-scope.sql");
 export const ACTOR = "synthetic-hive-qa";
 export type Fixtures = Partial<Record<Target, Fixture>>;
+
+const writeBody = Buffer.from("# Synthetic QA\n\nFixture-only request.\n");
+const writeBodyHash = hash(writeBody);
+
+export function syntheticCreateInput(
+  root: string,
+  kind: WriteIntent["kind"],
+  request: string,
+  workspace: string,
+  area: string,
+  revision?: string,
+) {
+  const artifact = kind === "artifact";
+  const title = `Synthetic QA created ${kind}`;
+  const directory = join(root, "tmp/qa-inputs");
+  const bodyPath = join(directory, `${request}.md`);
+  const evidencePath = join(directory, `${request}.json`);
+  const signature = artifact
+    ? [
+        1,
+        "artifact.create",
+        workspace,
+        area,
+        ACTOR,
+        revision,
+        "report",
+        title,
+        writeBodyHash,
+      ]
+    : [1, "issue.create", workspace, area, ACTOR, "task", title, writeBodyHash];
+  const fingerprint = hash(JSON.stringify(signature));
+  const args = [
+    kind,
+    "create",
+    "--area",
+    area,
+    "--actor",
+    ACTOR,
+    "--title",
+    title,
+    "--file",
+    bodyPath,
+    "--evidence-file",
+    evidencePath,
+    "--request-id",
+    request,
+    ...(artifact
+      ? ["--kind", "report", "--if-match", `${area}=${revision}`]
+      : ["--type", "task"]),
+  ];
+  return {
+    directory,
+    bodyPath,
+    evidencePath,
+    fingerprint,
+    args,
+    bodyHash: writeBodyHash,
+  };
+}
 
 export function uuid7(): string {
   const value = randomBytes(16);
@@ -300,37 +359,24 @@ export class Fixture {
     const area = scope.area;
     const workspace = this.qa.meta.workspace_id;
     if (!workspace) throw new QAError("The fixture has no bound Workspace.");
-    const title = `Synthetic QA created ${kind}`;
-    const body = Buffer.from("# Synthetic QA\n\nFixture-only request.\n");
-    const bodyHash = hash(body);
-    const inputs = privateDir(join(this.root, "tmp/qa-inputs"), true);
-    const bodyPath = join(inputs, `${request}.md`);
-    publish(bodyPath, body);
+    const input = syntheticCreateInput(
+      this.root,
+      kind,
+      request,
+      workspace,
+      area,
+      scope.revision,
+    );
+    privateDir(input.directory, true);
+    publish(input.bodyPath, writeBody);
     const artifact = kind === "artifact";
-    const signature = artifact
-      ? [
-          1,
-          "artifact.create",
-          workspace,
-          area,
-          ACTOR,
-          scope.revision,
-          "report",
-          title,
-          bodyHash,
-        ]
-      : [1, "issue.create", workspace, area, ACTOR, "task", title, bodyHash];
-    const fingerprint = hash(JSON.stringify(signature));
-    const flags = artifact
-      ? ["--kind", "report", "--if-match", `${area}=${scope.revision}`]
-      : ["--type", "task"];
     const stamp = Date.now();
     const evidence = {
       version: 1,
       operation: `${kind}.create`,
       workspace_id: workspace,
       request_id: request,
-      fingerprint,
+      fingerprint: input.fingerprint,
       actor_ref: ACTOR,
       area_id: area,
       authorization_ref: "synthetic-fixture-approval",
@@ -343,35 +389,21 @@ export class Fixture {
       withdrawn: false,
       ...(artifact ? { expected_area_revision: scope.revision } : {}),
     };
-    const path = join(inputs, `${request}.json`);
-    publish(path, encode({ decision: allow ? "allow" : "deny", evidence }));
+    publish(
+      input.evidencePath,
+      encode({ decision: allow ? "allow" : "deny", evidence }),
+    );
     return [
-      [
-        kind,
-        "create",
-        "--area",
-        area,
-        "--actor",
-        ACTOR,
-        "--title",
-        title,
-        "--file",
-        bodyPath,
-        "--evidence-file",
-        path,
-        "--request-id",
-        request,
-        ...flags,
-      ],
+      input.args,
       {
         request_id: request,
-        fingerprint,
+        fingerprint: input.fingerprint,
         workspace_id: workspace,
         area_id: area,
         actor: ACTOR,
         generation: this.generation,
         kind,
-        body_sha256: bodyHash,
+        body_sha256: input.bodyHash,
       },
     ];
   }

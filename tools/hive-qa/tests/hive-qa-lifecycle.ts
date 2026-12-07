@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { CLEANUP_TAG } from "../src/execution/cleanup.ts";
 import { info, names } from "../src/platform/files.ts";
@@ -219,6 +219,136 @@ const freshCrash = runKey(
     hook: afterIssueCommit,
   }),
 );
+const freshAttempt = join(
+  folder(freshCrash),
+  "cases/cli.issue.replay/default/attempt-0001",
+);
+const freshWrite = join(freshAttempt, "write-intent.json");
+const originalWrite = read(freshWrite);
+for (const key of ["fingerprint", "body_sha256"]) {
+  fs.writeFileSync(
+    freshWrite,
+    JSON.stringify({ ...JSON.parse(originalWrite), [key]: "0".repeat(64) }),
+  );
+  const [rejected] = JSON.parse(
+    invoke(`fresh-issue-invalid-${key}`, ["reconcile", freshCrash], {
+      expected: 1,
+    }),
+  );
+  assert.equal(rejected.state, "unresolved");
+  assert.match(rejected.reason, /does not match the original request input/);
+  assert.ok(!info(join(folder(freshCrash), "released.json")));
+}
+fs.writeFileSync(freshWrite, originalWrite);
+const freshInvocation = json(
+  join(freshAttempt, "steps/001-issue-create/invocation.json"),
+);
+const bodyPath =
+  freshInvocation.argv[freshInvocation.argv.indexOf("--file") + 1];
+const originalBody = fs.readFileSync(bodyPath);
+fs.writeFileSync(bodyPath, "different synthetic body");
+const [badBody] = JSON.parse(
+  invoke("fresh-issue-altered-body", ["reconcile", freshCrash], {
+    expected: 1,
+  }),
+);
+assert.equal(badBody.state, "unresolved");
+assert.match(badBody.reason, /original Issue body or approval/);
+assert.ok(!info(join(folder(freshCrash), "released.json")));
+fs.writeFileSync(bodyPath, originalBody);
+const evidencePath =
+  freshInvocation.argv[freshInvocation.argv.indexOf("--evidence-file") + 1];
+const originalApproval = read(evidencePath);
+const changedApproval = JSON.parse(originalApproval);
+changedApproval.evidence.fingerprint = "0".repeat(64);
+fs.writeFileSync(evidencePath, JSON.stringify(changedApproval));
+const [badApproval] = JSON.parse(
+  invoke("fresh-issue-altered-approval", ["reconcile", freshCrash], {
+    expected: 1,
+  }),
+);
+assert.equal(badApproval.state, "unresolved");
+assert.match(badApproval.reason, /original Issue body or approval/);
+assert.ok(!info(join(folder(freshCrash), "released.json")));
+fs.writeFileSync(evidencePath, originalApproval);
+
+invoke("fresh-issue-after-cleanup-before-release", ["reconcile", freshCrash], {
+  expected: 76,
+  hook: `
+    const put = Store.prototype.put;
+    Store.prototype.put = function(path, ...args) {
+      if (basename(path) === "released.json") process.exit(76);
+      return put.call(this, path, ...args);
+    };
+  `,
+});
+assert.ok(!info(bodyPath));
+const reconciliations = join(folder(freshCrash), "reconciliation");
+const priorReceipt = names(reconciliations)
+  .map((name) => join(reconciliations, name, "result.json"))
+  .find((path) => json(path).writes[0].state === "committed");
+assert.ok(priorReceipt);
+const originalReceipt = read(priorReceipt);
+const wrongReceipt: Array<[string, (data: Record<string, unknown>) => void]> = [
+  [
+    "request",
+    (receipt) => {
+      receipt.request_id = "different-request";
+    },
+  ],
+  [
+    "target",
+    (receipt) => {
+      (receipt.result as Record<string, unknown>).issue_id = "different-issue";
+    },
+  ],
+  [
+    "result",
+    (receipt) => {
+      (receipt.result as Record<string, unknown>).number = 99;
+    },
+  ],
+  [
+    "commit",
+    (receipt) => {
+      receipt.confirmed_commit = "different-commit";
+    },
+  ],
+];
+for (const [field, corrupt] of wrongReceipt) {
+  const altered = JSON.parse(originalReceipt);
+  corrupt(altered.writes[0].receipt);
+  fs.writeFileSync(priorReceipt, JSON.stringify(altered));
+  const [rejected] = JSON.parse(
+    invoke(`fresh-issue-invalid-prior-${field}`, ["reconcile", freshCrash], {
+      expected: 1,
+    }),
+  );
+  assert.equal(rejected.state, "unresolved");
+  assert.match(rejected.reason, /prior receipt does not match/);
+  assert.ok(!info(join(folder(freshCrash), "released.json")));
+}
+fs.writeFileSync(priorReceipt, originalReceipt);
+const priorSteps = join(dirname(priorReceipt), "steps");
+const priorInspection = names(priorSteps).find((step) =>
+  step.endsWith("-inspect-original-receipt"),
+);
+assert.ok(priorInspection);
+const priorOutput = join(priorSteps, priorInspection, "stdout");
+const originalOutput = fs.readFileSync(priorOutput);
+fs.appendFileSync(priorOutput, " ");
+const [badCapture] = JSON.parse(
+  invoke("fresh-issue-invalid-prior-capture", ["reconcile", freshCrash], {
+    expected: 1,
+  }),
+);
+assert.equal(badCapture.state, "unresolved");
+assert.match(
+  badCapture.reason,
+  /Cannot verify the prior recovery command capture/,
+);
+assert.ok(!info(join(folder(freshCrash), "released.json")));
+fs.writeFileSync(priorOutput, originalOutput);
 const [freshReceipt] = JSON.parse(
   invoke("fresh-issue-commit-recovered", ["reconcile", freshCrash]),
 );
