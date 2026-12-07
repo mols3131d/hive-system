@@ -216,7 +216,21 @@ invoke("clean-reconciled-sandbox", ["clean", "interrupted-issue"]);
 const freshCrash = runKey(
   invoke("fresh-issue-commit-interrupted", issueReplay, {
     expected: 75,
-    hook: afterIssueCommit,
+    hook:
+      afterIssueCommit +
+      `
+      const begin = Store.prototype.beginRecord;
+      Store.prototype.beginRecord = function(path, record, ...args) {
+        if (basename(path) === "invocation.json" && dirname(path).endsWith("-issue-create")) {
+          const file = record.argv[record.argv.indexOf("--evidence-file") + 1];
+          const approval = JSON.parse(fs.readFileSync(file, "utf8"));
+          approval.evidence.valid_from = new Date(record.started * 1000).toISOString();
+          approval.evidence.expires_at = new Date(record.started * 1000 + 25_000).toISOString();
+          fs.writeFileSync(file, JSON.stringify(approval));
+        }
+        return begin.call(this, path, record, ...args);
+      };
+    `,
   }),
 );
 const freshAttempt = join(
@@ -240,9 +254,12 @@ for (const key of ["fingerprint", "body_sha256"]) {
   assert.ok(!info(join(folder(freshCrash), "released.json")));
 }
 fs.writeFileSync(freshWrite, originalWrite);
-const freshInvocation = json(
-  join(freshAttempt, "steps/001-issue-create/invocation.json"),
+const invocationPath = join(
+  freshAttempt,
+  "steps/001-issue-create/invocation.json",
 );
+const originalInvocation = read(invocationPath);
+const freshInvocation = JSON.parse(originalInvocation);
 const bodyPath =
   freshInvocation.argv[freshInvocation.argv.indexOf("--file") + 1];
 const originalBody = fs.readFileSync(bodyPath);
@@ -272,6 +289,71 @@ assert.match(badApproval.reason, /original Issue body or approval/);
 assert.ok(!info(join(folder(freshCrash), "released.json")));
 fs.writeFileSync(evidencePath, originalApproval);
 
+const receivedAt = Math.round(freshInvocation.started * 1000);
+const startsAfterInvocation = new Date(receivedAt + 1).toISOString();
+const endsAtInvocation = new Date(receivedAt).toISOString();
+for (const [field, value, reason] of [
+  ["authorization_ref", "", /original Issue body or approval/],
+  ["revision", "different-revision", /original Issue body or approval/],
+  ["source_ref", "different-source", /original Issue body or approval/],
+  ["bot_id", "different-bot", /original Issue body or approval/],
+  ["unexpected", true, /original Issue body or approval/],
+  ["valid_from", startsAfterInvocation, /not valid at the recorded invocation/],
+  ["expires_at", endsAtInvocation, /not valid at the recorded invocation/],
+  [
+    "expires_at",
+    "2030-02-30T00:00:00Z",
+    /not valid at the recorded invocation/,
+  ],
+] as const) {
+  const changed = JSON.parse(originalApproval);
+  changed.evidence[field] = value;
+  fs.writeFileSync(evidencePath, JSON.stringify(changed));
+  const [rejected] = JSON.parse(
+    invoke(
+      `fresh-issue-approval-${field}-${String(value).length}`,
+      ["reconcile", freshCrash],
+      {
+        expected: 1,
+      },
+    ),
+  );
+  assert.equal(rejected.state, "unresolved");
+  assert.match(rejected.reason, reason);
+  assert.ok(!info(join(folder(freshCrash), "released.json")));
+}
+fs.writeFileSync(
+  evidencePath,
+  originalApproval.replace('"decision":', '"decision":"deny","decision":'),
+);
+const [duplicate] = JSON.parse(
+  invoke("fresh-issue-duplicate-approval", ["reconcile", freshCrash], {
+    expected: 1,
+  }),
+);
+assert.equal(duplicate.state, "unresolved");
+assert.match(duplicate.reason, /duplicate fields/);
+assert.ok(!info(join(folder(freshCrash), "released.json")));
+fs.writeFileSync(evidencePath, originalApproval);
+
+fs.writeFileSync(
+  invocationPath,
+  JSON.stringify({ ...freshInvocation, started: null }),
+);
+const [missingTime] = JSON.parse(
+  invoke("fresh-issue-missing-invocation-time", ["reconcile", freshCrash], {
+    expected: 1,
+  }),
+);
+assert.equal(missingTime.state, "unresolved");
+assert.match(missingTime.reason, /original Issue invocation time/);
+assert.ok(!info(join(folder(freshCrash), "released.json")));
+fs.writeFileSync(invocationPath, originalInvocation);
+
+const expiresAt = Date.parse(JSON.parse(originalApproval).evidence.expires_at);
+assert.equal(expiresAt, receivedAt + 25_000);
+await delay(Math.max(0, expiresAt - Date.now() + 10));
+assert.ok(Date.now() >= expiresAt);
 invoke("fresh-issue-after-cleanup-before-release", ["reconcile", freshCrash], {
   expected: 76,
   hook: `

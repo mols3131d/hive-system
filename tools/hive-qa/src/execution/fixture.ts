@@ -88,6 +88,21 @@ export function syntheticCreateInput(
     fingerprint,
     args,
     bodyHash: writeBodyHash,
+    approval: {
+      version: 1,
+      operation: `${kind}.create`,
+      workspace_id: workspace,
+      request_id: request,
+      fingerprint,
+      actor_ref: ACTOR,
+      area_id: area,
+      authorization_ref: "synthetic-fixture-approval",
+      evidence_id: request,
+      revision: "qa-v1",
+      source_ref: "hive-qa-fixture",
+      issuer_ref: ACTOR,
+      withdrawn: false,
+    },
   };
 }
 
@@ -372,21 +387,9 @@ export class Fixture {
     const artifact = kind === "artifact";
     const stamp = Date.now();
     const evidence = {
-      version: 1,
-      operation: `${kind}.create`,
-      workspace_id: workspace,
-      request_id: request,
-      fingerprint: input.fingerprint,
-      actor_ref: ACTOR,
-      area_id: area,
-      authorization_ref: "synthetic-fixture-approval",
-      evidence_id: request,
-      revision: "qa-v1",
-      source_ref: "hive-qa-fixture",
-      issuer_ref: ACTOR,
+      ...input.approval,
       valid_from: new Date(stamp - 60_000).toISOString(),
       expires_at: new Date(stamp + 3_600_000).toISOString(),
-      withdrawn: false,
       ...(artifact ? { expected_area_revision: scope.revision } : {}),
     };
     publish(

@@ -1,3 +1,5 @@
+/// <reference lib="esnext.temporal" />
+
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { release } from "node:os";
@@ -13,6 +15,7 @@ import {
   type WriteIntent,
 } from "../cases/cases.ts";
 import {
+  canonical,
   digest,
   encode,
   equal,
@@ -41,7 +44,12 @@ import {
   selectOrigin,
 } from "../results/read-run.ts";
 import { Recorder } from "../results/record.ts";
-import type { Evidence, Store, Tools } from "../results/store.ts";
+import {
+  type Evidence,
+  parseRecordedJson,
+  type Store,
+  type Tools,
+} from "../results/store.ts";
 import { SEED, slug, uuid } from "../sandbox/sandbox.ts";
 import { finishCleanup, intentPath } from "./cleanup.ts";
 import {
@@ -483,6 +491,68 @@ function recoveryRecord<T = Product>(path: string): T {
   return readJson<T>(path);
 }
 
+function approvalInstant(value: unknown): Temporal.Instant | undefined {
+  if (
+    typeof value !== "string" ||
+    value.length > 35 ||
+    !/^\d{4}-\d{2}-\d{2}t\d{2}:\d{2}:[0-5]\d(?:\.\d{1,9})?(?:z|[+-]\d{2}:\d{2})$/i.test(
+      value,
+    )
+  )
+    return;
+  try {
+    return Temporal.Instant.from(value);
+  } catch {
+    return;
+  }
+}
+
+function readIssueInput(path: string, limit: number): Product {
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  const fd = fs.openSync(canonical(path), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  try {
+    const file = fs.fstatSync(fd);
+    if (file.isFile() && file.size <= limit) {
+      const bytes = Buffer.alloc(file.size + 1);
+      const count = fs.readSync(fd, bytes);
+      if (count === file.size)
+        return parseRecordedJson(bytes.subarray(0, count)) as Product;
+    }
+    throw new QAError("Cannot read the original Issue input record.");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function verifyIssueApproval(
+  approval: Product,
+  expected: ReturnType<typeof syntheticCreateInput>["approval"],
+  started: Temporal.Instant,
+): void {
+  const { decision, evidence, ...extra } = approval;
+  const { valid_from, expires_at, bot_id, ...binding } = evidence ?? {};
+  if (
+    decision !== "allow" ||
+    Object.keys(extra).length ||
+    (bot_id !== undefined && bot_id !== null) ||
+    !equal(binding, expected)
+  )
+    throw new QAError(
+      "The original Issue body or approval does not match the request.",
+    );
+  const from = approvalInstant(valid_from);
+  const until = approvalInstant(expires_at);
+  if (
+    !from ||
+    !until ||
+    Temporal.Instant.compare(from, started) > 0 ||
+    Temporal.Instant.compare(started, until) >= 0
+  )
+    throw new QAError(
+      "The original Issue approval was not valid at the recorded invocation time.",
+    );
+}
+
 function verifyIssueIntent(
   root: string,
   binding: Reservation | undefined,
@@ -522,7 +592,10 @@ function verifyIssueIntent(
       "Cannot identify the original Issue creation invocation.",
     );
   const step = join(steps, creates[0]);
-  const { argv } = recoveryRecord(join(step, "invocation.json"));
+  const { argv, started } = readIssueInput(
+    join(step, "invocation.json"),
+    64 * 1024,
+  );
   if (
     intent.fingerprint !== input.fingerprint ||
     intent.body_sha256 !== input.bodyHash ||
@@ -538,30 +611,31 @@ function verifyIssueIntent(
     throw new QAError(
       "The Issue write intent does not match the original request input.",
     );
-  // Cleanup may already have removed the fixture. Its recorded invocation
-  // still binds the fixed synthetic body and its request fingerprint.
+  const milliseconds = typeof started === "number" ? started * 1000 : NaN;
+  if (
+    !Number.isFinite(milliseconds) ||
+    milliseconds < 0 ||
+    milliseconds > 8.64e15
+  )
+    throw new QAError("Cannot verify the original Issue invocation time.");
+  // Once cleanup has removed the fixture, only independently verified prior
+  // recovery can proceed. Its Hive receipt checked original approval at
+  // creation, but the removed approval window cannot be read again.
   if (fixture) {
-    const { decision, evidence } = recoveryRecord(input.evidencePath);
     const body = info(input.bodyPath);
     if (
       !body?.isFile() ||
       body.size > 64 * 1024 ||
-      digest(input.bodyPath) !== input.bodyHash ||
-      decision !== "allow" ||
-      evidence?.version !== 1 ||
-      evidence.operation !== "issue.create" ||
-      evidence.workspace_id !== intent.workspace_id ||
-      evidence.area_id !== intent.area_id ||
-      evidence.actor_ref !== intent.actor ||
-      evidence.issuer_ref !== ACTOR ||
-      evidence.withdrawn !== false ||
-      evidence.request_id !== intent.request_id ||
-      evidence.evidence_id !== intent.request_id ||
-      evidence.fingerprint !== input.fingerprint
+      digest(input.bodyPath) !== input.bodyHash
     )
       throw new QAError(
         "The original Issue body or approval does not match the request.",
       );
+    verifyIssueApproval(
+      readIssueInput(input.evidencePath, 16 * 1024), // Hive MAX_DECLARATION_BYTES.
+      input.approval,
+      Temporal.Instant.fromEpochMilliseconds(Math.round(milliseconds)),
+    );
   }
   return step;
 }

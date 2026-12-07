@@ -33,6 +33,23 @@ export type Tools = Record<
 >;
 const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
 export const MIB = 1024 * 1024;
+
+export function parseRecordedJson(raw: Buffer): unknown {
+  const text = new TextDecoder("utf-8", {
+    fatal: true,
+    ignoreBOM: true,
+  }).decode(raw);
+  const record: unknown = JSON.parse(text);
+  // JSON.parse accepts duplicate keys. Only check legacy formatting with
+  // the stricter parser, since the canonical encoder emits unique keys.
+  if (
+    !raw.equals(encode(record)) &&
+    parseDocument(text, { schema: "json", uniqueKeys: true }).errors.length
+  )
+    throw new QAError("Invalid JSON record or duplicate fields.");
+  return record;
+}
+
 const DAY = 86400;
 export const RESERVATION_PUBLICATION = "reservation-publication.json";
 const DEFAULTS = {
@@ -441,9 +458,7 @@ export class Store {
           length += count;
         }
         if (length !== entry.size) return "unverified";
-        const raw = bytes.subarray(0, length);
-        const text = raw.toString("utf8");
-        const record: unknown = JSON.parse(text);
+        const record = parseRecordedJson(bytes.subarray(0, length));
         if (!record || typeof record !== "object" || Array.isArray(record))
           return "unverified";
         const { timestamp, reason } = record as Record<string, unknown>;
@@ -455,14 +470,6 @@ export class Store {
           Object.keys(record).some(
             (name) => name !== "timestamp" && name !== "reason",
           )
-        )
-          return "unverified";
-        // Older records can differ in whitespace. Check noncanonical JSON for
-        // duplicate keys before accepting the otherwise valid shape.
-        if (
-          !raw.equals(encode(record)) &&
-          parseDocument(text, { schema: "json", uniqueKeys: true }).errors
-            .length
         )
           return "unverified";
         return reason ?? "released";
