@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { constants } from "node:os";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { directory, ownedTree, tree } from "../platform/directory.ts";
 import {
   canonical,
@@ -639,79 +639,5 @@ export class Sandbox {
     if (this.log) writeJson(join(this.log, "cleaned.json"), this.meta);
     writeJson(this.marker, { ...this.origin, phase: "empty" });
     return { state: "cleaned", retained_evidence: this.evidence ?? null };
-  }
-
-  async agentHive(role: string, argv: string[]): Promise<CommandResult> {
-    const flags: Record<string, string[]> = {
-      "area show": [],
-      "project show": [],
-      "artifact list": [],
-      "artifact show": ["--scope"],
-      "artifact create": [
-        "--area",
-        "--if-match",
-        "--kind",
-        "--title",
-        "--file",
-        "--actor",
-        "--request-id",
-        "--evidence-file",
-      ],
-    };
-    const pair = argv.slice(0, 2);
-    const allowed = flags[pair.join(" ")];
-    if (!allowed)
-      throw new QAError(
-        "This QA entry point supports Area/Project show and Artifact list/show/create.",
-      );
-    const forwarded = [];
-    for (let index = 2; index < argv.length; index++) {
-      const arg = argv[index];
-      if (!arg.startsWith("-")) {
-        forwarded.push(arg);
-        continue;
-      }
-      if (!allowed.includes(arg))
-        throw new QAError(
-          `Option ${arg} is not allowed for this fixture command.`,
-        );
-      let value = argv[++index];
-      if (!value || value.startsWith("-"))
-        throw new QAError(`Missing value for ${arg}.`);
-      if (arg === "--file" || arg === "--evidence-file") {
-        if (!isAbsolute(value)) {
-          if (value.split("/").includes(".."))
-            throw new QAError(`Invalid path for ${arg}.`);
-          value = join(this.work, value);
-        }
-        if (!regular(value).startsWith(`${this.root}/`)) {
-          throw new QAError(
-            `${arg} must reference a file inside the selected sandbox.`,
-          );
-        }
-      }
-      forwarded.push(arg, value);
-    }
-    const credentials = this.reader();
-    await this.verifyScope(credentials);
-    return this.invoke(
-      "agent-hive",
-      [
-        this.hive,
-        "--json",
-        "--agent",
-        "--agent-role",
-        role,
-        "--work-root",
-        this.work,
-        "--workspace",
-        this.workspace,
-        ...pair,
-        ...forwarded,
-        ...this.target(),
-      ],
-      this.work,
-      credentials,
-    );
   }
 }

@@ -126,7 +126,9 @@ async function main(argv: string[]): Promise<number> {
         else if (command === "clean" && phase === "stopped")
           result = await sandbox.clean();
         else if (command === "hive" && phase === "running") {
-          const [code, stdout, stderr] = await sandbox.agentHive(
+          const { manualHive } = await import("./src/sandbox/manual-hive.ts");
+          const [code, stdout, stderr] = await manualHive(
+            sandbox,
             role,
             args.slice(2),
           );

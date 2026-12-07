@@ -19,6 +19,7 @@ const components = new Set([
 ]);
 const managed = "hive-qa.ts";
 const manual = "hive-wsl-qa.ts";
+const manualHive = "src/sandbox/manual-hive.ts";
 const publicFiles = new Set([
   "src/cases/cases.ts",
   "src/config/config.ts",
@@ -29,6 +30,7 @@ const publicFiles = new Set([
   "src/results/policy.ts",
   "src/results/store.ts",
   "src/sandbox/sandbox.ts",
+  manualHive,
 ]);
 const allowed: Record<string, string[]> = {
   [managed]: [
@@ -230,6 +232,10 @@ function inspect(root: string): string[] {
       }
       const to = show(target);
       const toGroup = component(to);
+      if (to === manualHive && from !== manual) {
+        fail("manual Hive invocation belongs to the manual CLI");
+        continue;
+      }
       if (group !== toGroup) {
         const typeLink =
           typeOnly &&
@@ -316,6 +322,22 @@ function boundaryFixture(t: TestContext) {
   };
   return { root, write };
 }
+
+test("only the manual CLI can import the manual Hive adapter", (t) => {
+  const { root, write } = boundaryFixture(t);
+  write(manualHive, "export const invoke = () => {};");
+  write(manual, 'await import("./src/sandbox/manual-hive.ts");');
+  assert.deepEqual(inspect(root), []);
+
+  write(managed, 'await import("./src/sandbox/manual-hive.ts");');
+  write("src/sandbox/sandbox.ts", 'export { invoke } from "./manual-hive.ts";');
+  assert.equal(
+    inspect(root).filter((fault) =>
+      fault.includes("manual Hive invocation belongs to the manual CLI"),
+    ).length,
+    2,
+  );
+});
 
 test("type links pass and unsafe imports fail with source, line, and target", (t) => {
   const { root, write } = boundaryFixture(t);
