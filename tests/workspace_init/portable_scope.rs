@@ -192,11 +192,11 @@ fn portable_scope_concurrent_setup_and_override() {
             0,
         );
         let id = init["data"]["workspace_id"].as_str().unwrap().to_owned();
-        device.sql(&workspace, &format!(
-            "INSERT INTO areas (id, slug, name, revision) VALUES ('{AREA}', 'fixture', 'Fixture', '{REV}');
-             INSERT INTO projects (id, name, status, revision) VALUES ('{PROJECT}', 'Fixture', 'active', '{REV}');
-             CALL DOLT_COMMIT('-am', 'Seed fixture', '--author', 'Synthetic <fixture@example.invalid>');"
-        ));
+        let seed = include_str!("../fixtures/workspace-scope.sql")
+            .replace("{area}", AREA)
+            .replace("{project}", PROJECT)
+            .replace("{revision}", REV);
+        device.sql(&workspace, &seed);
         (workspace, id)
     };
     let (first, first_id) = pair("first-data");

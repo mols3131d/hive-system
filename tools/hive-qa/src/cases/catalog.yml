@@ -1,0 +1,56 @@
+version: 1
+fixture: synthetic_scope_v1
+
+suites:
+  smoke:
+    - cli.scope.saved:a
+    - cli.scope.saved:b
+  regression:
+    - cli.scope.saved:a
+    - cli.scope.saved:b
+    - cli.scope.partial:default
+    - cli.runtime.restart:default
+    - cli.scope.reject_wrong_workspace:default
+    - cli.write.denied:default
+    - cli.issue.replay:default
+    - cli.artifact.replay:default
+
+cases:
+  cli.scope.saved:
+    version: 1
+    action: saved
+    targets: [a, b]
+    variants: [a, b]
+
+  cli.scope.partial:
+    version: 1
+    action: partial
+    targets: [a]
+
+  cli.runtime.restart:
+    version: 1
+    action: restart
+    targets: [a]
+
+  cli.scope.reject_wrong_workspace:
+    version: 1
+    action: wrong_target
+    targets: [a, b]
+    requires_approval: true
+
+  cli.write.denied:
+    version: 1
+    action: denied
+    targets: [a, b]
+
+  cli.issue.replay:
+    version: 1
+    action: issue_replay
+    targets: [a]
+    requires_approval: true
+
+  cli.artifact.replay:
+    version: 1
+    action: artifact_replay
+    targets: [a]
+    requires_approval: true

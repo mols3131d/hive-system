@@ -232,3 +232,229 @@ HIVE_RUNTIME_TEST_BIN="$root/install/bin/hive" HIVE_DOLT_BIN="$dolt" \
 The first environment exercises readable setup, legacy reuse, ordinary nested access, a request-bound Artifact write and replay, and export/apply against an active registered root. The second restores to a different root, matches exact committed rows and Dolt and Git history, and checks that the CLI refuses apply, start and write for the inactive copy. The fixture reads committed data through Dolt's detached commit database and verifies its read-only enforcement. This procedure demonstrates scope and restore continuity. Installed runtime reads and write resumption on the destination require a separately authorized active workspace.
 
 The setup race fixture uses two active workspaces and tests that only one format can configure the same work root. It also checks independent setup on an unrelated root and verifies that an explicit CLI workspace and scope override preserves the reported attachment path.
+
+## Run a named QA sandbox
+
+Use 64-bit Ubuntu WSL2 with an existing workspaces directory on Linux ext4.
+Use the repository's Node 26 toolchain with FFI support (26.1.0 or newer) and
+run `npm ci` in the Hive source checkout. Both QA entry points run TypeScript
+directly. Pass `--experimental-ffi` to the Node invocation as shown below.
+The QA tests pass it to their own Node subprocesses. The entry points show
+`--help` before loading FFI. They call the Ubuntu C library for Linux
+descriptor, locking and atomic publication operations.
+[Node FFI](https://nodejs.org/api/ffi.html)
+
+Install Hive from the reviewed source SHA and verify the pinned Dolt archive
+as described above. The [QA runner](../../tools/hive-qa/hive-wsl-qa.ts) copies those
+executables into the named sandbox, records their hashes and reuses them on
+subsequent runs. Run from a WSL process environment that can see the owned
+fixture PID and loopback listener across invocations.
+
+```sh
+qa=/absolute/path/to/hive-system/tools/hive-qa/hive-wsl-qa.ts
+base="$HOME/workspaces"
+node --experimental-ffi "$qa" --workspaces-root "$base" --sandbox first-brief run \
+  --source-sha "$source_sha" --hive-bin "$hive" --dolt-bin "$dolt"
+node --experimental-ffi "$qa" --workspaces-root "$base" --sandbox first-brief status
+node --experimental-ffi "$qa" --workspaces-root "$base" --sandbox first-brief stop
+node --experimental-ffi "$qa" --workspaces-root "$base" --sandbox first-brief run
+```
+
+The runner uses `<base>/hive-qa-sandboxes/<slug>/`. `HIVE_QA_WORKSPACES_ROOT` can set the default base. An optional private `.env` in that sandbox accepts only literal `HIVE_QA_WORK=sample` and `HIVE_QA_PORT=33307` entries. Blank lines and comment lines are allowed. Omit the port for an automatically selected spare loopback port. A bind conflict fails without contacting or stopping the listener. Each sandbox gets its own HOME and XDG directories, synthetic Workspace UUID, Area and Project, and `workspaces/<work>` Git root. The runner passes its environment to child commands only. This does not provide isolation from other processes running as the same UID.
+
+Use the `hive` subcommand **from the assigned session** to run the installed binary in that work root. For an Artifact already published with a valid request-bound decision, an assigned Queen can verify the exact direct Area link and read the brief with:
+
+```sh
+node --experimental-ffi "$qa" --workspaces-root "$base" --sandbox first-brief hive --role queen \
+  artifact show "$artifact_id" --scope "area:$area_id"
+```
+
+The bridge supplies the fixture connection and invokes the selected Hive agent role. It cannot authorize a write. Follow [the Artifact brief procedure](getting-started.md#publish-a-work-brief-and-assign-the-drone) to get approval for the Overlord's exact Markdown bytes and request. An ordinary WSL run alone cannot verify the Orca session's PID and socket access.
+
+`run` leaves a started fixture available. `stop` requires Hive's PID-verified exit. Each command writes private evidence under `evidence/`, with original CLI stdout, stderr and exit status and the nonsecret invocation details. Keep this directory private and inspect or redact the files before sharing them. After a verified stop, `clean` removes the selected sandbox's generated work and runtime data and retains its executables, `.env` and evidence. Incomplete initialization, boot changes with an active launch, unverifiable runtimes and pending writes preserve local state for inspection. Rerun with a new name if the previous fixture needs investigation.
+
+## Run independent local CLI QA
+
+Use a new private directory on WSL ext4 for the workspaces base. The [local QA
+entry point](../../tools/hive-qa/hive-qa.ts) uses the Node and dependency setup
+above, Git, and the verified Linux executables from the
+[installation procedure](#install-from-a-reviewed-revision).
+It does not start an agent or require a model. An ordinary WSL terminal and a
+noninteractive WSL process run the same commands.
+
+Create `$base/config.yml` mode 0600 with the exact approved executables and
+hashes. Relative tool paths are relative to the configuration file. The
+default config path is `~/.config/hive-qa/config.yml`. An explicit
+`--config /absolute/path.yml` selects that one file. Use
+`sha256sum "$hive" "$dolt"` to check the installed executables.
+
+```yaml
+tools:
+  hive: "/path/to/installed/bin/hive"
+  hive_sha256: "<64 hex digits>"
+  hive_source_sha: "<40 hex digits>"
+  dolt: "/path/to/dolt/bin/dolt"
+  dolt_sha256: "<64 hex digits>"
+
+qa:
+  suite: "regression"
+
+results:
+  capacity_mib: 1024
+  private_raw_retention_days: 7
+  shareable_copy_retention_days: 30
+```
+
+Use integer MiB and days for the result limits. Omitted policy keys use the
+shown defaults. The loader rejects duplicate or unknown keys and invalid
+types or units before starting a run. Use a separate results root when
+switching from a TOML configuration file to YAML.
+If an earlier run used a TOML configuration file, use its original checkout,
+configuration, result root, and installed tool paths and digests.
+
+```sh
+base=/absolute/path/to/new/qa-base
+qa=/absolute/path/to/hive-system/tools/hive-qa/hive-qa.ts
+node --experimental-ffi "$qa" list
+node --experimental-ffi "$qa" --workspaces-root "$base" --config "$base/config.yml" \
+  run --suite regression --synthetic-writes </dev/null
+node --experimental-ffi "$qa" --workspaces-root "$base" --config "$base/config.yml" report --history
+node --experimental-ffi "$qa" --workspaces-root "$base" --config "$base/config.yml" report "$run_id"
+```
+
+The opt-in synthetic decisions apply only to the runner's own registered
+fixture. They use Hive's normal request binding and never authorize an
+operator's or agent's work in a real workspace. Omit `--synthetic-writes`
+to keep approval-requiring cases blocked. Use `--case ID[:VARIANT]` to
+select individual [catalog cases](../../tools/hive-qa/src/cases/catalog.yml).
+The catalog selects registered actions and accepts no arbitrary commands.
+
+The runner reserves every A/B slot before starting a fixture. It records and
+holds ownership through all cases and normal cleanup or reconciliation.
+The runner checks capacity for the entire reservation batch before publishing
+any slot. If publication is interrupted, `reconcile RUN` releases that run's
+slots when the durable reservation record proves fixture execution never began.
+Run admission publishes the budget, plan, and original owner together. An
+interrupted admission that never publishes still counts its staging files as
+used bytes and holds no active reservation. For an admitted run that stopped
+before slot publication, reconciliation also verifies that the original owner
+has stopped before releasing the budget.
+Default slots are per-run and removed after verified stop. To retain named
+fixtures, supply `--slot a=local-a --slot b=local-b` for the selected targets.
+Use `clean local-a` only after the run has released its reservation. Named
+fixtures stay in the state verified at the end of each run. Use fresh slots
+for write cases that depend on initial record revisions. Do not run the
+manual sandbox driver against managed names. The lock coordinates supported
+commands on this WSL host. Processes under the same Linux UID can still
+access fixture files.
+
+Results stay private at `<base>/hive-qa-results/runs/<run-id>/`, separately
+from the fixture roots. Use `status RUN` or `report RUN --case ID` for a
+verdict and step paths, and `report --compare RUN1 RUN2` for a comparison.
+The fixed plan and original raw files are the source of truth. View commands
+do not update disk indexes. Logs exclude reader credentials from the
+recorded environment. Keep raw files private. `evidence share RUN --evidence ID`
+publishes a local redacted summary identified by its source evidence ID.
+
+A crashed runner leaves the original reservations in place. Run
+`reconcile RUN` from the ordinary WSL environment that can see the selected
+runtime. It verifies the same generation and request. A verified receipt
+does not change a previous interruption or missing exit status. If the
+installed CLI cannot prove the result, preserve the fixture and evidence.
+
+For an interrupted Issue creation, QA checks whether the original approval
+window covers `invocation.json`'s `started` value, a local timestamp recorded
+before spawning Hive. Hive evaluates approval at its own observation times
+during the write. Receipt verification confirms the exact request's committed
+result and checks that the stored approval was valid when the receipt was
+created. If cleanup removed the original approval file, QA can resume from
+corroborated prior reconciliation evidence.
+
+Fixture removal records the verified stop and exact directory identity
+before moving the directory to a private cleanup path. A directory descriptor
+pins that inode throughout recursive cleanup. A user extended attribute also
+binds the generation across restarts so a reused inode number is insufficient.
+Reconciliation uses the intent and original parent identities to finish cleanup
+or recognize that the original directory is already absent. A replacement keeps the
+reservation unresolved until the original directory can be verified.
+The empty root inode is retained under `.hive-qa-cleanup` outside the sandbox
+collection because Linux removes a directory name rather than a pinned inode.
+Once the earlier run has released its reservations, the allocator can claim
+that exact empty inode for a new generation. Serial runs reuse the holder
+instead of accumulating directories. Concurrent and retained fixtures can
+require more inodes. Unresolved claims and holders from earlier runner
+versions stay outside automatic reuse.
+An older pending cleanup first records a durable binding of the original
+intent, parent identities and generation. On resumption the binding file
+and its exact parent are synchronized before contents can be deleted.
+A missing marker, unverifiable directory or synchronization failure preserves
+the fixture and reservation.
+To reproduce an original case in newly generated fixtures, use
+`run --from RUN --case ID[:VARIANT]` with the same catalog and installation.
+`run --from RUN --failed` selects only completed product failures.
+The runner checks the original catalog bytes, fixture inputs, and installed
+tool identities. The current runner can report runs made with the TOML
+catalog if they used a YAML configuration. To reproduce one, invoke the QA
+CLI from the original checkout with its configuration, result root, and
+installed tools.
+
+Synthetic approvals apply to one invocation. Pass `--synthetic-writes` again
+when reproducing an approval-dependent case, even if the original run used it.
+Without the flag, the follow-up reports that case as `blocked`.
+
+To reproduce failed cases from the original run with synthetic approvals, use
+its run ID as `run_id`.
+
+```sh
+node --experimental-ffi "$qa" --workspaces-root "$base" --config "$base/config.yml" \
+  run --from "$run_id" --failed --synthetic-writes </dev/null
+```
+
+Summaries link the origin and follow-up runs and show prior attempt verdicts
+without counting the same case twice.
+
+Result capacity counts logical bytes of raw files, metadata, staging and
+shared copies. Run reservations and a standing deletion reserve also reduce
+admission capacity. Before spawning a command, the runner reserves space for
+its exit and evidence records. Case verdicts reserve space before the case
+runs. These records and step output leave the run's final verdict, release,
+and cleanup budgets available. If the next command cannot reserve its records
+or its output exceeds the cap, the run records the interruption and keeps its
+slots until reconciliation verifies cleanup. A lower cap applies when all
+commitments fit. Existing expiry dates stay fixed. `evidence prune --preview`
+lists expired and protected files. To remove an eligible original or copy, use
+`evidence prune --apply --evidence ID`. Each deletion requires a durable
+intent, reserved confirmation space and matching file identity. Use
+`evidence reconcile` to inspect an interrupted deletion. An absent file
+without committed deletion evidence is unresolved. Existing manual sandbox
+logs are outside this retention policy.
+
+In a report, `present` means the capture was recorded as complete and
+the original file is still present. The report displays the recorded digest.
+Publishing a new shared copy or applying a prune verifies the current
+original against that digest before using or removing it.
+
+For acceptance, use separate new directories under a disposable WSL ext4
+base with the same tool configuration. Run the lifecycle test from an
+ordinary Ubuntu terminal to exercise both terminal and stdin-closed calls.
+
+```sh
+mkdir "$base/lifecycle" "$base/reuse" "$base/storage" "$base/manual"
+node --experimental-ffi tools/hive-qa/tests/hive-qa-lifecycle.ts --base "$base/lifecycle" --config "$base/config.yml"
+node --experimental-ffi tools/hive-qa/tests/hive-qa-reuse.ts --base "$base/reuse" --config "$base/config.yml"
+HIVE_QA_TEST_BASE="$base/storage" node --experimental-ffi --test tools/hive-qa/tests/hive-qa-storage.ts
+node --experimental-ffi tools/hive-qa/tests/hive-wsl-qa.ts --base "$base/manual" --config "$base/config.yml"
+```
+
+To verify interruption during A/B reservation publication, use a separate
+fresh base and set `capacity_mib: 1` under `results` in its tool configuration.
+
+```sh
+mkdir -m 700 "$base/reservations"
+node --experimental-ffi tools/hive-qa/tests/hive-qa-reservations.ts --base "$base/reservations" --config "$base/small.yml" </dev/null
+```
+
+The reuse test recreates the exact legacy cleanup record layout from commit
+`f4e96807b75d418b505d826e8b53c3ea37269f9e` using synthetic installed Hive data.
+Existing evidence remains in its original format. Reproducing a historical run
+requires the frozen adapters recorded by that run.
