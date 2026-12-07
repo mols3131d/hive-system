@@ -13,7 +13,7 @@ Hive is independent of IDEs, coding-agent runtimes and vendors, model providers,
 
 This repository owns the system and reusable assets. Actual records belong in a separate, user-controlled workspace.
 
-**Status** The Rust CLI provides configuration and context inspection, scoped reads, guarded Issue workflows, private Queen conversation operations and local backup and restore. The optional Hive workflow Skill ships as a Rulesync source for developer dogfooding. Native host acceptance is tracked in [#14](https://github.com/mols3131d/hive-system/issues/14). See [development setup](docs/DEVELOPMENT.md#rust-cli) to build and test the CLI.
+**Status** The Rust CLI provides configuration and context inspection, scoped reads, guarded Issue workflows, private Queen conversation operations and local backup and restore. The optional Hive workflow Skill ships as a Rulesync source for developer dogfooding. Native host acceptance is tracked in [#14](https://github.com/mols3131d/hive-system/issues/14). See [development setup](docs/DEVELOPMENT.md#getting-started) to build and test the CLI.
 
 ## Developer dogfooding
 

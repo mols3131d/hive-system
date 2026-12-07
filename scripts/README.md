@@ -11,7 +11,7 @@ This directory contains project-owned executable helpers only when a native CLI 
 | Run the shared Rulesync `agents-*` tasks from `mise` | [Agent asset manager](manage-agent-assets.ts); `node scripts/manage-agent-assets.ts --help` |
 | Verify the agent asset manager CLI behavior | [Agent asset tests](../tests/scripts/manage-agent-assets.test.ts); `node --test tests/scripts/manage-agent-assets.test.ts` |
 | Generate or check the documentation index | [Index generator](generate-docs-index.ts); `npm run docs:index` or `npm run docs:index:check` |
-| Understand the index format, input metadata and options | [Document indexing](../docs/DEVELOPMENT.md#frontmatter-and-indexing) |
+| Find document metadata and index ownership | [Document indexing](../docs/DEVELOPMENT.md#frontmatter-and-indexing) |
 | Modify a script or introduce new automation | [Script maintenance](../docs/DEVELOPMENT.md#development-practices) |
 | Verify the index generator's behavior | [Generator tests](../tests/scripts/generate-docs-index.test.ts); `npm run test:docs` |
 
