@@ -1,6 +1,5 @@
-import fs from "node:fs";
 import { release } from "node:os";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import {
   type Case,
   Cases,
@@ -11,12 +10,10 @@ import {
   type Target,
 } from "../cases/cases.ts";
 import {
-  digest,
   equal,
   identity,
   info,
   key,
-  names,
   now,
   privateDir,
   readJson,
@@ -36,7 +33,7 @@ import {
   selectOrigin,
 } from "../results/read-run.ts";
 import { Recorder } from "../results/record.ts";
-import type { Evidence, Store, Tools } from "../results/store.ts";
+import type { Store, Tools } from "../results/store.ts";
 import { SEED, slug } from "../sandbox/sandbox.ts";
 import { finishCleanup, intentPath } from "./cleanup.ts";
 import { EXTRA, Fixture, type Fixtures, verifyTools } from "./fixture.ts";
@@ -613,30 +610,10 @@ export async function reconcile(
       .flatMap((plan) => attempts(folder, plan).map((path) => ({ path, plan })))
       .filter(({ path }) => info(join(path, "attempt.json")));
     for (const { path } of paths) {
-      for (const name of names(join(path, "steps"))) {
-        const step = join(path, "steps", name);
-        const metadata = join(step, "evidence.json");
-        if (info(metadata)) continue;
-        const published = now();
-        const raw = ["stdout", "stderr"]
-          .map((name) => join(step, name))
-          .filter((file) => info(file)?.isFile())
-          .map(
-            (file): Evidence => ({
-              id: key(),
-              path: relative(folder, file),
-              grade: "private_raw",
-              producer: "subprocess",
-              length: fs.lstatSync(file).size,
-              sha256: digest(file),
-              complete: false,
-              missing_reason: "completion not observed",
-              published,
-              expires: published + manifest.policy.private_raw_seconds,
-            }),
-          );
-        if (raw.length) store.put(metadata, raw, run, true);
-      }
+      recorder.registerInterruptedOutput(
+        path,
+        manifest.policy.private_raw_seconds,
+      );
       const result = join(path, "result.json");
       if (!info(result))
         store.put(

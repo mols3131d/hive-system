@@ -21,6 +21,28 @@ import type { Capture, CommandResult } from "../platform/runtime.ts";
 import { runDir } from "./read-run.ts";
 import type { Evidence, Store } from "./store.ts";
 
+const outputs = ["stdout", "stderr"] as const;
+
+function outputEvidence(
+  root: string,
+  path: string,
+  published: number,
+  retention: number,
+): Evidence {
+  const length = fs.lstatSync(path).size;
+  const sha256 = digest(path);
+  return {
+    id: key(),
+    path: relative(root, path),
+    grade: "private_raw",
+    producer: "subprocess",
+    length,
+    sha256,
+    published,
+    expires: published + retention,
+  };
+}
+
 export class Recorder {
   readonly store: Store;
   readonly run: string;
@@ -44,6 +66,27 @@ export class Recorder {
     this.essential = essential;
     this.timeout = timeout;
     this.count = names(this.steps).length;
+  }
+
+  registerInterruptedOutput(attempt: string, retention: number): void {
+    const steps = join(attempt, "steps");
+    for (const name of names(steps)) {
+      const step = join(steps, name);
+      const metadata = join(step, "evidence.json");
+      if (info(metadata)) continue;
+      const published = now();
+      const items = outputs
+        .map((output) => join(step, output))
+        .filter((path) => info(path)?.isFile())
+        .map(
+          (path): Evidence => ({
+            ...outputEvidence(this.root, path, published, retention),
+            complete: false,
+            missing_reason: "completion not observed",
+          }),
+        );
+      if (items.length) this.store.put(metadata, items, this.run, true);
+    }
   }
 
   readonly capture: Capture = async (name, argv, cwd, env, credentials) => {
@@ -133,28 +176,21 @@ export class Recorder {
     const retention = readJson(join(this.root, "manifest.json")).policy
       .private_raw_seconds;
     const items: Evidence[] = [];
-    for (const output of ["stdout", "stderr"] as const) {
+    for (const output of outputs) {
       const path = join(step, output);
       if (!info(path)?.isFile()) {
         collection ??= `${output} evidence is missing`;
         continue;
       }
       try {
-        const length = fs.lstatSync(path).size;
-        const sha256 = digest(path);
-        if (length !== bytes[output].length || sha256 !== hash(bytes[output])) {
+        const item = outputEvidence(this.root, path, finished, retention);
+        if (
+          item.length !== bytes[output].length ||
+          item.sha256 !== hash(bytes[output])
+        ) {
           collection ??= `${output} evidence differs from the bytes captured from the process`;
         }
-        items.push({
-          id: key(),
-          path: relative(this.root, path),
-          grade: "private_raw",
-          producer: "subprocess",
-          length,
-          sha256,
-          published: finished,
-          expires: finished + retention,
-        });
+        items.push(item);
       } catch (error) {
         collection ??= `${output} evidence verification: ${message(error)}`;
       }

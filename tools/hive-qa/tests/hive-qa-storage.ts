@@ -479,7 +479,9 @@ test("a crashed command's staged exit and pending evidence keep their space", (t
         return rename(...args);
       };
       await new Recorder(store, ${JSON.stringify(run)}, ${JSON.stringify(folder)})
-        .capture("crash", ["/bin/true"], ${JSON.stringify(folder)}, {});
+        .capture("crash", [process.execPath, "-e",
+          'process.stdout.write("output"); process.stderr.write("diagnostic");'
+        ], ${JSON.stringify(folder)}, {});
     `),
     { encoding: "utf8" },
   );
@@ -501,7 +503,34 @@ test("a crashed command's staged exit and pending evidence keep their space", (t
     () => reopened.put(join(folder, "would-steal.json"), padding(8192), run),
     /capacity exhausted/,
   );
-  reopened.put(join(step, "evidence.json"), [], run, true);
+  const recorder = new Recorder(reopened, run, folder, true);
+  const retention = readJson(join(folder, "manifest.json")).policy
+    .private_raw_seconds;
+  recorder.registerInterruptedOutput(folder, retention);
+  const metadata = join(step, "evidence.json");
+  const saved = fs.readFileSync(metadata);
+  const items = readJson<Evidence[]>(metadata);
+  assert.equal(items.length, 2);
+  for (const [i, [output, expected]] of [
+    ["stdout", "output"],
+    ["stderr", "diagnostic"],
+  ].entries()) {
+    const { id, published, ...item } = items[i];
+    assert.match(id, /^[a-f0-9]{32}$/);
+    assert.deepEqual(item, {
+      path: `steps/001-crash/${output}`,
+      grade: "private_raw",
+      producer: "subprocess",
+      length: Buffer.byteLength(expected),
+      sha256: hash(expected),
+      expires: published + retention,
+      complete: false,
+      missing_reason: "completion not observed",
+    });
+    assert.equal(fs.readFileSync(join(step, output), "utf8"), expected);
+  }
+  recorder.registerInterruptedOutput(folder, retention);
+  assert.deepEqual(fs.readFileSync(metadata), saved);
   const after = reopened.capacity();
   assert.ok(after.used + after.run_reserved + after.retention_reserved <= MIB);
   assert.ok(!info(join(step, "exit.json")));
