@@ -1,0 +1,552 @@
+import { join } from "node:path";
+import {
+  type Case,
+  Cases,
+  ProductFailure,
+  type Target,
+} from "../cases/cases.ts";
+import {
+  identity,
+  info,
+  key,
+  now,
+  privateDir,
+  readJson,
+  syncDir,
+} from "../platform/files.ts";
+import { message, ownerAlive, QAError } from "../platform/linux.ts";
+import {
+  attemptNumber,
+  attempts,
+  type CaseOutcome,
+  caseDir,
+  nameCase,
+  runDir,
+  type Slots,
+} from "../results/read-run.ts";
+import { Recorder } from "../results/record.ts";
+import type { Store, Tools } from "../results/store.ts";
+import { SEED, slug } from "../sandbox/sandbox.ts";
+import { finishCleanup, intentPath } from "./cleanup.ts";
+import { EXTRA, Fixture, type Fixtures, verifyTools } from "./fixture.ts";
+import {
+  createCleanPlan,
+  createPlan,
+  type Plan,
+  type RunOptions,
+} from "./plan.ts";
+import { recoverWrites } from "./recover-writes.ts";
+import { type Reservation, Reservations } from "./reservations.ts";
+
+const fixtureSources = { baseSeed: SEED, extraSeed: EXTRA, slug };
+const slotEntries = (slots: Slots) =>
+  Object.entries(slots) as [Target, string][];
+
+async function setupFixtures(
+  base: string,
+  store: Store,
+  run: string,
+  folder: string,
+  manifest: Plan,
+  reservation: Reservations,
+  tools: Tools,
+): Promise<Fixtures> {
+  const recorder = new Recorder(
+    store,
+    run,
+    privateDir(join(folder, "environment"), true),
+    false,
+    120,
+  );
+  const fixtures: Fixtures = {};
+  for (const [target, name] of slotEntries(manifest.slots))
+    fixtures[target] = new Fixture(base, name, recorder.capture, reservation);
+  const all = Object.values(fixtures);
+  if (
+    new Set(all.map((fixture) => JSON.stringify(identity(fixture.root))))
+      .size !== all.length
+  ) {
+    throw new QAError(
+      "Two named targets resolved to the same directory identity.",
+    );
+  }
+  for (const fixture of all) {
+    if (fixture.qa.meta.phase !== "empty") {
+      fixture.verify(tools);
+      await fixture.qa.assertStopped();
+    }
+  }
+  for (const fixture of all) await fixture.prepare(tools);
+  if (
+    new Set(all.map((fixture) => fixture.qa.meta.workspace_id)).size !==
+    all.length
+  ) {
+    throw new QAError(
+      "Two named targets resolved to the same workspace or storage identity.",
+    );
+  }
+  store.put(
+    join(folder, "bindings.json"),
+    Object.fromEntries(
+      Object.entries(fixtures).map(([target, fixture]) => [
+        target,
+        {
+          ...readJson(reservation.paths[fixture.slug]),
+          tools: fixture.qa.meta.tool_versions,
+        },
+      ]),
+    ),
+    run,
+  );
+  return fixtures;
+}
+
+async function executeCase(
+  store: Store,
+  run: string,
+  folder: string,
+  manifest: Plan,
+  plan: Case,
+  fixtures: Fixtures,
+): Promise<[string, CaseOutcome]> {
+  if (plan.requires_approval && !manifest.synthetic_writes) {
+    const path = caseDir(folder, plan);
+    return [
+      path,
+      {
+        verdict: "blocked",
+        reason:
+          "Requires explicit --synthetic-writes for the synthetic approval.",
+      },
+    ];
+  }
+  const number = Math.max(0, ...attempts(folder, plan).map(attemptNumber)) + 1;
+  const path = join(
+    caseDir(folder, plan),
+    `attempt-${String(number).padStart(4, "0")}`,
+  );
+  store.startAttempt(
+    path,
+    {
+      case: plan.case,
+      variant: plan.variant,
+      definition_sha256: plan.definition_sha256,
+      number,
+      started: now(),
+    },
+    run,
+  );
+  const recorder = new Recorder(store, run, path, false, plan.timeout_seconds);
+  try {
+    await new Cases({
+      target: (name) => {
+        const fixture = fixtures[name as Target];
+        if (!fixture)
+          throw new QAError(`The run has no fixture for target ${name}.`);
+        return fixture.forCase(recorder.capture);
+      },
+      recordWrite: (intent) =>
+        store.put(join(path, "write-intent.json"), intent, run),
+    }).runAction(plan.action, plan.variant);
+    return [
+      path,
+      {
+        verdict: "passed",
+        reason: "All action assertions and mandatory raw steps completed.",
+        assertions: plan.assertions.map((name) => ({ name, status: "passed" })),
+      },
+    ];
+  } catch (error) {
+    return [
+      path,
+      {
+        verdict: error instanceof ProductFailure ? "failed" : "error",
+        reason: message(error).slice(0, 1000),
+      },
+    ];
+  }
+}
+
+export const caseExecution = { execute: executeCase };
+
+async function cleanupFixtures(
+  base: string,
+  store: Store,
+  run: string,
+  folder: string,
+  fixtures: Fixtures,
+  manifest: Plan,
+  reservation: Reservations,
+) {
+  const recorder = new Recorder(
+    store,
+    run,
+    privateDir(join(folder, "cleanup"), true),
+    true,
+  );
+  for (const [target] of slotEntries(manifest.slots)) {
+    await finishCleanup(
+      base,
+      store,
+      folder,
+      reservation,
+      target,
+      !manifest.persistent.includes(target),
+      fixtures[target],
+      recorder.capture,
+    );
+  }
+}
+
+function endRun(
+  store: Store,
+  run: string,
+  folder: string,
+  outcome: { state: string; reason?: string; reconciled?: boolean },
+  releaseReason?: "execution-not-started",
+) {
+  const result = join(folder, "result.json");
+  if (!info(result))
+    store.put(
+      result,
+      { ...outcome, reason: outcome.reason?.slice(0, 1000), finished: now() },
+      run,
+      true,
+    );
+  store.put(
+    join(folder, "released.json"),
+    { timestamp: now(), reason: releaseReason },
+    run,
+    true,
+  );
+}
+
+function recordInterruption(
+  store: Store,
+  run: string,
+  folder: string,
+  reason: string,
+) {
+  const path = join(folder, "interrupted.json");
+  if (!info(path))
+    store.put(
+      path,
+      { state: "interrupted", reason: reason.slice(0, 1000), finished: now() },
+      run,
+      true,
+    );
+}
+
+export async function runPlan(
+  args: RunOptions,
+  base: string,
+  store: Store,
+  tools: Partial<Tools>,
+  defaults: { suite?: string },
+): Promise<number> {
+  const manifest = createPlan(args, store, tools, defaults, fixtureSources);
+  const run = manifest.run;
+  const reservation = new Reservations(store, base, manifest.slots, run);
+  const folder = store.startRun(
+    run,
+    (policy) => ({ ...manifest, policy }),
+    reservation.initialPublication(manifest.owner),
+  );
+  console.log(`Run ${run}`);
+  try {
+    const unlock = reservation.acquire();
+    try {
+      const verified = verifyTools(tools);
+      for (const name of Object.values(manifest.slots)) {
+        const candidate = join(base, "hive-qa-sandboxes", name);
+        if (
+          info(candidate) &&
+          !info(join(candidate, ".managed-qa.json"))?.isFile()
+        ) {
+          throw new QAError(`Refusing to adopt the existing sandbox ${name}.`);
+        }
+      }
+      try {
+        reservation.claim();
+        const fixtures = await setupFixtures(
+          base,
+          store,
+          run,
+          folder,
+          manifest,
+          reservation,
+          verified,
+        );
+        const verdicts: string[] = [];
+        for (const plan of manifest.cases) {
+          const [path, outcome] = await caseExecution.execute(
+            store,
+            run,
+            folder,
+            manifest,
+            plan,
+            fixtures,
+          );
+          store.putVerdict(path, { ...outcome, finished: now() }, run);
+          verdicts.push(outcome.verdict);
+          if (outcome.verdict === "error") {
+            throw new QAError(
+              "An attempt has an evidence or runtime error; preserve its targets for reconciliation.",
+            );
+          }
+        }
+        await cleanupFixtures(
+          base,
+          store,
+          run,
+          folder,
+          fixtures,
+          manifest,
+          reservation,
+        );
+        endRun(store, run, folder, { state: "completed" });
+        return verdicts.every((verdict) =>
+          ["passed", "skipped"].includes(verdict),
+        )
+          ? 0
+          : 1;
+      } catch (error) {
+        if (reservation.verifyUnstarted(manifest.owner) === "prepared")
+          throw error;
+        recordInterruption(store, run, folder, message(error));
+        console.error(`${run} interrupted: ${message(error)}`);
+        return 1;
+      }
+    } finally {
+      unlock();
+    }
+  } catch (error) {
+    if (reservation.verifyUnstarted(manifest.owner) !== "prepared") throw error;
+    endRun(store, run, folder, { state: "blocked", reason: message(error) });
+    console.error(`${run} blocked: ${message(error)}`);
+    return 1;
+  }
+}
+
+export async function cleanSlot(
+  base: string,
+  store: Store,
+  name: string,
+  tools: Partial<Tools>,
+) {
+  const manifest = createCleanPlan(name, tools, fixtureSources);
+  const { run, slots } = manifest;
+  const reservation = new Reservations(store, base, slots, run);
+  const folder = store.startRun(
+    run,
+    (policy) => ({ ...manifest, policy }),
+    reservation.initialPublication(manifest.owner),
+  );
+  try {
+    const unlock = reservation.acquire();
+    try {
+      const recorder = new Recorder(
+        store,
+        run,
+        privateDir(join(folder, "cleanup"), true),
+        true,
+      );
+      const fixture = new Fixture(
+        base,
+        name,
+        recorder.capture,
+        reservation,
+        true,
+      );
+      fixture.verify(tools);
+      if (fixture.qa.meta.phase !== "stopped")
+        throw new QAError(
+          "Explicit clean requires an already stopped managed sandbox.",
+        );
+      try {
+        reservation.claim();
+        fixture.bind();
+        await cleanupFixtures(
+          base,
+          store,
+          run,
+          folder,
+          { a: fixture },
+          manifest,
+          reservation,
+        );
+        endRun(store, run, folder, { state: "completed" });
+      } catch (error) {
+        if (reservation.verifyUnstarted(manifest.owner) !== "prepared")
+          recordInterruption(store, run, folder, message(error));
+        throw error;
+      }
+    } finally {
+      unlock();
+    }
+  } catch (error) {
+    if (reservation.verifyUnstarted(manifest.owner) === "prepared")
+      endRun(store, run, folder, { state: "blocked", reason: message(error) });
+    throw error;
+  }
+  return { run, cleaned: name };
+}
+
+export async function reconcile(
+  base: string,
+  store: Store,
+  run: string,
+): Promise<number> {
+  const [folder, manifest] = runDir(store, run);
+  if (manifest.run !== run)
+    throw new QAError("Run manifest does not match its directory.");
+  function alreadyReleased(): boolean {
+    const state = store.releaseStatus(run);
+    if (state === "absent") return false;
+    if (state === "unverified")
+      throw new QAError(
+        "Cannot verify the original release record. Its reservations and evidence remain protected.",
+      );
+    if (state === "execution-not-started") {
+      syncDir(folder);
+      console.log("[]");
+      return true;
+    }
+    throw new QAError("The original reservations have already been released.");
+  }
+  if (alreadyReleased()) return 0;
+  const reservation = new Reservations(store, base, manifest.slots, run);
+  const unlock = reservation.acquire();
+  try {
+    if (alreadyReleased()) return 0;
+    const phase = reservation.verifyUnstarted(manifest.owner);
+    if (phase) {
+      // The prepared run is already visible while its owner acquires slots.
+      if (phase === "prepared" && ownerAlive(manifest.owner) !== false)
+        throw new QAError(
+          "Cannot prove the prepared run's original owner has stopped.",
+        );
+      syncDir(store.runs);
+      const reason =
+        "Reservation preparation was interrupted before fixture execution.";
+      recordInterruption(store, run, folder, reason);
+      endRun(
+        store,
+        run,
+        folder,
+        { state: "interrupted", reason, reconciled: true },
+        "execution-not-started",
+      );
+      console.log("[]");
+      return 0;
+    }
+    reservation.requireClaims();
+    const directory = privateDir(join(folder, "reconciliation"), true);
+    const attempt = privateDir(join(directory, key()), true);
+    const recorder = new Recorder(store, run, attempt, true);
+    const fixtures: Fixtures = {};
+    const bindings: Partial<Record<Target, Reservation>> = {};
+    for (const [target, slot] of slotEntries(manifest.slots)) {
+      const original = readJson<Reservation>(reservation.paths[slot]);
+      bindings[target] = original;
+      const root = join(base, "hive-qa-sandboxes", slot);
+      if (info(intentPath(folder, target))?.isFile() && !info(root)) continue;
+      const fixture = new Fixture(
+        base,
+        slot,
+        recorder.capture,
+        reservation,
+        true,
+      );
+      fixture.reconcileBinding(original);
+      fixture.verify(manifest.tools);
+      fixtures[target] = fixture;
+    }
+    recordInterruption(
+      store,
+      run,
+      folder,
+      "Original runner released its lock without a result.",
+    );
+    const paths = manifest.cases
+      .flatMap((plan) => attempts(folder, plan).map((path) => ({ path, plan })))
+      .filter(({ path }) => info(join(path, "attempt.json")));
+    for (const { path } of paths) {
+      recorder.registerInterruptedOutput(
+        path,
+        manifest.policy.private_raw_seconds,
+      );
+      const result = join(path, "result.json");
+      if (!info(result))
+        store.put(
+          result,
+          {
+            verdict: "error",
+            finished: now(),
+            reason: "Interrupted attempt; original exit observation retained.",
+          },
+          run,
+          true,
+        );
+    }
+    const results = await recoverWrites({
+      base,
+      folder,
+      directory,
+      manifest,
+      fixtures,
+      bindings,
+      paths,
+    });
+    store.put(
+      join(attempt, "result.json"),
+      { observed: now(), writes: results },
+      run,
+      true,
+    );
+    if (results.some((item) => item.state === "unresolved")) {
+      console.log(JSON.stringify(results, null, 2));
+      return 1;
+    }
+    await cleanupFixtures(
+      base,
+      store,
+      run,
+      folder,
+      fixtures,
+      manifest,
+      reservation,
+    );
+    endRun(store, run, folder, { state: "interrupted", reconciled: true });
+    console.log(JSON.stringify(results, null, 2));
+    return 0;
+  } finally {
+    unlock();
+  }
+}
+
+export function triage(
+  store: Store,
+  run: string,
+  name: string,
+  reason: string,
+  assigned: string,
+  followUp?: string,
+): string {
+  const [folder, manifest] = runDir(store, run);
+  if (
+    !manifest.cases.some(
+      (plan) => name === plan.case || name === nameCase(plan),
+    )
+  )
+    throw new QAError("Triage case is not in the original plan.");
+  const path = join(privateDir(join(folder, "triage"), true), `${key()}.json`);
+  store.put(path, {
+    case: name,
+    owner: assigned.slice(0, 240),
+    reason: reason.slice(0, 1800),
+    follow_up: followUp ?? null,
+    timestamp: now(),
+  });
+  return path;
+}

@@ -19,7 +19,7 @@ Use existing tools where possible; provision only missing prerequisites for the 
 - Keep component responsibilities, dependencies and data flow visible. Preserve independent change and verification boundaries; address root causes with the smallest sufficient change. Avoid speculative abstractions.
 - Keep source and test paths predictably related without duplicating tests solely to mirror a tree.
 - Prefer native commands or short tasks to custom scripts. Define automation interfaces and side effects; keep validation read-only and preserve existing consumers. See [scripts/](../scripts/README.md).
-- Verify affected behavior using the relevant checks. For installed CLI verification, use reviewed Hive/Dolt binaries and disposable synthetic workspaces. See [CLI verification](guides/cli-verification.md) and [WSL2](guides/wsl2.md).
+- Verify affected behavior using the relevant checks. For installed CLI verification, use reviewed Hive/Dolt binaries and disposable synthetic workspaces. See [CLI verification](guides/cli-verification.md), [WSL2](guides/wsl2.md) and the [Hive QA tool](../tools/hive-qa/README.md).
 
 ### Git and collaboration
 
