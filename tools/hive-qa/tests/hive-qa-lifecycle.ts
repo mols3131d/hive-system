@@ -375,6 +375,66 @@ assert.ok(
 );
 invoke("reconcile-partial-capture", ["reconcile", broken]);
 
+const malformedRead = runKey(
+  invoke(
+    "complete-malformed-read",
+    [...partial, "--case", "cli.scope.saved:a"],
+    {
+      expected: 1,
+      hook: `
+        const append = Store.prototype.append;
+        Store.prototype.append = function(fd, chunk, ...args) {
+          const path = fs.readlinkSync('/proc/self/fd/' + fd);
+          if (path.includes('/cases/cli.scope.partial/') && path.endsWith('-issue-saved/stdout')) {
+            chunk[0] = 0x21;
+          }
+          return append.call(this, fd, chunk, ...args);
+        };
+      `,
+    },
+  ),
+);
+const malformedReport = report("complete-malformed-read-report", malformedRead);
+assert.equal(malformedReport.released, true);
+assert.deepEqual(
+  malformedReport.cases
+    .map(({ verdict }: { verdict: string }) => verdict)
+    .sort(),
+  ["failed", "passed"],
+);
+const malformed = malformedReport.cases.find(
+  ({ case: name }: { case: string }) => name === "cli.scope.partial",
+);
+assert.match(malformed.reason, /no valid JSON/);
+assert.equal(malformed.steps[0].exit.process_exit, 0);
+assert.equal(malformed.steps[0].exit.collection_error, null);
+assert.ok(
+  malformed.steps[0].evidence.every(
+    ({ complete }: { complete: boolean }) => complete,
+  ),
+);
+const malformedRetry = runKey(
+  invoke("complete-malformed-read-retry", [
+    "run",
+    "--from",
+    malformedRead,
+    "--failed",
+  ]),
+);
+const retryReport = report(
+  "complete-malformed-read-retry-report",
+  malformedRetry,
+);
+assert.deepEqual(
+  retryReport.cases.map(
+    ({ case: name, verdict }: { case: string; verdict: string }) => [
+      name,
+      verdict,
+    ],
+  ),
+  [["cli.scope.partial", "passed"]],
+);
+
 const productFailure = `
   const action = Cases.prototype.runAction;
   async function fail(...args) {

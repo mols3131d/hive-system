@@ -184,10 +184,12 @@ export class Fixture {
       credentials,
       explicit = false,
       expected = 0,
+      caseRead = false,
     }: {
       credentials?: NodeJS.ProcessEnv;
       explicit?: boolean;
       expected?: number | null;
+      caseRead?: boolean;
     } = {},
   ): Promise<Product> {
     const target = explicit
@@ -204,10 +206,11 @@ export class Fixture {
     try {
       result = JSON.parse(stdout.toString("utf8"));
     } catch (error) {
-      throw new QAError(
-        `${step}: installed Hive returned no valid JSON (exit ${code}).`,
-        { cause: error },
-      );
+      const reason = `${step}: installed Hive returned no valid JSON (exit ${code}).`;
+      // The recorder rejects failed capture and unobserved exits before here.
+      if (caseRead && code >= 0)
+        throw new ProductFailure(reason, { cause: error });
+      throw new QAError(reason, { cause: error });
     }
     if (
       expected !== null &&
@@ -227,7 +230,13 @@ export class Fixture {
     return {
       slug: this.slug,
       records: { ...this.qa.fixture },
-      cli: (step, args, expected) => this.cli(step, args, { expected }),
+      cli: (step, args, expected) =>
+        this.cli(step, args, {
+          expected,
+          caseRead: ["issue show", "artifact show", "artifact list"].includes(
+            args.slice(0, 2).join(" "),
+          ),
+        }),
       targetArgs: () => this.qa.target(),
       takeSnapshot: (name) => this.takeSnapshot(name),
       writeArgs: (kind, request, allow) => this.writeArgs(kind, request, allow),
