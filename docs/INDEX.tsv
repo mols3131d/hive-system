@@ -1,5 +1,6 @@
 path	description
+DEVELOPMENT.md	Read before changing Hive code, tests, development tools, agent assets or documentation.
+GOAL.md	Use when defining project outcomes, requirements, scope, non-goals and acceptance criteria.
+POLICIES.md	Find shared Hive workspace operating contracts and system-wide policy boundaries.
 architecture/	Use when locating component boundaries, design decisions, dependencies or technical tradeoffs.
-goal/	Use when defining project outcomes, requirements, scope, non-goals and acceptance criteria.
 guides/	Choose Hive installation, workspace workflows, product-specific verification and inherited project setup procedures.
-policies/	Find shared Hive workspace operating contracts and system-wide policy boundaries.
