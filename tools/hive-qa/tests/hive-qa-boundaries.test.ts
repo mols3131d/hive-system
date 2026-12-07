@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import ts from "typescript";
 
 // The production import policy lives here. Integration tests may inject
@@ -97,6 +98,7 @@ function dependencies(path: string): Dependency[] {
     });
   }
   function visit(node: ts.Node) {
+    // Inline type specifiers erase names but leave the module load intact.
     if (ts.isImportDeclaration(node)) {
       const clause = node.importClause;
       const binding = clause?.namedBindings;
@@ -108,15 +110,7 @@ function dependencies(path: string): Dependency[] {
           : binding
             ? ["*"]
             : [];
-      const typeOnly = Boolean(
-        clause?.isTypeOnly ||
-          (binding &&
-            ts.isNamedImports(binding) &&
-            binding.elements.length &&
-            !names.length &&
-            !clause?.name),
-      );
-      record(node, node.moduleSpecifier, typeOnly, [
+      record(node, node.moduleSpecifier, Boolean(clause?.isTypeOnly), [
         ...(clause?.name ? ["default"] : []),
         ...names,
       ]);
@@ -127,12 +121,7 @@ function dependencies(path: string): Dependency[] {
               .filter((element) => !element.isTypeOnly)
               .map((element) => element.propertyName?.text ?? element.name.text)
           : ["*"];
-      record(
-        node,
-        node.moduleSpecifier,
-        node.isTypeOnly || !names.length,
-        names,
-      );
+      record(node, node.moduleSpecifier, node.isTypeOnly, names);
     } else if (
       ts.isImportEqualsDeclaration(node) &&
       ts.isExternalModuleReference(node.moduleReference)
@@ -298,21 +287,27 @@ test("production QA imports obey the component boundaries", () => {
   assert.deepEqual(inspect(root), []);
 });
 
-test("type links pass and unsafe imports fail with source, line, and target", (t) => {
+function boundaryFixture(t: TestContext) {
   const root = fs.mkdtempSync(join(tmpdir(), "hive-qa-boundaries-"));
   t.after(() => fs.rmSync(root, { recursive: true }));
   const write = (name: string, source: string) => {
     const path = join(root, name);
     fs.mkdirSync(dirname(path), { recursive: true });
     fs.writeFileSync(path, source);
+    return path;
   };
+  return { root, write };
+}
+
+test("type links pass and unsafe imports fail with source, line, and target", (t) => {
+  const { root, write } = boundaryFixture(t);
   write(
     "src/results/read-run.ts",
     'import type { Case } from "../cases/cases.ts"; export type Report = Case;',
   );
   write(
     "src/cases/cases.ts",
-    'import { readFileSync } from "node:fs"; export type Case = string; export { readFileSync };',
+    'import { readFileSync, type PathLike } from "node:fs"; export type Case = PathLike; export { readFileSync };',
   );
   write(
     "src/reporting/report.ts",
@@ -357,4 +352,82 @@ test("type links pass and unsafe imports fail with source, line, and target", (t
     faults,
     /src\/execution\/\w+.ts:1 -> src\/execution\/\w+.ts: value import cycle/,
   );
+});
+
+test("only declaration-level type links skip module evaluation", async (t) => {
+  const { root, write } = boundaryFixture(t);
+  write("package.json", '{"type":"module"}');
+  write(
+    "src/results/read-run.ts",
+    'console.log("read-run evaluated"); export type Report = string; export const revision = 1;',
+  );
+  const target = '"../results/read-run.ts"';
+  const samples = [
+    {
+      name: "import type declaration",
+      source: `import type { Report } from ${target}; export type Row = Report;`,
+      evaluates: false,
+    },
+    {
+      name: "export type declaration",
+      source: `export type { Report } from ${target};`,
+      evaluates: false,
+    },
+    {
+      name: "inline type import",
+      source: `import { type Report } from ${target}; export type Row = Report;`,
+      evaluates: true,
+    },
+    {
+      name: "inline type re-export",
+      source: `export { type Report } from ${target};`,
+      evaluates: true,
+    },
+    {
+      name: "mixed import",
+      source: `import { revision, type Report } from ${target}; export { revision }; export type Row = Report;`,
+      evaluates: true,
+    },
+    {
+      name: "mixed re-export",
+      source: `export { type Report, revision } from ${target};`,
+      evaluates: true,
+    },
+  ];
+  for (const { name, source, evaluates } of samples) {
+    await t.test(name, (sample) => {
+      const report = write("src/reporting/report.ts", source);
+      const child = spawnSync(process.execPath, [report], { encoding: "utf8" });
+      assert.ifError(child.error);
+      assert.equal(child.status, 0, child.stderr);
+      assert.equal(child.stdout, evaluates ? "read-run evaluated\n" : "");
+      sample.diagnostic(
+        `Node ${process.version}: target ${child.stdout ? "evaluated" : "skipped"}`,
+      );
+      assert.deepEqual(
+        inspect(root),
+        evaluates
+          ? [
+              "src/reporting/report.ts:1 -> ../results/read-run.ts: forbidden component direction",
+            ]
+          : [],
+      );
+    });
+  }
+});
+
+test("inline type import and re-export close value cycles", (t) => {
+  const { root, write } = boundaryFixture(t);
+  write("src/execution/b.ts", 'import "./a.ts"; export type B = string;');
+  write("src/execution/a.ts", 'import type { B } from "./b.ts";');
+  assert.deepEqual(inspect(root), []);
+  for (const source of [
+    'import { type B } from "./b.ts";',
+    'export { type B } from "./b.ts";',
+  ]) {
+    write("src/execution/a.ts", source);
+    const faults = inspect(root);
+    assert.equal(faults.length, 1, source);
+    assert.match(faults[0], /value import cycle/);
+  }
 });
