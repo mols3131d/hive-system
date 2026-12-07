@@ -60,7 +60,10 @@ export const attempts = (folder: string, plan: Case) =>
     .filter(attemptNumber)
     .sort((a, b) => attemptNumber(a) - attemptNumber(b));
 
-type RunReader = Pick<Store, "runs" | "retention" | "deletionRecords">;
+type RunReader = Pick<
+  Store,
+  "runs" | "retention" | "deletionRecords" | "isReleased"
+>;
 
 export function runDir(
   store: Pick<RunReader, "runs">,
@@ -277,7 +280,7 @@ export function readRun(
     origin,
     follow_ups: links.get(run) ?? [],
     bindings: info(bindings) ? readJson(bindings) : {},
-    released: !!info(join(folder, "released.json")),
+    released: store.isReleased(run),
     reconciliation: names(join(folder, "reconciliation"))
       .map((name) => join("reconciliation", name, "result.json"))
       .filter((path) => info(join(folder, path))?.isFile()),

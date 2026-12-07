@@ -681,10 +681,14 @@ export async function reconcile(
   const [folder, manifest] = runDir(store, run);
   if (manifest.run !== run)
     throw new QAError("Run manifest does not match its directory.");
-  const released = join(folder, "released.json");
   function alreadyReleased(): boolean {
-    if (!info(released)) return false;
-    if (readJson(released).reason === "execution-not-started") {
+    const state = store.releaseStatus(run);
+    if (state === "absent") return false;
+    if (state === "unverified")
+      throw new QAError(
+        "Cannot verify the original release record. Its reservations and evidence remain protected.",
+      );
+    if (state === "execution-not-started") {
       syncDir(folder);
       console.log("[]");
       return true;

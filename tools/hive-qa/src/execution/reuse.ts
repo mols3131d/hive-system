@@ -98,11 +98,7 @@ export function createManagedSlot(
       const [, run, target] = match;
       const folder = join(store.runs, run);
       const record = join(folder, "cleanup", `${target}.json`);
-      if (
-        !info(join(folder, "released.json"))?.isFile() ||
-        !info(record)?.isFile()
-      )
-        continue;
+      if (!store.isReleased(run) || !info(record)?.isFile()) continue;
       const claim = readJson<Confirmation>(record);
       if (
         claim.reusable !== true ||

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { isMap, isScalar, LineCounter, parseDocument } from "yaml";
+import { directory } from "../platform/directory.ts";
 import {
   acquireLock,
   canonical,
@@ -63,6 +64,11 @@ const CLEANUP_RESERVE = FINISH_RESERVE - RECOVERY_RESERVE - TERMINAL_RESERVE;
 // evidence paths. The reservation covers the temporary name until rename.
 const STEP_RECORDS = { "exit.json": 4096, "evidence.json": 8192 };
 const ATTEMPT_RECORDS = { "result.json": 8192 };
+type ReleaseStatus =
+  | "absent"
+  | "unverified"
+  | "released"
+  | "execution-not-started";
 
 export interface Policy {
   schema: number;
@@ -404,12 +410,81 @@ export class Store {
     return effective;
   }
 
+  releaseStatus(run: string): ReleaseStatus {
+    try {
+      using folder = directory(join(this.runs, identifier(run)));
+      let fd: number;
+      try {
+        fd = openAt(
+          "released.json",
+          O_RDONLY | O_NOFOLLOW | O_NONBLOCK,
+          folder.fd,
+        );
+      } catch (error) {
+        return errorCode(error) === "ENOENT" ? "absent" : "unverified";
+      }
+      try {
+        const entry = fs.fstatSync(fd);
+        if (!entry.isFile() || entry.size > TERMINAL_RESERVE)
+          return "unverified";
+        const bytes = Buffer.alloc(entry.size + 1);
+        let length = 0;
+        while (length < bytes.length) {
+          const count = fs.readSync(
+            fd,
+            bytes,
+            length,
+            bytes.length - length,
+            null,
+          );
+          if (!count) break;
+          length += count;
+        }
+        if (length !== entry.size) return "unverified";
+        const raw = bytes.subarray(0, length);
+        const text = raw.toString("utf8");
+        const record: unknown = JSON.parse(text);
+        if (!record || typeof record !== "object" || Array.isArray(record))
+          return "unverified";
+        const { timestamp, reason } = record as Record<string, unknown>;
+        if (
+          typeof timestamp !== "number" ||
+          !Number.isFinite(timestamp) ||
+          timestamp < 0 ||
+          (reason !== undefined && reason !== "execution-not-started") ||
+          Object.keys(record).some(
+            (name) => name !== "timestamp" && name !== "reason",
+          )
+        )
+          return "unverified";
+        // Older records can differ in whitespace. Check noncanonical JSON for
+        // duplicate keys before accepting the otherwise valid shape.
+        if (
+          !raw.equals(encode(record)) &&
+          parseDocument(text, { schema: "json", uniqueKeys: true }).errors
+            .length
+        )
+          return "unverified";
+        return reason ?? "released";
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch {
+      return "unverified";
+    }
+  }
+
+  isReleased(run: string): boolean {
+    const status = this.releaseStatus(run);
+    return status === "released" || status === "execution-not-started";
+  }
+
   obligations(): [Map<string, RunBudget>, number, number] {
     const reserves = new Map<string, RunBudget>();
     for (const name of names(join(this.root, "runs"))) {
       const run = join(this.root, "runs", name);
       const budget = join(run, "budget.json");
-      if (info(budget) && !info(join(run, "released.json"))) {
+      if (info(budget) && !this.isReleased(name)) {
         const value = readJson<{ active: boolean; bytes: number }>(budget);
         if (value.active) {
           if (
@@ -689,7 +764,7 @@ export class Store {
   protectReason(run: string): string | null {
     const folder = join(this.runs, run);
     if (info(join(folder, "pinned.json"))) return "pinned";
-    return info(join(folder, "released.json")) ? null : "active or unresolved";
+    return this.isReleased(run) ? null : "active or unresolved";
   }
 
   *pruneCandidates(

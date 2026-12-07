@@ -449,6 +449,35 @@ invoke("release-interrupted-before-publish", ["reconcile", pendingRelease], {
 assert.ok(
   info(join(recovery, "result.json")) && !info(join(recovery, "released.json")),
 );
+const unverifiedRelease = join(recovery, "released.json");
+const invalidRelease = '{"reason":"execution-not-started"}\n';
+fs.writeFileSync(unverifiedRelease, invalidRelease);
+const originalClaims = claims(retry);
+const unreleasedReport = JSON.parse(
+  invoke("unverified-release-report", ["report", pendingRelease, "--json"], {
+    base: retry,
+  }),
+);
+assert.equal(unreleasedReport.released, false);
+assert.ok(unreleasedReport.capacity.run_reserved > 0);
+invoke("unverified-release-reconcile", ["reconcile", pendingRelease], {
+  base: retry,
+  expected: 1,
+});
+assert.match(
+  read(join(proof, "unverified-release-reconcile.stderr")),
+  /Cannot verify the original release record/,
+);
+assert.equal(read(unverifiedRelease), invalidRelease);
+assert.deepEqual(claims(retry), originalClaims);
+invoke("unverified-release-slot-refused", pair, { base: retry, expected: 1 });
+assert.match(
+  read(join(proof, "unverified-release-slot-refused.stderr")),
+  /unresolved reservation/,
+);
+assert.equal(read(unverifiedRelease), invalidRelease);
+assert.deepEqual(claims(retry), originalClaims);
+fs.unlinkSync(unverifiedRelease);
 assertUnstartedReconcile("release-interrupted", retry, pendingRelease);
 
 const readyToStart = setup("before-execution");

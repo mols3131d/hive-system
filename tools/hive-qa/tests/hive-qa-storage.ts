@@ -71,7 +71,7 @@ function fixture(t: TestContext) {
       ],
       run,
     );
-    store.put(join(folder, "released.json"), {}, run, true);
+    store.put(join(folder, "released.json"), { timestamp: 1 }, run, true);
     store.release(run);
     return target;
   }
@@ -354,7 +354,7 @@ async function checkFullOrdinaryBudget(t: TestContext, completedSteps: number) {
     run,
     true,
   );
-  store.put(join(folder, "released.json"), {}, run, true);
+  store.put(join(folder, "released.json"), { timestamp: 1 }, run, true);
   assert.ok(fileBytes(folder) > afterSteps);
   assert.equal(
     store.capacity().run_reserved,
@@ -619,13 +619,71 @@ test("reservation admission counts other runs", (t) => {
   start("qa-second");
   assert.throws(() => start("qa-third"), /exhausted/);
   assert.ok(!info(join(store.runs, "qa-third")));
-  store.put(join(first, "released.json"), {}, "qa-first", true);
+  store.put(join(first, "released.json"), { timestamp: 1 }, "qa-first", true);
   store.release("qa-first");
   start("qa-third");
   assert.equal(
     store.capacity().retention_reserved,
     store.policy().deletion_budget,
   );
+});
+
+test("unverified release records retain the run budget and evidence protection", (t) => {
+  const { store, start } = fixture(t);
+  const run = "qa-release";
+  const folder = start(run);
+  const marker = join(folder, "released.json");
+  const reference = join(folder, "valid-reference.json");
+  const protectedRun = () => {
+    assert.ok(store.capacity().run_reserved > 0);
+    assert.equal(store.protectReason(run), "active or unresolved");
+  };
+  assert.equal(store.releaseStatus(run), "absent");
+  protectedRun();
+  for (const text of [
+    "{",
+    "{}",
+    '{"reason":"execution-not-started"}',
+    '{"timestamp":"1"}',
+    '{"timestamp":1,"reason":"unknown"}',
+    '{"timestamp":1,"timestamp":2}',
+  ]) {
+    fs.writeFileSync(marker, text);
+    assert.equal(store.releaseStatus(run), "unverified", text);
+    protectedRun();
+  }
+  fs.unlinkSync(marker);
+  fs.mkdirSync(marker);
+  assert.equal(store.releaseStatus(run), "unverified");
+  protectedRun();
+  fs.rmdirSync(marker);
+  fs.writeFileSync(reference, '{"timestamp":1}');
+  fs.symlinkSync(reference, marker);
+  assert.equal(store.releaseStatus(run), "unverified");
+  assert.equal(store.protectReason(run), "active or unresolved");
+  assert.throws(
+    () => store.capacity(),
+    /Unexpected entry in the managed results/,
+  );
+  fs.unlinkSync(marker);
+
+  fs.writeFileSync(marker, '{ "timestamp": 1.0 }\n');
+  assert.equal(store.releaseStatus(run), "released");
+  assert.equal(store.capacity().run_reserved, 0);
+  assert.equal(store.protectReason(run), null);
+  const read = fs.readSync;
+  const unreadable = t.mock.method(
+    fs,
+    "readSync",
+    (...args: Parameters<typeof read>) =>
+      fs.readlinkSync(`/proc/self/fd/${args[0]}`) === marker
+        ? fail("EIO")
+        : read(...args),
+  );
+  assert.equal(store.releaseStatus(run), "unverified");
+  protectedRun();
+  unreadable.mock.restore();
+  assert.equal(fs.readFileSync(marker, "utf8"), '{ "timestamp": 1.0 }\n');
 });
 
 test("two processes compete for one remaining reservation", async (t) => {

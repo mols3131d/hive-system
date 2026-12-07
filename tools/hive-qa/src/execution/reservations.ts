@@ -127,10 +127,7 @@ export class Reservations {
         throw new QAError("The initial reservation publication has changed.");
       const records = Object.entries(this.paths).map(([slug, path]) => {
         const current = info(path) ? readJson<Reservation>(path) : undefined;
-        if (
-          current &&
-          !info(join(this.store.runs, current.run, "released.json"))
-        )
+        if (current && !this.store.isReleased(current.run))
           throw new QAError(
             `Slot ${slug} has an unresolved reservation for ${current.run}.`,
           );
