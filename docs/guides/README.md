@@ -10,4 +10,4 @@ description: "Choose Hive installation, workspace workflows, product-specific ve
 - [CLI verification](cli-verification.md) for product-specific checks against isolated synthetic workspaces.
 - [Project setup](project-setup.md) for inherited template adoption.
 
-Shared contributor guidance and tool setup live in [DEVELOPMENT.md](../../DEVELOPMENT.md).
+Shared contributor guidance and tool setup live in [DEVELOPMENT.md](../DEVELOPMENT.md).

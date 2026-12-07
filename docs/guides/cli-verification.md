@@ -4,7 +4,7 @@ description: "Read when inspecting or verifying installed Hive CLI commands agai
 
 # CLI Verification
 
-For build, installation and common verification guidance, see [Development](../../DEVELOPMENT.md). Use isolated synthetic data and the [WSL2 runbook](wsl2.md) for runtime verification.
+For build, installation and common verification guidance, see [Development](../DEVELOPMENT.md). Use isolated synthetic data and the [WSL2 runbook](wsl2.md) for runtime verification.
 
 ## Dolt workspace descriptor inspection
 

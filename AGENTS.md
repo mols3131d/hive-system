@@ -3,8 +3,8 @@
 ## Resolve the actual project
 
 - Confirm repository, ref/branch, intended changes, relevant paths, and current working state before making edits.
-- Read [DEVELOPMENT.md](DEVELOPMENT.md) before development tasks, including code, tools, tests and documentation changes.
-- For Hive product scope and technical decisions, use [Goals](docs/goal/README.md) and [Architecture](docs/architecture/README.md); select the relevant [workspace contract](docs/architecture/dolt-workspace-contract.md) for workspace semantics. These contracts apply to user data, not system development records.
+- Read [DEVELOPMENT.md](docs/DEVELOPMENT.md) before development tasks, including code, tools, tests and documentation changes.
+- For Hive product scope and technical decisions, use [Goals](docs/GOAL.md) and [Architecture](docs/architecture/README.md); select the relevant [workspace contract](docs/architecture/dolt-workspace-contract.md) for workspace semantics. These contracts apply to user data, not system development records.
 - For unknown product documentation topics, use [docs/INDEX.tsv](docs/INDEX.tsv). Open known documents directly.
 
 ## Work safely

@@ -4,7 +4,7 @@ description: "Use when locating component boundaries, design decisions, dependen
 
 # Architecture
 
-[Goals](../goal/README.md) owns product outcomes and acceptance criteria. This area owns Hive's technical decisions and implementation guidance.
+[Goals](../GOAL.md) owns product outcomes and acceptance criteria. This area owns Hive's technical decisions and implementation guidance.
 
 ## Dolt v2 development baseline
 
