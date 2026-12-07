@@ -31,6 +31,12 @@ Apply the common repository instructions as well. Resolve shared contracts in
 their owning component. Use explicit links in the work brief when the
 development environment does not load scoped instructions.
 
+For tool configuration, follow `--config` in the [managed CLI](hive-qa.ts)
+to `config` and `toolPaths` in the [result store](src/results/store.ts).
+They load the YAML sections and resolve tool paths relative to the selected
+file. Follow `verifyTools` in the [execution fixture](src/execution/fixture.ts)
+for the executable and digest checks before a run.
+
 | Change | Read before editing | Verify |
 | --- | --- | --- |
 | Case in `src/cases/` | [Catalog](src/cases/catalog.toml) and [target calls and assertions](src/cases/cases.ts). An existing target call keeps the change in cases. Use synthetic inputs. | `list --suite smoke` and `run --case ID[:VARIANT]` with stdin closed and verified Hive. |

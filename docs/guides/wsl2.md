@@ -413,6 +413,11 @@ intent, reserved confirmation space and matching file identity. Use
 without committed deletion evidence is unresolved. Existing manual sandbox
 logs are outside this retention policy.
 
+In a report, `present` means the capture was recorded as complete and
+the original file is still present. The report displays the recorded digest.
+Publishing a new shared copy or applying a prune verifies the current
+original against that digest before using or removing it.
+
 For acceptance, use separate new directories under a disposable WSL ext4
 base with the same tool configuration. Run the lifecycle test from an
 ordinary Ubuntu terminal to exercise both terminal and stdin-closed calls.
