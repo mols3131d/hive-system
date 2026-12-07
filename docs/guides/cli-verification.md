@@ -1,40 +1,10 @@
 ---
-description: "Use for contributor setup, development practices, agent guidance and verification responsibilities."
+description: "Read when inspecting or verifying installed Hive CLI commands against an isolated synthetic workspace."
 ---
 
-# Development
+# CLI Verification
 
-Use this area for how contributors understand, change and verify Hive system software. The [Rust CLI](../../Cargo.toml) and the TypeScript development scripts have separate build and test commands. Use synthetic workspace records for development fixtures.
-
-## Current setup
-
-Shared tooling and setup are covered under [Tools](../tools/README.md).
-
-Find existing automation through the [scripts index](../../scripts/README.md). When implementing or modifying project-owned scripts, use [script maintenance](scripts.md); task declarations remain in [mise.toml](../../mise.toml).
-
-## Rust CLI
-
-Use the [WSL2 runbook](../guides/wsl2.md) for an isolated installed-CLI verification on Ubuntu, including restart, backup, and inactive restore.
-
-Install Rust through Rustup. The [toolchain file](../../rust-toolchain.toml) selects the compiler, rustfmt and Clippy for the checkout. Run the same locked checks used by [Rust CI](../../.github/workflows/rust.yml).
-
-```sh
-cargo test --locked --all-targets
-cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo build --locked
-```
-
-To check installation without changing your usual executable directory, install into a temporary root.
-
-```sh
-hive_install_root=$(mktemp -d)
-cargo install --locked --path . --root "$hive_install_root"
-"$hive_install_root/bin/hive" --help
-"$hive_install_root/bin/hive" --version
-```
-
-Use an isolated synthetic workspace to exercise `config show`, `context resolve`, and `workspace doctor`. Git-backed policy and Soul inspection require native Git. See the [Dolt workspace contract](../architecture/dolt-workspace-contract.md) for configuration and lifecycle rules.
+For build, installation and common verification guidance, see [Development](../../DEVELOPMENT.md). Use isolated synthetic data and the [WSL2 runbook](wsl2.md) for runtime verification.
 
 ## Dolt workspace descriptor inspection
 
@@ -337,11 +307,3 @@ On Linux and macOS, `--evidence-file PATH` selects one local version 1 JSON obje
 - Each current declaration carries `version`, `evidence_id`, `revision`, `source_ref`, `issuer_ref`, `workspace_id`, `actor_ref`, optional `bot_id`, `area_id`, `issue_id`, `operations`, `record`, `invocation_id`, `db_commit`, `valid_from`, `expires_at`, and `withdrawn`. Use UTC RFC 3339 timestamps for validity bounds. The `record` has `kind`, `id`, and `revision`. Use `read_handoff_body` for an `issue_update` handoff and `disclose_artifact_body` for an `artifact`.
 
 Supply nonsecret references. Hive checks current declarations, applicable Directive validity and output provenance at one observation time. Missing required provenance fails closed. See the [context resolution contract](../architecture/dolt-mvp-contract.md#context-resolution).
-
-## Agent-assisted development
-
-Use [instruction ownership](agents/rule-ownership.md) to place scoped guidance, [asset lifecycle](agents/assets.md) when selecting or updating reusable Agent Assets, and [harness verification](agents/harness.md) to distinguish configuration from observed runtime behavior.
-
-## When the project grows
-
-Document the source layout, application setup, tests and contribution process as they become relevant. Keep design decisions in [Architecture](../architecture/README.md) and executable settings in their configuration files.

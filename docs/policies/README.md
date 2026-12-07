@@ -10,4 +10,4 @@ Use this area for **adopted, cross-cutting project policies** that need their ow
 
 Use the [Hive workspace contracts](../architecture/dolt-workspace-contract.md) for data ownership, agent responsibilities, record formats, authority, retention and publication in user-controlled workspaces. The system repository's own development and Git rules remain separate. No live workspace records belong here.
 
-Before adding a policy, check whether its rule already belongs to [Development](../development/README.md), [Tools](../tools/README.md), or executable configuration. Link to enforcement rather than duplicating it.
+Before adding a policy, check whether its rule already belongs to [Development](../../DEVELOPMENT.md) or executable configuration. Link to enforcement rather than duplicating it.

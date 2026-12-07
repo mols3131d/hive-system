@@ -6,7 +6,7 @@ description: "Use when implementing or verifying Dolt workspace layout, descript
 
 This document specifies the Dolt local filesystem layout, workspace descriptor, XDG configuration, local Area/resource bindings, canonical asset root, runtime state, and private Queen conversation storage for `#22`, `#18`, and `#20` against approved baseline `c66b3c50150e18426485d134de92c6b311dac125`. A workspace authority switch requires separate explicit operator approval.
 
-The Rust CLI supports [descriptor inspection](../development/README.md#dolt-workspace-descriptor-inspection), [inactive workspace initialization](../development/README.md#dolt-workspace-initialization), and [offline workspace status](#workspace-status).
+The Rust CLI supports [descriptor inspection](../guides/cli-verification.md#dolt-workspace-descriptor-inspection), [inactive workspace initialization](../guides/cli-verification.md#dolt-workspace-initialization), and [offline workspace status](#workspace-status).
 
 Read this with the [Dolt v2 architecture](dolt-redesign.md), [MVP contract](dolt-mvp-contract.md), and [relational schema](dolt-schema.md).
 

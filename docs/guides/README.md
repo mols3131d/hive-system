@@ -1,13 +1,13 @@
 ---
-description: "Choose manual Hive workspace guidance or inherited system development setup."
+description: "Choose Hive installation, workspace workflows, product-specific verification and inherited project setup procedures."
 ---
 
 # Guides
 
-Use [Install the CLI](install-cli.md) for a user-wide Cargo installation from GitHub on Ubuntu WSL2.
+- [Install the CLI](install-cli.md) on Ubuntu WSL2.
+- [Get started with Hive](getting-started.md) in an explicitly selected workspace.
+- [WSL2 runbook](wsl2.md) for installed runtime verification and restore.
+- [CLI verification](cli-verification.md) for product-specific checks against isolated synthetic workspaces.
+- [Project setup](project-setup.md) for inherited template adoption.
 
-Use [Get started with Hive](getting-started.md) for manual work in an explicitly selected data workspace. Use the [WSL2 runbook](wsl2.md) to install the CLI and verify the local runtime and restore.
-
-For system contributors, retain [Project Setup](project-setup.md) as the inherited development-tool adoption guide. It covers project-specific choices and replacing example automation.
-
-For the commands that install the template's shared development tools and Agent Skills, use [Initial Tool Setup](../tools/initial-setup.md).
+Shared contributor guidance and tool setup live in [DEVELOPMENT.md](../../DEVELOPMENT.md).

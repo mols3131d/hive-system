@@ -38,4 +38,4 @@ For minimal MVP dogfooding, demonstrate with synthetic fixtures: returning to a 
 
 Exercise a fresh Dolt workspace and verify paired Dolt and Soul Git backup and restore on disposable copies. Keep Queen conversations excluded by default unless explicitly exported or included. Use synthetic records and executable tests for the [v2 acceptance matrix](../architecture/dolt-mvp-contract.md#acceptance-matrix-and-evidence). A workspace authority switch requires separate explicit operator approval.
 
-See [Architecture](../architecture/README.md) for the Dolt design and workspace contract. See [Development](../development/README.md) for implementation and verification procedures.
+See [Architecture](../architecture/README.md) for the Dolt design and workspace contract. See [Development](../../DEVELOPMENT.md) for implementation and verification procedures.

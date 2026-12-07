@@ -217,7 +217,7 @@ restored="$root/restored"
 "$hive" --json backup restore --source "$backup" --target "$restored"
 ```
 
-Compare the restore's `workspace_id`, `db_commit` and `asset_commit` with the source backup manifest's `workspace_id`, `dolt_commit` and `asset_git_commit`. Restore reports `active_root: inactive` and preserves the original registration. Default backup and restore omit conversations. Carrying conversations requires `--include-conversations` at both stages and a format-2 manifest. Keep backups private and use the [backup and restore reference](../development/README.md#create-a-local-workspace-backup) for integrity checks, existing targets, and conversation options.
+Compare the restore's `workspace_id`, `db_commit` and `asset_commit` with the source backup manifest's `workspace_id`, `dolt_commit` and `asset_git_commit`. Restore reports `active_root: inactive` and preserves the original registration. Default backup and restore omit conversations. Carrying conversations requires `--include-conversations` at both stages and a format-2 manifest. Keep backups private and use the [backup and restore reference](cli-verification.md#create-a-local-workspace-backup) for integrity checks, existing targets, and conversation options.
 
 ## Verify portable work scope on disposable workspaces
 
