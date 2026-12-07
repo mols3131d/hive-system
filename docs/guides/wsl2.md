@@ -360,6 +360,15 @@ A crashed runner leaves the original reservations in place. Run
 runtime. It verifies the same generation and request. A verified receipt
 does not change a previous interruption or missing exit status. If the
 installed CLI cannot prove the result, preserve the fixture and evidence.
+
+For an interrupted Issue creation, QA checks whether the original approval
+window covers `invocation.json`'s `started` value, a local timestamp recorded
+before spawning Hive. Hive evaluates approval at its own observation times
+during the write. Receipt verification confirms the exact request's committed
+result and checks that the stored approval was valid when the receipt was
+created. If cleanup removed the original approval file, QA can resume from
+corroborated prior reconciliation evidence.
+
 Fixture removal records the verified stop and exact directory identity
 before moving the directory to a private cleanup path. A directory descriptor
 pins that inode throughout recursive cleanup. A user extended attribute also
