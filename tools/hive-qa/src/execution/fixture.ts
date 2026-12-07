@@ -21,7 +21,6 @@ import {
   publish,
   readJson,
 } from "../platform/files.ts";
-import { message } from "../platform/linux.ts";
 import { type Capture, type Product, QAError } from "../platform/runtime.ts";
 import type { Tools } from "../results/store.ts";
 import { readSettings, Sandbox, SHA, seed, slug } from "../sandbox/sandbox.ts";
@@ -237,18 +236,7 @@ export class Fixture {
 
   async start(): Promise<void> {
     const port = readSettings(join(this.root, ".env")).HIVE_QA_PORT;
-    try {
-      await this.qa.start(port);
-    } catch (error) {
-      if (
-        port !== undefined ||
-        !message(error).includes("The requested loopback port is unavailable.")
-      )
-        throw error;
-      await this.qa.assertStopped();
-      this.qa.save({ phase: "stopped" });
-      await this.qa.start();
-    }
+    await this.qa.start(port, { retryAutomaticPort: true });
   }
 
   async cli(

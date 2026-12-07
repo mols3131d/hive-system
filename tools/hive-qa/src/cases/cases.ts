@@ -381,13 +381,16 @@ export function inputs(paths: {
   baseSeed: string;
   extraSeed: string;
   sandbox: string;
+  prepareFixture: string;
   fixture: string;
 }) {
   return {
     fixture: "synthetic_scope_v1",
     base_seed_sha256: digest(paths.baseSeed),
     extra_seed_sha256: digest(paths.extraSeed),
-    adapter_sha256: digest(paths.sandbox),
+    adapter_sha256: hash(
+      JSON.stringify([digest(paths.sandbox), digest(paths.prepareFixture)]),
+    ),
     case_adapter_sha256: digest(import.meta.filename),
     fixture_adapter_sha256: digest(paths.fixture),
   };

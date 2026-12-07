@@ -25,12 +25,17 @@ import {
   unlinkAt,
 } from "../platform/linux.ts";
 import type { Capture, CommandResult, Product } from "../platform/runtime.ts";
+import {
+  type Installation,
+  mutableEnv,
+  prepareFixture,
+  regular,
+  uuid,
+  verifyInstallation,
+} from "./prepare-fixture.ts";
 
-export const SEED = join(
-  import.meta.dirname,
-  "../../../../tests/fixtures/workspace-scope.sql",
-);
-export const SHA = /^[0-9a-f]{40}$/;
+export { SEED, SHA, seed, uuid } from "./prepare-fixture.ts";
+
 const DEFAULT_RECORDS = {
   area: "01900000-0000-7000-8000-000000000002",
   project: "01900000-0000-7000-8000-000000000005",
@@ -83,16 +88,6 @@ export function slug(name: unknown): string {
   return name;
 }
 
-export function uuid(value: unknown): string {
-  if (
-    typeof value !== "string" ||
-    !/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(value)
-  ) {
-    throw new QAError("Invalid fixture UUID.");
-  }
-  return value.toLowerCase();
-}
-
 export function platform(base: string): void {
   if (
     process.platform !== "linux" ||
@@ -115,13 +110,6 @@ export function platform(base: string): void {
       "The workspaces root must be on the WSL Linux ext4 filesystem.",
     );
   }
-}
-
-function regular(path: string): string {
-  canonical(path);
-  if (!info(path)?.isFile())
-    throw new QAError(`Expected a regular file: ${path}`);
-  return path;
 }
 
 export function writeJson(path: string, value: unknown): void {
@@ -163,19 +151,6 @@ export function readSettings(path: string): {
   }
   return settings;
 }
-
-export const seed = (sql: string, records: Record<string, string>) =>
-  sql.replace(/\{([a-z_]+)\}/g, (_match, name: string) => uuid(records[name]));
-
-const mutableEnv = [
-  "HOME",
-  "XDG_CONFIG_HOME",
-  "XDG_DATA_HOME",
-  "XDG_STATE_HOME",
-  "XDG_CACHE_HOME",
-  "XDG_RUNTIME_DIR",
-  "TMPDIR",
-] as const;
 
 export class Sandbox {
   readonly root: string;
@@ -386,23 +361,8 @@ export class Sandbox {
     }
   }
 
-  async prepare(
-    args: { sourceSha?: string; hiveBin?: string; doltBin?: string },
-    work: string,
-    extra = "",
-  ): Promise<void> {
-    if (
-      !args.sourceSha ||
-      !SHA.test(args.sourceSha) ||
-      !args.hiveBin ||
-      !args.doltBin
-    ) {
-      throw new QAError(
-        "A new sandbox needs --source-sha, --hive-bin and --dolt-bin from a verified installation.",
-      );
-    }
-    for (const path of [args.hiveBin, args.doltBin])
-      fs.accessSync(regular(path), fs.constants.X_OK);
+  async prepare(args: Installation, work: string, extra = ""): Promise<void> {
+    verifyInstallation(args);
     this.work = join(this.root, "workspaces", slug(work));
     this.save({
       phase: "initializing",
@@ -410,88 +370,10 @@ export class Sandbox {
       source_sha: args.sourceSha,
       fixture: this.fixture,
     });
-    privateDir(join(this.root, ".local"), true);
-    for (const name of mutableEnv) privateDir(this.env[name], true);
-    privateDir(this.bin, true);
-    for (const path of [this.work, this.workspace]) {
-      privateDir(dirname(path), true);
-      fs.mkdirSync(path, { mode: 0o700 });
-    }
-    const pinned = { hive: "", dolt: "" };
-    for (const [name, source] of [
-      ["hive", args.hiveBin],
-      ["dolt", args.doltBin],
-    ] as const) {
-      const target = this[name];
-      if (info(target)) {
-        if (digest(source) !== digest(regular(target)))
-          throw new QAError(
-            `Existing sandbox tool differs from the verified input: ${target}`,
-          );
-      } else {
-        fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
-        fs.chmodSync(target, 0o500);
-      }
-      pinned[name] = digest(target);
-    }
-    const versions: Record<string, string> = {};
-    for (const [name, cmd] of [
-      ["hive", [this.hive, "--version"]],
-      ["dolt", [this.dolt, "version"]],
-      ["git", ["/usr/bin/git", "--version"]],
-    ] as const) {
-      versions[name] = (await this.checked(`${name}-version`, [...cmd])).trim();
-    }
-    if (versions.dolt !== "dolt version 2.7.6")
-      throw new QAError("This Hive runtime requires Dolt 2.7.6.");
-    await this.checked(
-      "git-init",
-      ["/usr/bin/git", "init", "-q", "--initial-branch=main"],
-      this.work,
-    );
-    await this.checked(
-      "git-seed",
-      [
-        "/usr/bin/git",
-        "-c",
-        "user.name=Fixture",
-        "-c",
-        "user.email=fixture@example.invalid",
-        "commit",
-        "-qm",
-        "Synthetic work root",
-        "--allow-empty",
-      ],
-      this.work,
-    );
-    const { data } = JSON.parse(
-      await this.checked("workspace-init", [
-        this.hive,
-        "--json",
-        "workspace",
-        "init",
-        "--target",
-        this.workspace,
-        "--register-runtime",
-      ]),
-    );
-    await this.checked(
-      "seed",
-      [
-        this.dolt,
-        "sql",
-        "-q",
-        seed(fs.readFileSync(SEED, "utf8"), this.fixture) + extra,
-      ],
-      join(this.workspace, "db"),
-    );
+    const prepared = await prepareFixture(this, args, extra);
     this.save({
       phase: "stopped",
-      workspace_id: uuid(data.workspace_id),
-      workspace_identity: identity(this.workspace),
-      work_identity: identity(this.work),
-      binary_sha256: pinned,
-      tool_versions: versions,
+      ...prepared,
       area_id: this.fixture.area,
       area_revision: this.fixture.revision,
       project_id: this.fixture.project,
@@ -576,7 +458,23 @@ export class Sandbox {
     return data;
   }
 
-  async start(requested?: number) {
+  async start(requested?: number, { retryAutomaticPort = false } = {}) {
+    try {
+      return await this.startOnce(requested);
+    } catch (error) {
+      if (
+        !retryAutomaticPort ||
+        requested !== undefined ||
+        !message(error).includes("The requested loopback port is unavailable.")
+      )
+        throw error;
+      await this.assertStopped();
+      this.save({ phase: "stopped" });
+      return this.startOnce();
+    }
+  }
+
+  private async startOnce(requested?: number) {
     await this.assertStopped();
     const port = loopbackPort(requested);
     this.save({ phase: "starting", port, boot: boot() });

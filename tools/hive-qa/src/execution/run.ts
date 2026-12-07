@@ -54,6 +54,7 @@ const fixtureInputs = () =>
     baseSeed: SEED,
     extraSeed: EXTRA,
     sandbox: join(import.meta.dirname, "../sandbox/sandbox.ts"),
+    prepareFixture: join(import.meta.dirname, "../sandbox/prepare-fixture.ts"),
     fixture: join(import.meta.dirname, "fixture.ts"),
   });
 const runKey = () => `qa-${key().slice(0, 20)}`;
