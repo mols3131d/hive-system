@@ -1,16 +1,11 @@
-import { release } from "node:os";
 import { join } from "node:path";
 import {
   type Case,
   Cases,
-  catalog,
-  inputs,
   ProductFailure,
-  selection,
   type Target,
 } from "../cases/cases.ts";
 import {
-  equal,
   identity,
   info,
   key,
@@ -19,154 +14,33 @@ import {
   readJson,
   syncDir,
 } from "../platform/files.ts";
-import { message, owner, ownerAlive, QAError } from "../platform/linux.ts";
+import { message, ownerAlive, QAError } from "../platform/linux.ts";
 import {
   attemptNumber,
   attempts,
   type CaseOutcome,
   caseDir,
-  type Manifest,
   nameCase,
-  readRun,
   runDir,
   type Slots,
-  selectOrigin,
 } from "../results/read-run.ts";
 import { Recorder } from "../results/record.ts";
 import type { Store, Tools } from "../results/store.ts";
 import { SEED, slug } from "../sandbox/sandbox.ts";
 import { finishCleanup, intentPath } from "./cleanup.ts";
 import { EXTRA, Fixture, type Fixtures, verifyTools } from "./fixture.ts";
+import {
+  createCleanPlan,
+  createPlan,
+  type Plan,
+  type RunOptions,
+} from "./plan.ts";
 import { recoverWrites } from "./recover-writes.ts";
 import { type Reservation, Reservations } from "./reservations.ts";
 
-export interface RunOptions {
-  suite?: string;
-  cases?: string[];
-  failed: boolean;
-  previous?: string;
-  slots: string[];
-  syntheticWrites: boolean;
-}
-type Plan = Omit<Manifest, "policy">;
-const fixtureInputs = () =>
-  inputs({
-    baseSeed: SEED,
-    extraSeed: EXTRA,
-    sandbox: join(import.meta.dirname, "../sandbox/sandbox.ts"),
-    prepareFixture: join(import.meta.dirname, "../sandbox/prepare-fixture.ts"),
-    fixture: join(import.meta.dirname, "fixture.ts"),
-  });
-const runKey = () => `qa-${key().slice(0, 20)}`;
+const fixtureSources = { baseSeed: SEED, extraSeed: EXTRA, slug };
 const slotEntries = (slots: Slots) =>
   Object.entries(slots) as [Target, string][];
-
-function createPlan(
-  args: RunOptions,
-  store: Store,
-  tools: Partial<Tools>,
-  defaults: { suite?: string },
-): Plan {
-  const [data, catalogHash] = catalog();
-  let suite = args.cases
-    ? null
-    : (args.suite ?? defaults.suite ?? "regression");
-  let seed = "qa-scope-1";
-  let requested = args.cases;
-  let previousReport: ReturnType<typeof readRun> | undefined;
-  if (args.previous) {
-    const [, previous] = runDir(store, args.previous);
-    if (args.slots.length)
-      throw new QAError("A reproduction must use new fixture slots.");
-    if (
-      previous.catalog_sha256 !== catalogHash ||
-      !equal(previous.inputs, fixtureInputs())
-    ) {
-      throw new QAError(
-        "The frozen reproduction inputs or adapter are unavailable.",
-      );
-    }
-    if (!equal(previous.tools, tools))
-      throw new QAError(
-        "The frozen reproduction installation or source is unavailable.",
-      );
-    previousReport = readRun(store, args.previous);
-    const available = new Set(previous.cases.map(nameCase));
-    if (args.failed) {
-      requested = previousReport.cases
-        .filter((item) => item.verdict === "failed")
-        .map(nameCase);
-      if (!requested.length)
-        throw new QAError("Previous run has no product failures to reproduce.");
-    }
-    if (!requested?.length)
-      throw new QAError("Select --failed or a case from the previous plan.");
-    requested = requested.map((name) =>
-      name.includes(":") ? name : `${name}:default`,
-    );
-    if (requested.some((name) => !available.has(name)))
-      throw new QAError(
-        "A reproduction case must belong to the previous plan.",
-      );
-    if (!previous.seed)
-      throw new QAError("The original plan did not record a fixture seed.");
-    seed = previous.seed;
-    suite = null;
-  }
-  const cases = selection(data, suite, requested);
-  const origin =
-    previousReport && args.previous
-      ? selectOrigin(
-          args.previous,
-          previousReport.cases,
-          new Set(cases.map(nameCase)),
-        )
-      : null;
-  const run = runKey();
-  const needed = Array.from(
-    new Set(cases.flatMap((plan) => plan.targets)),
-  ).sort();
-  const slots: Slots = Object.fromEntries(
-    needed.map((target) => [target, `${run}-${target}`]),
-  );
-  const persistent: Target[] = [];
-  for (const slot of args.slots) {
-    const [target, value, extra] = slot.split("=");
-    if (
-      !needed.includes(target as Target) ||
-      !value ||
-      extra !== undefined ||
-      persistent.includes(target as Target)
-    ) {
-      throw new QAError(
-        "Each --slot must provide a unique planned a/b=SLUG binding.",
-      );
-    }
-    slots[target as Target] = slug(value);
-    persistent.push(target as Target);
-  }
-  if (new Set(Object.values(slots)).size !== Object.keys(slots).length)
-    throw new QAError("Plan targets cannot share a sandbox slot.");
-  return {
-    schema: 1,
-    run,
-    suite,
-    cases,
-    slots,
-    persistent,
-    catalog_sha256: catalogHash,
-    seed,
-    inputs: fixtureInputs(),
-    tools,
-    from: args.previous ?? null,
-    origin,
-    owner: owner(),
-    synthetic_writes: args.syntheticWrites,
-    started: now(),
-    kernel: release(),
-    runner_version: 1,
-  };
-}
 
 async function setupFixtures(
   base: string,
@@ -370,7 +244,7 @@ export async function runPlan(
   tools: Partial<Tools>,
   defaults: { suite?: string },
 ): Promise<number> {
-  const manifest = createPlan(args, store, tools, defaults);
+  const manifest = createPlan(args, store, tools, defaults, fixtureSources);
   const run = manifest.run;
   const reservation = new Reservations(store, base, manifest.slots, run);
   const folder = store.startRun(
@@ -460,21 +334,8 @@ export async function cleanSlot(
   name: string,
   tools: Partial<Tools>,
 ) {
-  slug(name);
-  const run = runKey();
-  const slots = { a: name };
-  const manifest: Plan = {
-    schema: 1,
-    run,
-    suite: "environment-clean",
-    cases: [],
-    slots,
-    persistent: [],
-    inputs: fixtureInputs(),
-    tools,
-    started: now(),
-    owner: owner(),
-  };
+  const manifest = createCleanPlan(name, tools, fixtureSources);
+  const { run, slots } = manifest;
   const reservation = new Reservations(store, base, slots, run);
   const folder = store.startRun(
     run,
