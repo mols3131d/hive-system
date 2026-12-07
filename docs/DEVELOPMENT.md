@@ -20,6 +20,7 @@ Use existing tools where possible; provision only missing prerequisites for the 
 - Keep source and test paths predictably related without duplicating tests solely to mirror a tree.
 - Prefer native commands or short tasks to custom scripts. Define automation interfaces and side effects; keep validation read-only and preserve existing consumers. See [scripts/](../scripts/README.md).
 - Verify affected behavior using the relevant checks. For installed CLI verification, use reviewed Hive/Dolt binaries and disposable synthetic workspaces. See [CLI verification](guides/cli-verification.md), [WSL2](guides/wsl2.md) and the [Hive QA tool](../tools/hive-qa/README.md).
+- Before editing Hive QA, read its [scoped instructions](../tools/hive-qa/AGENTS.md) and follow [Start a change](../tools/hive-qa/README.md#start-a-change) to find the contracts and checks for the affected paths.
 
 ### Git and collaboration
 
@@ -37,6 +38,7 @@ Major-prefix requests can drift. Review release changes and generated or lint di
 
 - Development assets belong to `.rulesync/` and [rulesync.jsonc](../rulesync.jsonc); distributable Hive assets belong to [agents-configs/](../agents-configs/README.md). Do not mix scopes or edit generated projections. Upstream sources remain upstream-owned unless ownership is explicitly transferred.
 - Review provenance, trust and runtime compatibility when changing selections. Do not implicitly refresh on a frozen lock mismatch. Preview destructive projection changes where possible; inspect resulting lock, projection and ignore diffs before committing.
+- When retiring development projections, preview the exact scope with `mise run agents-retire -- <targets> --features <features>`. Supply explicit comma-separated lists of retired targets and features. Review the preview and add `--apply` only for approved removal. Applying also refreshes managed ignore entries using the active selection. Setup and restore cannot infer previously configured targets.
 - Scope instructions to actual responsibilities; use supported path-matched rules and task-selected Skills where appropriate.
 - When evaluating the harness or changing instruction loading, distinguish configured, reachable and observed applied. Verify actual instruction/Skill loading and representative behavior, including permission boundaries; record runtime, ref, loaded sources, outcome and limitations. Untested runtimes remain unverified.
 
