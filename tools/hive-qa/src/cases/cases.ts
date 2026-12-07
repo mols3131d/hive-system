@@ -231,11 +231,7 @@ export class Cases {
     const fixture = this.#targets.target("a");
     const [input, intent] = fixture.writeArgs(kind, randomUUID());
     const args = ["--agent", "--agent-role", "overlord", ...input];
-    this.#targets.recordWrite({
-      ...intent,
-      purpose: "replay",
-      selector: kind === "issue" ? "#2" : null,
-    });
+    this.#targets.recordWrite({ ...intent, purpose: "replay", selector: null });
     const { data: first } = await fixture.cli(`${kind}-create`, args);
     const { data: again } = await fixture.cli(`${kind}-replay`, args);
     require(first.outcome === "confirmed" &&

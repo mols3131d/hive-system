@@ -42,7 +42,7 @@ import {
 } from "../results/read-run.ts";
 import { Recorder } from "../results/record.ts";
 import type { Evidence, Store, Tools } from "../results/store.ts";
-import { SEED, slug } from "../sandbox/sandbox.ts";
+import { SEED, slug, uuid } from "../sandbox/sandbox.ts";
 import { finishCleanup, intentPath } from "./cleanup.ts";
 import {
   ACTOR,
@@ -473,9 +473,75 @@ interface ObservedWrite {
   recovery?: Product | null;
 }
 
+function originalIssueCandidate(
+  fixture: Fixture,
+  intent: WriteIntent,
+  attempt: string,
+) {
+  const steps = join(attempt, "steps");
+  const creates = names(steps).filter((name) =>
+    /^\d+-issue-create$/.test(name),
+  );
+  if (creates.length !== 1) return;
+  const step = join(steps, creates[0]);
+  const invocation = join(step, "invocation.json");
+  const stdout = join(step, "stdout");
+  const capture = info(stdout);
+  if (
+    !info(invocation)?.isFile() ||
+    !capture?.isFile() ||
+    capture.size > 64 * 1024
+  )
+    return;
+  const { argv } = readJson<{ argv?: unknown }>(invocation);
+  if (
+    !Array.isArray(argv) ||
+    argv[0] !== fixture.qa.hive ||
+    argv[1] !== "--json"
+  )
+    return;
+  const bound = (flag: string, value: string) => {
+    const index = argv.indexOf(flag);
+    return (
+      index >= 0 &&
+      index === argv.lastIndexOf(flag) &&
+      argv[index + 1] === value
+    );
+  };
+  if (
+    !bound("--request-id", intent.request_id) ||
+    !bound("--area", intent.area_id) ||
+    !bound("--actor", intent.actor)
+  )
+    return;
+
+  const recorded = readJson(stdout);
+  const { data, context } = recorded;
+  if (
+    recorded.ok !== true ||
+    recorded.command !== "issue create" ||
+    data?.kind !== "issue.create" ||
+    data.outcome !== "confirmed" ||
+    data.request_id !== intent.request_id ||
+    data.result?.area_id !== intent.area_id ||
+    context?.workspace_id !== intent.workspace_id ||
+    context.scope?.area_id !== intent.area_id ||
+    context.scope.issue_id !== data.result.issue_id ||
+    typeof data.confirmed_commit !== "string" ||
+    context.db_commit !== data.confirmed_commit
+  )
+    return;
+  return {
+    issue: uuid(data.result.issue_id),
+    commit: data.confirmed_commit,
+    result: data.result,
+  };
+}
+
 async function observeReceipt(
   fixture: Fixture,
   intent: WriteIntent,
+  attempt: string,
 ): Promise<ObservedWrite> {
   const qa = fixture.qa;
   const pending = join(qa.workspaceState(), "pending-request.json");
@@ -504,17 +570,22 @@ async function observeReceipt(
       unlock();
     }
   }
-  if (
-    intent.kind !== "issue" ||
-    intent.purpose !== "replay" ||
-    !intent.selector
-  ) {
+  if (intent.kind !== "issue" || intent.purpose !== "replay") {
     return {
       state: "unresolved",
       recovery,
       reason: "No supported exact online receipt lookup for this write kind.",
     };
   }
+  // Captured stdout only locates the target. Hive must verify the exact
+  // request and its committed effect before this attempt can release anything.
+  const candidate = originalIssueCandidate(fixture, intent, attempt);
+  if (!candidate)
+    return {
+      state: "unresolved",
+      recovery,
+      reason: "The original Issue creation output did not identify its target.",
+    };
   if (qa.meta.phase === "stopped") {
     const unlock = fixture.commandLock();
     try {
@@ -530,13 +601,6 @@ async function observeReceipt(
       reason: "A pending request needs verified-stop recovery.",
     };
   }
-  const {
-    data: { issue },
-  } = await fixture.cli("find-original-issue", [
-    "issue",
-    "show",
-    intent.selector,
-  ]);
   const commit = live.hive.committed_identity.dolt_commit;
   const invocation = randomUUID();
   const stamp = Date.now();
@@ -548,9 +612,9 @@ async function observeReceipt(
     revision: "qa-v1",
     source_ref: "hive-qa-fixture",
     issuer_ref: ACTOR,
-    actor_ref: ACTOR,
+    actor_ref: intent.actor,
     area_id: intent.area_id,
-    issue_id: issue.id,
+    issue_id: candidate.issue,
     operations: ["inspect_operation_receipt"],
     record: {
       kind: "operation_receipt",
@@ -568,7 +632,7 @@ async function observeReceipt(
     `inspect-${invocation}.json`,
   );
   publish(evidence, encode(proof));
-  const { data } = await fixture.cli(
+  const { data, context } = await fixture.cli(
     "inspect-original-receipt",
     [
       "operation",
@@ -577,9 +641,9 @@ async function observeReceipt(
       "--area",
       intent.area_id,
       "--issue",
-      issue.id,
+      candidate.issue,
       "--actor",
-      ACTOR,
+      intent.actor,
       "--invocation-id",
       invocation,
       "--evidence-file",
@@ -587,11 +651,21 @@ async function observeReceipt(
     ],
     { explicit: true },
   );
+  const verified =
+    context?.workspace_id === intent.workspace_id &&
+    context.db_commit === commit &&
+    context.scope?.area_id === intent.area_id &&
+    context.scope.issue_id === candidate.issue &&
+    data?.outcome === "confirmed" &&
+    data.kind === "issue.create" &&
+    data.request_id === intent.request_id &&
+    data.confirmed_commit === candidate.commit &&
+    equal(data.result, candidate.result);
   return {
-    state:
-      data.outcome === "confirmed" && data.result.issue_id === issue.id
-        ? "committed"
-        : "unresolved",
+    state: verified ? "committed" : "unresolved",
+    ...(verified
+      ? {}
+      : { reason: "Hive did not confirm the original Issue creation result." }),
     receipt: data,
   };
 }
@@ -819,7 +893,7 @@ export async function reconcile(
       try {
         if (!original)
           throw new QAError("Original generation or Workspace unavailable.");
-        observation = await observeReceipt(original, intent);
+        observation = await observeReceipt(original, intent, path);
       } catch (error) {
         observation = {
           state: "unresolved",

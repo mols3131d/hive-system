@@ -102,27 +102,20 @@ assert.ok(
 );
 invoke("clean-named-beta", ["clean", "managed-beta"]);
 
-const crashed = runKey(
-  invoke(
-    "after-commit-before-exit",
-    [
-      "run",
-      "--case",
-      "cli.issue.replay",
-      "--slot",
-      "a=interrupted-issue",
-      "--synthetic-writes",
-    ],
-    {
-      expected: 75,
-      hook: `
+const issueReplay = ["run", "--case", "cli.issue.replay", "--synthetic-writes"];
+const afterIssueCommit = `
   const put = Store.prototype.put;
   Store.prototype.put = function(path, record, ...args) {
     if (basename(path) === "exit.json" && dirname(path).endsWith("-issue-create") && record.process_exit === 0) process.exit(75);
     return put.call(this, path, record, ...args);
   };
-`,
-    },
+`;
+
+const crashed = runKey(
+  invoke(
+    "after-commit-before-exit",
+    [...issueReplay, "--slot", "a=interrupted-issue"],
+    { expected: 75, hook: afterIssueCommit },
   ),
 );
 const interrupted = report("interrupted-report", crashed);
@@ -219,6 +212,60 @@ const freshIntent = json(
 for (const field of ["workspace_id", "area_id", "generation", "request_id"])
   assert.notEqual(freshIntent[field], receipt.intent[field]);
 invoke("clean-reconciled-sandbox", ["clean", "interrupted-issue"]);
+
+const freshCrash = runKey(
+  invoke("fresh-issue-commit-interrupted", issueReplay, {
+    expected: 75,
+    hook: afterIssueCommit,
+  }),
+);
+const [freshReceipt] = JSON.parse(
+  invoke("fresh-issue-commit-recovered", ["reconcile", freshCrash]),
+);
+assert.equal(freshReceipt.state, "committed");
+assert.equal(freshReceipt.receipt.result.number, 2);
+assert.equal(report("fresh-issue-recovery-report", freshCrash).released, true);
+
+const repeatedIssue = [...issueReplay, "--slot", "a=repeated-issue"];
+invoke("named-issue-first", repeatedIssue);
+const repeated = runKey(
+  invoke("named-issue-second-interrupted", repeatedIssue, {
+    expected: 75,
+    hook: afterIssueCommit,
+  }),
+);
+const created = join(
+  folder(repeated),
+  "cases/cli.issue.replay/default/attempt-0001/steps/001-issue-create/stdout",
+);
+const recorded = json(created).data;
+assert.equal(recorded.result.number, 3);
+const savedCapture = join(proof, "named-issue-create.stdout");
+fs.renameSync(created, savedCapture);
+const [unproven] = JSON.parse(
+  invoke("named-issue-target-unavailable", ["reconcile", repeated], {
+    expected: 1,
+  }),
+);
+assert.equal(unproven.state, "unresolved");
+assert.match(unproven.reason, /did not identify its target/);
+assert.equal(report("named-issue-unresolved-report", repeated).released, false);
+invoke("named-issue-unresolved-slot-refused", repeatedIssue, { expected: 1 });
+fs.renameSync(savedCapture, created);
+const [repeatedReceipt] = JSON.parse(
+  invoke("named-issue-second-recovered", ["reconcile", repeated]),
+);
+assert.equal(repeatedReceipt.state, "committed");
+assert.equal(repeatedReceipt.intent.request_id, recorded.request_id);
+assert.equal(
+  repeatedReceipt.receipt.confirmed_commit,
+  recorded.confirmed_commit,
+);
+assert.deepEqual(repeatedReceipt.receipt.result, recorded.result);
+const repeatedReport = report("named-issue-recovery-report", repeated);
+assert.equal(repeatedReport.released, true);
+assert.equal(repeatedReport.cases[0].steps[0].exit.process_exit, "unobserved");
+invoke("clean-named-repeated-issue", ["clean", "repeated-issue"]);
 
 const clearCrash = runKey(
   invoke("after-A-delete-before-confirmation", smoke, {
