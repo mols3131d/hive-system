@@ -382,6 +382,18 @@ the fixture and reservation.
 To reproduce an original case in newly generated fixtures, use
 `run --from RUN --case ID[:VARIANT]` with the same catalog and installation.
 `run --from RUN --failed` selects only completed product failures.
+Synthetic approvals apply to one invocation. Pass `--synthetic-writes` again
+when reproducing an approval-dependent case, even if the original run used it.
+Without the flag, the follow-up reports that case as `blocked`.
+
+To reproduce failed cases from the original run with synthetic approvals, use
+its run ID as `run_id`.
+
+```sh
+node --experimental-ffi "$qa" --workspaces-root "$base" --config "$base/config.yml" \
+  run --from "$run_id" --failed --synthetic-writes </dev/null
+```
+
 Summaries link the origin and follow-up runs and show prior attempt verdicts
 without counting the same case twice.
 
