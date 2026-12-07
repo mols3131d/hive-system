@@ -3,8 +3,8 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { config } from "../src/config/config.ts";
 import { info } from "../src/platform/files.ts";
-import { config } from "../src/results/store.ts";
 import { platform } from "../src/sandbox/sandbox.ts";
 
 const { values } = parseArgs({

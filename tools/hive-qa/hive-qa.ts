@@ -46,6 +46,7 @@ const display = (value: unknown) => console.log(JSON.stringify(value, null, 2));
 
 async function main(args: string[]): Promise<number> {
   const { catalog } = await import("./src/cases/cases.ts");
+  const { config, toolPaths } = await import("./src/config/config.ts");
   const { reports } = await import("./src/reporting/report.ts");
   const { share } = await import("./src/results/record.ts");
   const { cleanSlot, reconcile, runPlan, triage } = await import(
@@ -53,7 +54,7 @@ async function main(args: string[]): Promise<number> {
   );
   const { readHistory, readRun } = await import("./src/results/read-run.ts");
   const { platform } = await import("./src/sandbox/sandbox.ts");
-  const { config, Store, toolPaths } = await import("./src/results/store.ts");
+  const { Store } = await import("./src/results/store.ts");
   const { identifier, info, names } = await import("./src/platform/files.ts");
   const index = args.findIndex(
     (value, i) =>
@@ -88,6 +89,8 @@ async function main(args: string[]): Promise<number> {
   platform(base);
   const path = globals.config ?? join(homedir(), ".config/hive-qa/config.yml");
   const explicit = globals.config !== undefined;
+  const readConfig = () => config(path, explicit);
+  const readPolicy = () => readConfig()[0];
   if (cmd === "run") {
     const { values } = parseArgs({
       args: rest,
@@ -109,8 +112,8 @@ async function main(args: string[]): Promise<number> {
         "Use --failed with --from, or select named cases in the previous run.",
       );
     }
-    const [, tools, defaults] = config(path, explicit);
-    const store = new Store(base, path, explicit, true);
+    const [requestedPolicy, tools, defaults] = readConfig();
+    const store = new Store(base, path, readPolicy, requestedPolicy);
     store.policy();
     return runPlan(
       {
@@ -127,7 +130,7 @@ async function main(args: string[]): Promise<number> {
       defaults,
     );
   }
-  const store = new Store(base, path, explicit);
+  const store = new Store(base, path, readPolicy);
   store.policy();
   switch (cmd) {
     case "status":
@@ -140,12 +143,7 @@ async function main(args: string[]): Promise<number> {
       if (cmd === "reconcile") return reconcile(base, store, id);
       if (cmd === "clean")
         display(
-          await cleanSlot(
-            base,
-            store,
-            id,
-            toolPaths(config(path, explicit)[1], path),
-          ),
+          await cleanSlot(base, store, id, toolPaths(readConfig()[1], path)),
         );
       else
         display(

@@ -6,6 +6,7 @@ import { basename, dirname, join, relative } from "node:path";
 import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { Cases, catalog, selection } from "../src/cases/cases.ts";
+import { config, toolPaths } from "../src/config/config.ts";
 import { caseExecution } from "../src/execution/run.ts";
 import {
   encode,
@@ -17,14 +18,9 @@ import {
   readJson,
 } from "../src/platform/files.ts";
 import { io, owner } from "../src/platform/linux.ts";
+import { MIB } from "../src/results/policy.ts";
 import { Recorder, share } from "../src/results/record.ts";
-import {
-  config,
-  type Evidence,
-  MIB,
-  Store,
-  toolPaths,
-} from "../src/results/store.ts";
+import { type Evidence, Store } from "../src/results/store.ts";
 
 process.umask(0o077);
 const requested = process.env.HIVE_QA_TEST_BASE;
@@ -36,15 +32,16 @@ const fail = (code: string) => {
 function fixture(t: TestContext) {
   const base = fs.mkdtempSync(join(requested ?? tmpdir(), "qa-storage-"));
   if (!requested) t.after(() => fs.rmSync(base, { recursive: true }));
-  const config = join(base, "config.yml");
+  const configPath = join(base, "config.yml");
   function setCapacity(capacity: number, raw = 1, shared = 2) {
     fs.writeFileSync(
-      config,
+      configPath,
       `results:\n  capacity_mib: ${capacity}\n  private_raw_retention_days: ${raw}\n  shareable_copy_retention_days: ${shared}\n`,
     );
   }
   setCapacity(2);
-  const store = new Store(base, config, true, true);
+  const readPolicy = () => config(configPath, true)[0];
+  const store = new Store(base, configPath, readPolicy, readPolicy());
   const start = (run: string) => store.startRun(run, (policy) => ({ policy }));
   function log(
     run: string,
@@ -76,9 +73,11 @@ function fixture(t: TestContext) {
     return target;
   }
   const script = (body: string) => `import fs from 'node:fs';
+    import { config } from '${library}config/config.ts';
     import { Store } from '${library}results/store.ts';
     import { io } from '${library}platform/linux.ts';
-    const store = new Store(${JSON.stringify(base)}, ${JSON.stringify(config)}, true);
+    const path = ${JSON.stringify(configPath)};
+    const store = new Store(${JSON.stringify(base)}, path, () => config(path, true)[0]);
     ${body}`;
   const spawnArgs = (body: string) => [
     "--experimental-ffi",
@@ -488,7 +487,11 @@ test("a crashed command's staged exit and pending evidence keep their space", (t
   const step = join(folder, "steps/001-crash");
   assert.ok(names(step).some((name) => name.startsWith(".exit.json.")));
   assert.ok(!info(join(step, "exit.json")));
-  const reopened = new Store(dirname(store.root), store.configPath, true);
+  const reopened = new Store(
+    dirname(store.root),
+    store.configPath,
+    store.readPolicy,
+  );
   const before = reopened.capacity();
   assert.equal(
     before.used + before.run_reserved + before.retention_reserved,
@@ -562,7 +565,11 @@ test("recovery output and unfinished staging leave the remaining verdict budget 
   const [stage] = names(cleanup).filter((name) => name.endsWith(".stage"));
   assert.ok(stage && !info(intent));
   const stagedBytes = fs.lstatSync(join(cleanup, stage)).size;
-  const reopened = new Store(dirname(store.root), store.configPath, true);
+  const reopened = new Store(
+    dirname(store.root),
+    store.configPath,
+    store.readPolicy,
+  );
   const after = reopened.capacity();
   assert.equal(after.used - before.used, stagedBytes);
   assert.equal(before.run_reserved - after.run_reserved, stagedBytes);
@@ -831,10 +838,11 @@ test("YAML policy updates keep the policy path bound to the current root", (t) =
     store.capacity().config_error ?? "",
     /Invalid result policy value/,
   );
+  const otherPath = join(dirname(store.root), "other.yml");
   const other = new Store(
     dirname(store.root),
-    join(dirname(store.root), "other.yml"),
-    false,
+    otherPath,
+    () => config(otherPath, false)[0],
   );
   assert.throws(() => other.policy(), /different configuration path/);
 });

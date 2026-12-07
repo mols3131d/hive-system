@@ -34,16 +34,17 @@ their owning component. Use explicit links in the work brief when the
 development environment does not load scoped instructions.
 
 For tool configuration, follow `--config` in the [managed CLI](hive-qa.ts)
-to `config` and `toolPaths` in the [result store](src/results/store.ts).
-They load the YAML sections and resolve tool paths relative to the selected
-file. Follow `verifyTools` in the [execution fixture](src/execution/fixture.ts)
+to `config` and `toolPaths` in the [configuration module](src/config/config.ts).
+They validate the YAML sections and resolve tool paths relative to the selected
+file. The CLI passes the validated policy and a policy reader to the result
+store. Follow `verifyTools` in the [execution fixture](src/execution/fixture.ts)
 for the executable and digest checks before a run.
 
 | Change | Read before editing | Verify |
 | --- | --- | --- |
 | Case in `src/cases/` | [Catalog](src/cases/catalog.yml) and [target calls and assertions](src/cases/cases.ts). An existing target call keeps the change in cases. Use synthetic inputs. | `list --suite smoke` and `run --case ID[:VARIANT]` with stdin closed and verified Hive. |
 | Report in `src/reporting/` | [Read model](src/results/read-run.ts) and [presentation](src/reporting/report.ts). The report consumes a snapshot supplied by the CLI. | [Report observations](src/reporting/report.test.ts). |
-| Reservation or recovery in `src/execution/` | [Execution order](src/execution/run.ts), [whole-slot publication](src/execution/reservations.ts), and the [write boundary](#write-boundary). Read [cleanup](src/execution/cleanup.ts) and [reuse](src/execution/reuse.ts) when same-generation handling changes. | [Reservation races](tests/hive-qa-reservations.ts), [lifecycle](tests/hive-qa-lifecycle.ts), and [reuse](tests/hive-qa-reuse.ts). |
+| Reservation or recovery in `src/execution/` | [Execution order](src/execution/run.ts), [whole-slot publication](src/execution/reservations.ts), [write recovery](src/execution/recover-writes.ts), and the [write boundary](#write-boundary). Read [cleanup](src/execution/cleanup.ts) and [reuse](src/execution/reuse.ts) when same-generation handling changes. | [Reservation races](tests/hive-qa-reservations.ts), [lifecycle](tests/hive-qa-lifecycle.ts), and [reuse](tests/hive-qa-reuse.ts). |
 | Environment in `src/sandbox/` or `src/platform/` | [Owned sandbox](src/sandbox/sandbox.ts), [runtime bootstrap](src/platform/runtime.ts), and [descriptor operations](src/platform/directory.ts). Preserve help before FFI loading. | [Runtime tests](tests/hive-qa-runtime.test.ts) and [named sandbox harness](tests/hive-wsl-qa.ts). |
 | Results or evidence in `src/results/` | [Capacity and retention](src/results/store.ts), [raw and shareable records](src/results/record.ts), [read model](src/results/read-run.ts), and the [write boundary](#write-boundary). | [Storage harness](tests/hive-qa-storage.ts) and [lifecycle](tests/hive-qa-lifecycle.ts). |
 | Shared seed or either consumer | [Workspace scope SQL](../../tests/fixtures/workspace-scope.sql), [sandbox](src/sandbox/sandbox.ts), and [Rust portable scope](../../tests/workspace_init/portable_scope.rs). Keep the common placeholders and fixture hash aligned. The [managed SQL](src/execution/qa-synthetic-scope.sql) supplies the extra synthetic records. | Installed CLI lifecycle and [Rust portable-scope checks](../../docs/guides/wsl2.md#verify-portable-work-scope-on-disposable-workspaces). |
@@ -59,6 +60,7 @@ only when it changes the common seed or its consumer contract.
 ## Write boundary
 
 When editing [run](src/execution/run.ts),
+[write recovery](src/execution/recover-writes.ts),
 [reservations](src/execution/reservations.ts), [cleanup](src/execution/cleanup.ts),
 [reuse](src/execution/reuse.ts), [store](src/results/store.ts), or
 [record](src/results/record.ts), apply this section together with the matching

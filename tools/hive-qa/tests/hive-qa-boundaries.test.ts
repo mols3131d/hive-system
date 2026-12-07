@@ -10,6 +10,7 @@ import ts from "typescript";
 // faults into their owning component, so tests are not production inputs.
 const components = new Set([
   "cases",
+  "config",
   "execution",
   "platform",
   "reporting",
@@ -20,16 +21,19 @@ const managed = "hive-qa.ts";
 const manual = "hive-wsl-qa.ts";
 const publicFiles = new Set([
   "src/cases/cases.ts",
+  "src/config/config.ts",
   "src/execution/run.ts",
   "src/reporting/report.ts",
   "src/results/read-run.ts",
   "src/results/record.ts",
+  "src/results/policy.ts",
   "src/results/store.ts",
   "src/sandbox/sandbox.ts",
 ]);
 const allowed: Record<string, string[]> = {
   [managed]: [
     "cases",
+    "config",
     "execution",
     "platform",
     "reporting",
@@ -38,6 +42,7 @@ const allowed: Record<string, string[]> = {
   ],
   [manual]: ["platform", "sandbox"],
   cases: ["platform"],
+  config: ["platform", "results"],
   execution: ["cases", "platform", "results", "sandbox"],
   platform: [],
   reporting: [],
@@ -202,7 +207,11 @@ function inspect(root: string): string[] {
           fail("case actions cannot access writable I/O");
         const declaredParser =
           name === "yaml" &&
-          ["src/platform/yaml.ts", "src/results/store.ts"].includes(from);
+          [
+            "src/config/config.ts",
+            "src/platform/yaml.ts",
+            "src/results/store.ts",
+          ].includes(from);
         if (!name.startsWith("node:") && !declaredParser)
           fail("use a relative component import or a declared QA dependency");
         continue;
@@ -235,6 +244,14 @@ function inspect(root: string): string[] {
           fail("target is internal to its component");
           continue;
         }
+      }
+      if (
+        group === "config" &&
+        toGroup === "results" &&
+        to !== "src/results/policy.ts"
+      ) {
+        fail("configuration may only use the result policy contract");
+        continue;
       }
       if (
         group === "cases" &&
