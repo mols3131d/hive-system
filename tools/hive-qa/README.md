@@ -9,8 +9,10 @@ Use [`hive-wsl-qa.ts`](hive-wsl-qa.ts) for a named WSL2 fixture and
 reconciliation. The [WSL2 guide](../../docs/guides/wsl2.md#run-independent-local-cli-qa)
 covers verified tools, private fixture directories, and the installed CLI tests.
 The managed CLI reads `~/.config/hive-qa/config.yml` by default or the YAML
-file supplied with `--config`. Use the original checkout, configuration, and
-installed tools to read and reproduce an earlier TOML run.
+file supplied with `--config`. Suites and cases are defined in
+[`catalog.yml`](src/cases/catalog.yml). If a run used the former TOML catalog,
+use its original checkout, configuration, and installed tools to reproduce it.
+Use the original checkout to read runs made with a TOML configuration file.
 
 Both entry points use the repository's root npm dependencies and Node.js
 26.1.0 or later with `--experimental-ffi`. Run the help commands from the
@@ -39,7 +41,7 @@ for the executable and digest checks before a run.
 
 | Change | Read before editing | Verify |
 | --- | --- | --- |
-| Case in `src/cases/` | [Catalog](src/cases/catalog.toml) and [target calls and assertions](src/cases/cases.ts). An existing target call keeps the change in cases. Use synthetic inputs. | `list --suite smoke` and `run --case ID[:VARIANT]` with stdin closed and verified Hive. |
+| Case in `src/cases/` | [Catalog](src/cases/catalog.yml) and [target calls and assertions](src/cases/cases.ts). An existing target call keeps the change in cases. Use synthetic inputs. | `list --suite smoke` and `run --case ID[:VARIANT]` with stdin closed and verified Hive. |
 | Report in `src/reporting/` | [Read model](src/results/read-run.ts) and [presentation](src/reporting/report.ts). The report consumes a snapshot supplied by the CLI. | [Report observations](src/reporting/report.test.ts). |
 | Reservation or recovery in `src/execution/` | [Execution order](src/execution/run.ts), [whole-slot publication](src/execution/reservations.ts), and the [write boundary](#write-boundary). Read [cleanup](src/execution/cleanup.ts) and [reuse](src/execution/reuse.ts) when same-generation handling changes. | [Reservation races](tests/hive-qa-reservations.ts), [lifecycle](tests/hive-qa-lifecycle.ts), and [reuse](tests/hive-qa-reuse.ts). |
 | Environment in `src/sandbox/` or `src/platform/` | [Owned sandbox](src/sandbox/sandbox.ts), [runtime bootstrap](src/platform/runtime.ts), and [descriptor operations](src/platform/directory.ts). Preserve help before FFI loading. | [Runtime tests](tests/hive-qa-runtime.test.ts) and [named sandbox harness](tests/hive-wsl-qa.ts). |

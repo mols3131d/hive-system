@@ -307,9 +307,10 @@ results:
 
 Use integer MiB and days for the result limits. Omitted policy keys use the
 shown defaults. The loader rejects duplicate or unknown keys and invalid
-types or units before starting a run. Use a separate results root for YAML.
-For an earlier TOML run, use its original checkout, configuration, result root,
-and installed tool paths and digests to read the run or reproduce it.
+types or units before starting a run. Use a separate results root when
+switching from a TOML configuration file to YAML.
+If an earlier run used a TOML configuration file, use its original checkout,
+configuration, result root, and installed tool paths and digests.
 
 ```sh
 base=/absolute/path/to/new/qa-base
@@ -325,7 +326,7 @@ The opt-in synthetic decisions apply only to the runner's own registered
 fixture. They use Hive's normal request binding and never authorize an
 operator's or agent's work in a real workspace. Omit `--synthetic-writes`
 to keep approval-requiring cases blocked. Use `--case ID[:VARIANT]` to
-select individual [catalog cases](../../tools/hive-qa/src/cases/catalog.toml).
+select individual [catalog cases](../../tools/hive-qa/src/cases/catalog.yml).
 The catalog selects registered actions and accepts no arbitrary commands.
 
 The runner reserves every A/B slot before starting a fixture. It records and
@@ -391,6 +392,12 @@ the fixture and reservation.
 To reproduce an original case in newly generated fixtures, use
 `run --from RUN --case ID[:VARIANT]` with the same catalog and installation.
 `run --from RUN --failed` selects only completed product failures.
+The runner checks the original catalog bytes, fixture inputs, and installed
+tool identities. The current runner can report runs made with the TOML
+catalog if they used a YAML configuration. To reproduce one, invoke the QA
+CLI from the original checkout with its configuration, result root, and
+installed tools.
+
 Synthetic approvals apply to one invocation. Pass `--synthetic-writes` again
 when reproducing an approval-dependent case, even if the original run used it.
 Without the flag, the follow-up reports that case as `blocked`.

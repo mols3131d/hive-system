@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parse } from "smol-toml";
 import { digest, encode, equal, hash, identifier } from "../platform/files.ts";
 import { type Product, QAError } from "../platform/runtime.ts";
+import { parsePlainQaYaml } from "../platform/yaml.ts";
 
-const CATALOG = join(import.meta.dirname, "catalog.toml");
+const CATALOG = join(import.meta.dirname, "catalog.yml");
 const assertions = {
   saved: ["saved issue and artifact identity", "other target issue refused"],
   partial: ["Issue and Artifact selections unchanged by partial override"],
@@ -282,17 +282,44 @@ export class Cases {
   }
 }
 
-export function catalog(): [Catalog, string] {
-  const bytes = readFileSync(CATALOG);
-  const value = parse(bytes.toString("utf8")) as unknown as Catalog;
+function mapping(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function strings(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.every((entry) => typeof entry === "string")
+  );
+}
+
+export function parseCatalog(bytes: Buffer): Catalog {
+  const value = parsePlainQaYaml(bytes);
+  if (
+    !mapping(value) ||
+    typeof value.version !== "number" ||
+    typeof value.fixture !== "string" ||
+    !mapping(value.suites) ||
+    !Object.values(value.suites).every(strings) ||
+    !mapping(value.cases)
+  )
+    throw new QAError("Invalid QA catalog structure.");
   for (const [name, spec] of Object.entries(value.cases)) {
     identifier(name);
-    const timeout = spec.timeout_seconds ?? 90;
+    if (!mapping(spec))
+      throw new QAError(`Invalid QA case definition: ${name}.`);
+    const timeout =
+      spec.timeout_seconds === undefined ? 90 : spec.timeout_seconds;
     if (
+      typeof spec.version !== "number" ||
+      typeof spec.action !== "string" ||
       !Object.hasOwn(assertions, spec.action) ||
       !Array.isArray(spec.targets) ||
       !spec.targets.length ||
       spec.targets.some((target) => target !== "a" && target !== "b") ||
+      (spec.variants !== undefined && !strings(spec.variants)) ||
+      (spec.requires_approval !== undefined &&
+        typeof spec.requires_approval !== "boolean") ||
+      typeof timeout !== "number" ||
       !Number.isInteger(timeout) ||
       timeout < 1 ||
       timeout > 300 ||
@@ -311,7 +338,12 @@ export function catalog(): [Catalog, string] {
       throw new QAError(`Invalid action or target in ${name}.`);
     }
   }
-  return [value, hash(bytes)];
+  return value as unknown as Catalog;
+}
+
+export function catalog(): [Catalog, string] {
+  const bytes = readFileSync(CATALOG);
+  return [parseCatalog(bytes), hash(bytes)];
 }
 
 export function selection(

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
-import { isMap, isScalar, LineCounter, parseDocument } from "yaml";
+import { isMap, isScalar, parseDocument } from "yaml";
 import { directory } from "../platform/directory.ts";
 import {
   acquireLock,
@@ -26,6 +26,7 @@ import {
   writeAll,
 } from "../platform/files.ts";
 import { errorCode, io, message, openAt, QAError } from "../platform/linux.ts";
+import { parseQaYaml } from "../platform/yaml.ts";
 
 export type Tools = Record<
   "hive" | "hive_sha256" | "hive_source_sha" | "dolt" | "dolt_sha256",
@@ -152,26 +153,7 @@ export function config(
     if (errorCode(error) !== "ENOENT") throw error;
     if (explicit) throw new QAError(`QA configuration does not exist: ${path}`);
   }
-  const lineCounter = new LineCounter();
-  const document = parseDocument(
-    new TextDecoder("utf-8", { fatal: true }).decode(raw),
-    {
-      intAsBigInt: true,
-      lineCounter,
-      merge: false,
-      prettyErrors: false,
-      schema: "core",
-      strict: true,
-      uniqueKeys: true,
-    },
-  );
-  const problem = document.errors[0] ?? document.warnings[0];
-  if (problem) {
-    const { line, col } = lineCounter.linePos(problem.pos[0]);
-    throw new QAError(
-      `Invalid QA YAML at line ${line}, column ${col}: ${problem.message}`,
-    );
-  }
+  const document = parseQaYaml(raw, { intAsBigInt: true });
   function mapping(
     node: unknown,
     name: string,

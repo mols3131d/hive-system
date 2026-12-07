@@ -194,7 +194,6 @@ function inspect(root: string): string[] {
           !(
             name === "node:crypto" ||
             name === "node:path" ||
-            name === "smol-toml" ||
             (name === "node:fs" &&
               values.length &&
               values.every((value) => value === "readFileSync"))
@@ -202,8 +201,8 @@ function inspect(root: string): string[] {
         )
           fail("case actions cannot access writable I/O");
         const declaredParser =
-          (from === "src/cases/cases.ts" && name === "smol-toml") ||
-          (from === "src/results/store.ts" && name === "yaml");
+          name === "yaml" &&
+          ["src/platform/yaml.ts", "src/results/store.ts"].includes(from);
         if (!name.startsWith("node:") && !declaredParser)
           fail("use a relative component import or a declared QA dependency");
         continue;
@@ -246,7 +245,9 @@ function inspect(root: string): string[] {
           ((to === "src/platform/files.ts" &&
             values.every((value) => caseFileReaders.has(value))) ||
             (to === "src/platform/runtime.ts" &&
-              values.every((value) => value === "QAError")))
+              values.every((value) => value === "QAError")) ||
+            (to === "src/platform/yaml.ts" &&
+              values.every((value) => value === "parsePlainQaYaml")))
         )
       ) {
         fail("case actions may only use read and value helpers");
