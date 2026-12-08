@@ -10,9 +10,23 @@ Keep executable contracts in code, tests and configuration, and authoring conven
 
 Use existing tools where possible; provision only missing prerequisites for the task, with authorization. Git, Rustup and mise are installed separately.
 
-- Rust: [rust-toolchain.toml](../rust-toolchain.toml) selects the toolchain; [Rust CI](../.github/workflows/rust.yml) owns build and test commands. See the [WSL2 runbook](guides/wsl2.md) for platform prerequisites and an isolated installation.
-- Shared tools: run `mise install` when needed; [mise.toml](../mise.toml) owns tool requests and tasks. For npm-backed scripts and tests, install dependencies with `mise exec -- npm ci --ignore-scripts`. See [package.json](../package.json) and [repository checks](../.github/workflows/repo-checks.yml).
-- Agent setup: use `mise run setup` for initial setup, or `mise run agents-restore` to restore an accepted lock. Setup can change generated files and clone-local Git settings; it is not required for every development task.
+The [WSL2 runbook](guides/wsl2.md) covers Linux prerequisites and isolated CLI
+installation. Run these [mise tasks](../mise.toml) from the repository.
+
+| Command | Purpose |
+| --- | --- |
+| `mise run setup` | Install mise-managed tools and sync dependencies for a fresh checkout. |
+| `mise run upgrade` | Update project mise tools within their configured version ranges. |
+| `mise run sync` | Install the requested Rust tools, fetch locked crates and recreate `node_modules` from the npm lockfile. |
+| `mise run check` | Check Rust, dependencies, scripts, documentation and hook configuration. |
+| `mise run format` | Format Rust, Markdown and Biome-supported files in place. |
+| `mise run test` | Run Rust and repository tooling tests. |
+
+Run sync after pulling changes to the Rust tool pins or Cargo and npm lockfiles.
+Run setup when the mise tool requests change.
+To enable the repository's commit template, run
+`git config --local commit.template .gitmessage`. See [Agent Assets](#agent-assets)
+for Rulesync operations.
 
 ## Development practices
 
@@ -30,6 +44,37 @@ Use existing tools where possible; provision only missing prerequisites for the 
 
 ## Tooling
 
+### Rust checks
+
+The [rustup toolchain file](../rust-toolchain.toml) pins Rust, rustfmt and Clippy.
+The setup and sync tasks install the same nextest and cargo-deny versions as
+[Rust CI](../.github/workflows/rust.yml). To install only the Cargo extensions,
+use the aliases in [Cargo config](../.cargo/config.toml). Keep Cargo's bin
+directory on your PATH.
+
+```sh
+cargo install-nextest
+cargo install-deny
+```
+
+Run the same checks as CI before submitting a Rust change.
+
+```sh
+cargo nextest run --locked --all-targets
+cargo deny --locked check
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo build --locked
+```
+
+Nextest skips tests marked ignored by default. To opt into the Dolt integration
+tests, follow [CLI verification](guides/cli-verification.md) and the
+[WSL2 runbook](guides/wsl2.md) for the required binaries and runtime.
+
+Cargo-deny checks RustSec advisories, duplicate versions, dependency sources
+and the license allowlist in [deny.toml](../deny.toml). Advisory checks use
+the current RustSec database, so results can change without a lockfile change.
+
 ### Tool versions
 
 Major-prefix requests can drift. Review release changes and generated or lint diffs on Rulesync, rumdl and Biome upgrades; check compatibility for Node.js and Lefthook. Use a reviewed `mise.lock` when exact tool reproducibility matters.
@@ -38,7 +83,8 @@ Major-prefix requests can drift. Review release changes and generated or lint di
 
 - Development assets belong to `.rulesync/` and [rulesync.jsonc](../rulesync.jsonc); distributable Hive assets belong to [agents-configs/](../agents-configs/README.md). Do not mix scopes or edit generated projections. Upstream sources remain upstream-owned unless ownership is explicitly transferred.
 - Review provenance, trust and runtime compatibility when changing selections. Do not implicitly refresh on a frozen lock mismatch. Preview destructive projection changes where possible; inspect resulting lock, projection and ignore diffs before committing.
-- When retiring development projections, preview the exact scope with `mise run agents-retire -- <targets> --features <features>`. Supply explicit comma-separated lists of retired targets and features. Review the preview and add `--apply` only for approved removal. Applying also refreshes managed ignore entries using the active selection. Setup and restore cannot infer previously configured targets.
+- Run `mise exec -- node scripts/manage-agent-assets.ts setup` for initial projection setup or use `restore` with a reviewed lock. Use `preview` to inspect generation and `refresh` to explicitly update upstream revisions. The [agent asset manager](../scripts/manage-agent-assets.ts) lists the available commands with `--help`.
+- When retiring development projections, preview the exact scope with `mise exec -- node scripts/manage-agent-assets.ts retire <targets> --features <features>`. Supply explicit comma-separated lists of retired targets and features. Review the preview and add `--apply` only for approved removal. Applying also refreshes managed ignore entries using the active selection. Setup and restore cannot infer previously configured targets.
 - Scope instructions to actual responsibilities; use supported path-matched rules and task-selected Skills where appropriate.
 - When evaluating the harness or changing instruction loading, distinguish configured, reachable and observed applied. Verify actual instruction/Skill loading and representative behavior, including permission boundaries; record runtime, ref, loaded sources, outcome and limitations. Untested runtimes remain unverified.
 

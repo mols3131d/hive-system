@@ -207,7 +207,10 @@ test("install failures tailor rate-limit and partial-lock hints by command and l
     1,
   );
   assert.match(setupWithLockErrors.join("\n"), /GITHUB_TOKEN or GH_TOKEN/);
-  assert.match(setupWithLockErrors.join("\n"), /rerun 'mise run setup'/);
+  assert.match(
+    setupWithLockErrors.join("\n"),
+    /Rerun 'mise exec -- node scripts\/manage-agent-assets\.ts setup'/,
+  );
 
   const refreshErrors: string[] = [];
   assert.equal(
@@ -218,7 +221,10 @@ test("install failures tailor rate-limit and partial-lock hints by command and l
     }),
     1,
   );
-  assert.match(refreshErrors.join("\n"), /rerun 'mise run agents-refresh'/);
+  assert.match(
+    refreshErrors.join("\n"),
+    /Rerun 'mise exec -- node scripts\/manage-agent-assets\.ts refresh'/,
+  );
   assert.doesNotMatch(refreshErrors.join("\n"), /GITHUB_TOKEN/);
 });
 

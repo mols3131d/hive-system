@@ -9,9 +9,9 @@ The template provisions **shared agent and documentation tooling**, not an appli
 ## First project
 
 1. Create a repository using **Use this template**. Replace the root [README](../../README.md) with the new project's purpose and first-use instructions. Review the inherited [license](../../LICENSE) and keep legally required notices.
-2. Review [Initial Tool Setup](../DEVELOPMENT.md#getting-started), the sources in [Rulesync](../../rulesync.jsonc) and [mise](../../mise.toml), and approve their external downloads and project/local writes before running `mise install`, `mise run setup` and `mise run check`.
-3. Inspect the generated `rulesync.lock`, runtime projections and managed ignore entries (`.gitignore` and `.git/info/exclude` for `.agents/skills/`); commit only reviewed intended artifacts. Run `mise run agents-preview`. For later reinstallations use `mise run agents-restore` with the accepted lock rather than updating upstream revisions.
-4. Choose the **application** language/runtime, its build and test commands and appropriate application CI. Add only the tools the project needs. The shared Node.js scripts and npm CLI tools may coexist with an application in another language.
+2. Choose the application runtime and adapt the [development tasks](../../mise.toml) and CI before setup. Keep the shared Node.js tools wherever the project still uses them.
+3. Review [Initial Tool Setup](../DEVELOPMENT.md#getting-started), the sources in [Rulesync](../../rulesync.jsonc) and [mise](../../mise.toml), and approve their external downloads and project/local writes before running `mise run setup` and the [initial agent asset setup](../DEVELOPMENT.md#agent-assets). Run `mise run check` to verify the checkout.
+4. Inspect the generated `rulesync.lock`, runtime projections and managed ignore entries (`.gitignore` and `.git/info/exclude` for `.agents/skills/`); commit only reviewed intended artifacts. Use the agent asset manager's `preview` command. For later reinstallations use `restore` with the accepted lock.
 5. Record actual outcomes in [Goals](../GOAL.md), technical decisions in [Architecture](../architecture/README.md), and shared contributor guidance in [Development](../DEVELOPMENT.md); keep executable commands in their configurations. Remove guidance that describes only the starter.
 6. Verify at least one actual agent's instruction/Skill loading path using [Harness Verification](../DEVELOPMENT.md#agent-assets). Inspect the new repository's GitHub protection and required checks as described below.
 

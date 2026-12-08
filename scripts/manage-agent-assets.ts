@@ -232,10 +232,8 @@ function reportInstallFailure(
     );
   }
   if ((command === "setup" || command === "refresh") && hasLock) {
-    const retry =
-      command === "setup" ? "mise run setup" : "mise run agents-refresh";
     stderr(
-      `Warning: rulesync.lock may reflect a partial install; rerun '${retry}' rather than trusting it or using 'agents-restore'.`,
+      `Warning: rulesync.lock may reflect a partial install. Rerun 'mise exec -- node scripts/manage-agent-assets.ts ${command}' before using the lock to restore projections.`,
     );
   }
 }
