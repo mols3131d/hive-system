@@ -1,6 +1,14 @@
 {
   "$schema": "https://github.com/dyoshikawa/rulesync/releases/latest/download/config-schema.json",
   "targets": {
+    "agentsmd": {
+      "rules": true,
+      "gitignoreDestination": "gitexclude"
+    },
+    "agentsskills": {
+      "skills": true,
+      "gitignoreDestination": "gitexclude"
+    },
     "codexcli": {
       "subagents": true,
       "skills": true,
@@ -22,6 +30,7 @@
   },
   "outputRoots": ["."],
   "delete": true,
+  "preserveUnmanagedRuleContent": true,
   "sources": [
     {
       "source": "mols3131d/mols-agent-assets",
