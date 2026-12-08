@@ -45,3 +45,9 @@ Thumbs.db
 
 # Rust build output
 /target/
+
+# Track standard agent assets while keeping tool-specific skills local.
+!AGENTS.md
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/mols-test-design/

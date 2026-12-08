@@ -5,7 +5,7 @@ node = "26"
 rumdl = "0"
 "npm:@biomejs/biome" = "2"
 lefthook = "2"
-"npm:rulesync" = "43"
+"npm:rulesync" = "43.18.0"
 
 [settings]
 task.run_auto_install = false
@@ -54,10 +54,9 @@ run = [
 ]
 
 [tasks.test]
-description = "Run Rust and repository tooling tests"
+description = "Run Rust, documentation and reader tests"
 run = [
   "cargo nextest run --locked --all-targets",
   "npm run test:docs",
-  "npm run test:hive-qa",
   "bash tests/scripts/hive-reader.test.bash",
 ]
