@@ -19,7 +19,7 @@ env:
 jobs:
   rust:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -39,8 +39,22 @@ jobs:
           rustup toolchain install --no-self-update
           rustc --version --verbose
           cargo --version
+      - name: Cache pinned Cargo extensions
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/hive-rust-tools
+          key: rust-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}
+      - name: Install pinned Cargo extensions
+        env:
+          CARGO_INSTALL_ROOT: ${{ runner.temp }}/hive-rust-tools
+        run: |
+          cargo install-nextest
+          cargo install-deny
+          printf '%s\n' "$CARGO_INSTALL_ROOT/bin" >> "$GITHUB_PATH"
       - name: Test
-        run: cargo test --locked --all-targets
+        run: cargo nextest run --locked --all-targets
+      - name: Check dependencies
+        run: cargo deny --locked check
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Check lints

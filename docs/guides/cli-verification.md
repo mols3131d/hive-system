@@ -42,10 +42,13 @@ Init builds and verifies the Dolt and Git commits in private sibling staging. It
 
 If init fails or is interrupted before the descriptor move, readers refuse the incomplete target. Private artifacts can remain in the target or under a sibling named `.hive-init-incomplete-*`. A sync error after the descriptor move returns `UNKNOWN_WRITE_OUTCOME` because the workspace may already be visible. Success describes the state observed during the checks under the lock. Later unrelated changes and hostile writes by another process with the same UID fall outside this guarantee.
 
-To run the disposable init tests with the actual installed engines, supply the absolute path to Dolt 2.7.6.
+To run the disposable init tests with the actual installed engines, install
+[nextest](../DEVELOPMENT.md#rust-checks) and supply the absolute path to Dolt
+2.7.6. Use the Git and Linux runtime prerequisites in the
+[WSL2 runbook](wsl2.md#prepare-the-linux-tools).
 
 ```sh
-HIVE_DOLT_BIN=/absolute/path/to/dolt cargo test --locked --test workspace_init -- --include-ignored
+HIVE_DOLT_BIN=/absolute/path/to/dolt cargo nextest run --locked --test workspace_init --run-ignored all
 ```
 
 ## Dolt record validation
@@ -77,14 +80,14 @@ Schema incompatibility and record violations exit 4. Reader authentication failu
 Run the integration tests with the pinned Dolt executable. The fixtures provision disposable data and accounts, invoke the Hive binary built by Cargo, and compare the database commit and working and staged states before and after validation.
 
 ```sh
-HIVE_DOLT_BIN=/absolute/path/to/dolt cargo test --locked --test dolt_validation -- --ignored
+HIVE_DOLT_BIN=/absolute/path/to/dolt cargo nextest run --locked --test dolt_validation --run-ignored only
 ```
 
 To reproduce the schema shape manifest, run its fixture with output enabled. It applies the canonical migration in fresh databases with inherited `utf8mb4_0900_bin` and `utf8mb4_0900_ai_ci` collations. For each database it prints the SHA-256 of the returned table definition after omitting the trailing table-default collation token, with one digest and table name per line in table name order. Both sets must match the checked-in manifest. [Schema shape manifest](../../assets/schema/dolt/0001_schema.sha256).
 
 ```sh
-HIVE_DOLT_BIN=/absolute/path/to/dolt cargo test --locked --test dolt_validation \
-  reproduces_initial_schema_manifest_across_inherited_collations -- --exact --ignored --nocapture
+HIVE_DOLT_BIN=/absolute/path/to/dolt cargo nextest run --locked --test dolt_validation --run-ignored only --no-capture \
+  -E 'test(=reproduces_initial_schema_manifest_across_inherited_collations)'
 ```
 
 ## Committed Issue inspection

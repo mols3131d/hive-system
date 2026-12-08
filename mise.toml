@@ -5,52 +5,58 @@ node = "26"
 rumdl = "0"
 "npm:@biomejs/biome" = "2"
 lefthook = "2"
-"npm:rulesync" = "43"
+"npm:rulesync" = "43.18.0"
 
 [settings]
 task.run_auto_install = false
 
 [tasks.setup]
-description = "Set up Agent Skills and the local Git commit template"
-depends = ["agents-setup"]
-run = "git config --local commit.template .gitmessage"
-
-[tasks.agents-setup]
-description = "Resolve external Skills, generate native projections, and maintain generated ignore entries"
-run = "node scripts/manage-agent-assets.ts setup"
-
-[tasks.agents-restore]
-description = "Restore selected Skills from a reviewed rulesync.lock; fail when it does not cover all sources"
-run = "node scripts/manage-agent-assets.ts restore"
-
-[tasks.agents-check]
-description = "Validate Rulesync configuration without requiring installed .rulesync artifacts (not runtime activation)"
-run = "node scripts/manage-agent-assets.ts check"
-
-[tasks.agents-preview]
-description = "Preview Rulesync write/delete plan after setup or restore (requires .rulesync)"
-run = "node scripts/manage-agent-assets.ts preview"
-
-[tasks.agents-refresh]
-description = "Explicitly update upstream Skill revisions, regenerate target projections, and maintain ignore entries"
-run = "node scripts/manage-agent-assets.ts refresh"
-
-[tasks.agents-retire]
-description = "Preview retired target/feature cleanup; add --apply to remove generated outputs and sync ignores"
-run = "node scripts/manage-agent-assets.ts retire"
-
-[tasks.format]
-description = "Format Markdown and Biome-supported files across the repository; writes changes"
+description = "Install development tools and sync dependencies"
 run = [
-  "rumdl fmt .",
-  "biome format --write .",
+  "mise install",
+  "mise run sync",
+]
+
+[tasks.upgrade]
+description = "Upgrade project mise tools within their configured versions"
+run = "mise upgrade --no-global --no-prune"
+
+[tasks.sync]
+description = "Sync Rust tools and locked Cargo and npm dependencies"
+run = [
+  "rustup toolchain install --no-self-update",
+  "cargo install-nextest",
+  "cargo install-deny",
+  "cargo fetch --locked",
+  "npm ci --ignore-scripts",
 ]
 
 [tasks.check]
-description = "Read-only Markdown, Biome and hook configuration checks; not an application test suite"
+description = "Check Rust, dependencies, scripts, formatting and hook configuration"
 run = [
+  "cargo fmt --all -- --check",
+  "cargo clippy --locked --all-targets -- -D warnings",
+  "cargo deny --locked check",
+  "npm run typecheck:scripts",
+  "npm run docs:index:check",
   "rumdl check .",
   "rumdl fmt --check .",
   "biome check .",
   "lefthook validate",
+]
+
+[tasks.format]
+description = "Format Rust, Markdown and Biome-supported files"
+run = [
+  "cargo fmt --all",
+  "rumdl fmt .",
+  "biome format --write .",
+]
+
+[tasks.test]
+description = "Run Rust, documentation and reader tests"
+run = [
+  "cargo nextest run --locked --all-targets",
+  "npm run test:docs",
+  "bash tests/scripts/hive-reader.test.bash",
 ]

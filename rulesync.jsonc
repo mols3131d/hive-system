@@ -1,27 +1,50 @@
 {
   "$schema": "https://github.com/dyoshikawa/rulesync/releases/latest/download/config-schema.json",
   "targets": {
-    "codexcli": {
-      "subagents": true,
+    "agentsmd": {
+      "rules": true,
+      "gitignoreDestination": "gitexclude"
+    },
+    "agentsskills": {
       "skills": true,
       "gitignoreDestination": "gitexclude"
     },
     "antigravity-ide": {
+      "rules": true,
       "commands": true,
       "subagents": true,
       "skills": true,
+      "hooks": true,
       "gitignoreDestination": "gitexclude"
     },
     "antigravity-cli": {
+      "rules": true,
       "commands": true,
       "subagents": true,
       "skills": true,
-      // Antigravity skips .gitignore entries; use Git's local exclude instead.
+      "hooks": true,
+      "gitignoreDestination": "gitexclude"
+    },
+    "codexcli": {
+      "rules": true,
+      "subagents": true,
+      "skills": true,
+      "hooks": true,
+      "gitignoreDestination": "gitexclude"
+    },
+    "copilot": {
+      "rules": true,
+      "commands": true,
+      "subagents": true,
+      "skills": true,
+      "hooks": true,
       "gitignoreDestination": "gitexclude"
     }
   },
   "outputRoots": ["."],
-  "delete": true,
+  "delete": false,
+  "preserveUnownedHooks": true,
+  "preserveUnmanagedRuleContent": true,
   "sources": [
     {
       "source": "mols3131d/mols-agent-assets",

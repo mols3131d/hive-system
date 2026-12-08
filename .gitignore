@@ -45,3 +45,12 @@ Thumbs.db
 
 # Rust build output
 /target/
+
+# Rulesync local Codex hook ownership record.
+/.codex/.rulesync-hooks-lock.json
+
+# Track standard agent assets while keeping tool-specific skills local.
+!AGENTS.md
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/mols-test-design/
