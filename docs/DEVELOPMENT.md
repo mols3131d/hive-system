@@ -81,12 +81,40 @@ Major-prefix requests can drift. Review release changes and generated or lint di
 
 ### Agent Assets
 
-- Development assets belong to `.rulesync/` and [rulesync.jsonc](../rulesync.jsonc); distributable Hive assets belong to [agents-configs/](../agents-configs/README.md). Do not mix scopes or edit generated projections. Upstream sources remain upstream-owned unless ownership is explicitly transferred.
-- Review provenance, trust and runtime compatibility when changing selections. Do not implicitly refresh on a frozen lock mismatch. Preview destructive projection changes where possible; inspect resulting lock, projection and ignore diffs before committing.
-- Run `mise exec -- node scripts/manage-agent-assets.ts setup` for initial projection setup or use `restore` with a reviewed lock. Use `preview` to inspect generation and `refresh` to explicitly update upstream revisions. The [agent asset manager](../scripts/manage-agent-assets.ts) lists the available commands with `--help`.
-- When retiring development projections, preview the exact scope with `mise exec -- node scripts/manage-agent-assets.ts retire <targets> --features <features>`. Supply explicit comma-separated lists of retired targets and features. Review the preview and add `--apply` only for approved removal. Applying also refreshes managed ignore entries using the active selection. Setup and restore cannot infer previously configured targets.
-- Scope instructions to actual responsibilities; use supported path-matched rules and task-selected Skills where appropriate.
-- When evaluating the harness or changing instruction loading, distinguish configured, reachable and observed applied. Verify actual instruction/Skill loading and representative behavior, including permission boundaries; record runtime, ref, loaded sources, outcome and limitations. Untested runtimes remain unverified.
+Development assets belong to `.rulesync/` and [rulesync.jsonc](../rulesync.jsonc).
+Distributable Hive assets belong to [agents-configs/](../agents-configs/README.md).
+Edit upstream-owned sources upstream and regenerate local projections after
+reviewing source provenance and target compatibility.
+
+From the repository root, install sources, generate projections, and sync
+Git ignore entries.
+
+```sh
+mise exec -- rulesync install &&
+  mise exec -- rulesync generate &&
+  mise exec -- rulesync gitignore --targets codexcli,antigravity-ide,antigravity-cli --features subagents,skills,commands
+```
+
+Use `install --frozen` with a reviewed `rulesync.lock` to restore the locked
+sources. Use `install --update` to explicitly re-resolve source revisions.
+If installation fails, retry the same install command before relying on
+the lockfile. Inspect lockfile, projection, and ignore changes before committing.
+Keep the `gitignore` filters aligned with the active target and feature
+selection in `rulesync.jsonc` and any local override.
+
+CI validates the configuration with `mise exec -- rulesync doctor --strict`.
+After installing sources, preview projection changes with
+`mise exec -- rulesync generate --dry-run --json`.
+
+To retire old outputs, supply explicit comma-separated target and feature
+lists to `generate --retire-targets <targets> --features <features> --dry-run --json`.
+Review the deletion plan, rerun the command without the preview flags when
+removal is approved, and run `gitignore` with the active target and feature
+filters. The install command uses the current source selection and cannot infer
+previously configured targets.
+
+- Scope instructions to actual responsibilities. Use supported path-matched rules and task-selected Skills where appropriate.
+- When evaluating the harness or changing instruction loading, distinguish configured, reachable and observed applied. Verify actual instruction/Skill loading and representative behavior, including permission boundaries. Record runtime, ref, loaded sources, outcome and limitations.
 
 ## Documentation
 

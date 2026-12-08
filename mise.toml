@@ -57,7 +57,7 @@ run = [
 description = "Run Rust and repository tooling tests"
 run = [
   "cargo nextest run --locked --all-targets",
-  "node --test tests/scripts/*.test.ts",
+  "npm run test:docs",
   "npm run test:hive-qa",
   "bash tests/scripts/hive-reader.test.bash",
 ]
