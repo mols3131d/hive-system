@@ -2,7 +2,7 @@ use std::borrow::Borrow;
 
 use mysql::{Transaction, prelude::Queryable};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use time::OffsetDateTime;
 
 use crate::error::{ErrorCode, HiveError};
@@ -13,7 +13,8 @@ use crate::dolt::{
     DoltTarget, Snapshot, context_workflow as workflow, is_uuid, is_uuid_v7,
     issue_relation::{Endpoint, Grant, Issue, as_of, bind_revisions, stale},
     issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, WriteIdentity, digest, invalid, new_uuid_v7,
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7,
     },
     read_error,
     receipt_history::HistoricalReceipt,
@@ -371,7 +372,7 @@ impl ScopedDependency {
         snapshot: &mut Snapshot,
         introduced: &str,
         receipt: &HistoricalReceipt,
-    ) -> Result<Value, HiveError> {
+    ) -> Result<VerifiedReceipt, HiveError> {
         let base = &receipt.base_commit;
         let db = &mut snapshot.connection;
         let issue = &self.evidence.issue.endpoint;
@@ -428,6 +429,14 @@ impl ScopedDependency {
                 ("operation_receipts", 1, 0, 0),
             ],
         )?;
-        Ok(json!(self.result))
+        Ok(VerifiedReceipt {
+            result: json!(self.result),
+            scope: Some(json!({
+                "area_id": self.result.area_id,
+                "issue_id": self.result.issue_id,
+                "prerequisite_area_id": self.result.prerequisite_area_id,
+                "prerequisite_id": self.result.prerequisite_id,
+            })),
+        })
     }
 }

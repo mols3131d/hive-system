@@ -539,11 +539,6 @@ pub(super) fn execute<'a>(
                 "db_commit": if outcome == "confirmed" { &introduced } else { &commit },
                 "policy_revision": workspace.policy_revision(),
                 "scope": scope.unwrap_or_else(|| match request.kind {
-                    Kind::DependencyAdd | Kind::DependencyRemove => json!({
-                        "area_id": request.area_id, "issue_id": result["issue_id"],
-                        "prerequisite_area_id": result["prerequisite_area_id"],
-                        "prerequisite_id": result["prerequisite_id"],
-                    }),
                     Kind::SetParent => json!({
                         "area_id": request.area_id, "issue_id": result["issue"]["issue_id"],
                         "old_parent_id": result["old_parent"]["issue_id"],
@@ -1003,7 +998,9 @@ impl ScopedReceipt {
                 Ok(json!(note.result))
             }
             Self::Update(update) => issue_update::verify_effect(snapshot, commit, receipt, &update),
-            Self::Dependency(dependency) => dependency.verify_effect(snapshot, commit, receipt),
+            Self::Dependency(dependency) => {
+                return dependency.verify_effect(snapshot, commit, receipt);
+            }
             Self::Transition(record) => {
                 return record.verify_write_effect(snapshot, commit, receipt);
             }
