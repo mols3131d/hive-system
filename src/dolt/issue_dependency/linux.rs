@@ -12,14 +12,14 @@ use super::{CommonOptions, DoltSuccess, IssueDependencyArgs};
 use crate::dolt::{
     DoltTarget, Snapshot, context_workflow as workflow, is_uuid, is_uuid_v7,
     issue_relation::{Endpoint, Grant, Issue, as_of, bind_revisions, stale},
-    issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
-        invalid, new_uuid_v7,
-    },
     read_error,
     receipt_history::HistoricalReceipt,
     records::{self, IssueStatus, RecordReader},
     scope::{require_active_area, require_active_area_at},
+    writes::{
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7,
+    },
 };
 
 const ARCHIVED: &str = "Dependency edits require active ancestry for both Areas.";
@@ -172,10 +172,10 @@ fn write_with_target<'a, W: Borrow<workspace_config::Candidate>>(
     };
     let mutation = Dependency {
         fingerprint: request.fingerprint(),
-        decision: issue_writer::read_decision(&args.evidence_file)?,
+        decision: writes::read_decision(&args.evidence_file)?,
         request,
     };
-    issue_writer::execute(workspace, target, &mutation)
+    writes::execute(workspace, target, &mutation)
 }
 
 impl Mutation for Dependency<'_> {
@@ -202,7 +202,7 @@ impl Mutation for Dependency<'_> {
     }
 
     fn evidence(&self) -> Result<String, HiveError> {
-        issue_writer::encode(&self.decision.evidence, self.request.kind)
+        writes::encode(&self.decision.evidence, self.request.kind)
     }
 
     fn check_scope(&self, snapshot: &mut Snapshot) -> Result<(), HiveError> {
@@ -282,7 +282,7 @@ impl Mutation for Dependency<'_> {
             prerequisite_revision,
         };
         Ok(StagedMutation {
-            result: issue_writer::encode(&result, self.request.kind)?,
+            result: writes::encode(&result, self.request.kind)?,
             record_id: result.issue_id,
         })
     }

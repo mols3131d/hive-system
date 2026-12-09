@@ -11,12 +11,11 @@ use time::OffsetDateTime;
 use crate::cli::{CommonOptions, ProjectWrite};
 use crate::dolt::{
     DoltSuccess, DoltTarget, PROJECT_SLUG_SCHEMA_VERSION, Snapshot, context_workflow as workflow,
-    is_uuid, is_uuid_v7,
-    issue_writer::{
+    is_uuid, is_uuid_v7, read_error, valid_project_slug,
+    writes::{
         self, Decision, Kind, Mutation, StagedMutation, WriteIdentity, digest, invalid,
         new_uuid_v7, valid_revision, valid_title,
     },
-    read_error, valid_project_slug,
 };
 use crate::error::{ErrorCode, HiveError};
 
@@ -202,9 +201,9 @@ pub(in crate::dolt) fn write_resolved(
         request: &args.request_id,
         fingerprint: intent.fingerprint(workspace_id, &args.actor),
         intent,
-        decision: issue_writer::read_decision(&args.evidence_file)?,
+        decision: writes::read_decision(&args.evidence_file)?,
     };
-    issue_writer::execute(workspace, target, &mutation)
+    writes::execute(workspace, target, &mutation)
 }
 
 impl Mutation for Planning<'_> {
@@ -246,7 +245,7 @@ impl Mutation for Planning<'_> {
     }
 
     fn evidence(&self) -> Result<String, HiveError> {
-        issue_writer::encode(&self.decision.evidence, self.intent.kind())
+        writes::encode(&self.decision.evidence, self.intent.kind())
     }
 
     fn check_scope(&self, snapshot: &mut Snapshot) -> Result<(), HiveError> {
@@ -313,7 +312,7 @@ impl Mutation for Planning<'_> {
         };
         Ok(StagedMutation {
             record_id: result.project_id.clone(),
-            result: issue_writer::encode(&result, self.intent.kind())?,
+            result: writes::encode(&result, self.intent.kind())?,
         })
     }
 }

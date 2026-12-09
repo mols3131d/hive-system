@@ -11,14 +11,14 @@ use super::{CommonOptions, DoltSuccess, IssueParentArgs};
 use crate::dolt::{
     DoltTarget, Snapshot, context_workflow as workflow, is_uuid, is_uuid_v7,
     issue_relation::{Endpoint, Grant, Issue, bind_revisions, stale},
-    issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
-        invalid, new_uuid_v7,
-    },
     read_error,
     receipt_history::{HistoricalReceipt, verify_delta},
     records::{self, RecordReader},
     scope::{require_active_area, require_active_area_at},
+    writes::{
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7,
+    },
 };
 
 const KIND: Kind = Kind::SetParent;
@@ -232,10 +232,10 @@ fn write_with_target<'a, W: Borrow<workspace_config::Candidate>>(
     };
     let mutation = SetParent {
         fingerprint: request.fingerprint(),
-        decision: issue_writer::read_decision(&args.evidence_file)?,
+        decision: writes::read_decision(&args.evidence_file)?,
         request,
     };
-    issue_writer::execute(workspace, target, &mutation)
+    writes::execute(workspace, target, &mutation)
 }
 
 impl Mutation for SetParent<'_> {
@@ -262,7 +262,7 @@ impl Mutation for SetParent<'_> {
     }
 
     fn evidence(&self) -> Result<String, HiveError> {
-        issue_writer::encode(&self.decision.evidence, KIND)
+        writes::encode(&self.decision.evidence, KIND)
     }
 
     fn check_scope(&self, snapshot: &mut Snapshot) -> Result<(), HiveError> {
@@ -345,7 +345,7 @@ impl Mutation for SetParent<'_> {
             parent: relation.parent.map(advance).transpose()?,
         };
         Ok(StagedMutation {
-            result: issue_writer::encode(&result, KIND)?,
+            result: writes::encode(&result, KIND)?,
             record_id: result.issue.issue_id,
         })
     }

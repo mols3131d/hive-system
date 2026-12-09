@@ -6,13 +6,13 @@ use time::OffsetDateTime;
 use crate::cli::{AreaCreateArgs, CommonOptions, is_slug};
 use crate::dolt::{
     DoltSuccess, DoltTarget, Snapshot, context_workflow as workflow, is_uuid, is_uuid_v7,
-    issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
-        invalid, new_uuid_v7, valid_revision, valid_title,
-    },
     read_error,
     receipt_history::{HistoricalReceipt, verify_delta},
     scope::{require_active_area, require_active_area_at},
+    writes::{
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7, valid_revision, valid_title,
+    },
 };
 use crate::error::{ErrorCode, HiveError};
 
@@ -169,9 +169,9 @@ pub(in crate::dolt) fn write_resolved(
         args,
         scope,
         fingerprint: scope.fingerprint(&args.slug, &args.name),
-        decision: issue_writer::read_decision(&args.evidence_file)?,
+        decision: writes::read_decision(&args.evidence_file)?,
     };
-    issue_writer::execute(workspace, target, &create)
+    writes::execute(workspace, target, &create)
 }
 
 impl Mutation for Create<'_> {
@@ -205,7 +205,7 @@ impl Mutation for Create<'_> {
     }
 
     fn evidence(&self) -> Result<String, HiveError> {
-        issue_writer::encode(&self.decision.evidence, Kind::AreaCreate)
+        writes::encode(&self.decision.evidence, Kind::AreaCreate)
     }
 
     fn check_scope(&self, snapshot: &mut Snapshot) -> Result<(), HiveError> {
@@ -286,7 +286,7 @@ impl Mutation for Create<'_> {
         };
         Ok(StagedMutation {
             record_id: area,
-            result: issue_writer::encode(&result, Kind::AreaCreate)?,
+            result: writes::encode(&result, Kind::AreaCreate)?,
         })
     }
 }

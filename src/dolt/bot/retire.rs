@@ -6,13 +6,12 @@ use time::OffsetDateTime;
 use crate::cli::{BotRetireArgs, CommonOptions};
 use crate::dolt::{
     DoltSuccess, DoltTarget, Snapshot, context_workflow as workflow, is_commit_hash, is_uuid,
-    is_uuid_v7,
-    issue_writer::{
+    is_uuid_v7, read_error,
+    receipt_history::{HistoricalReceipt, verify_delta},
+    writes::{
         self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
         invalid, new_uuid_v7,
     },
-    read_error,
-    receipt_history::{HistoricalReceipt, verify_delta},
 };
 use crate::error::{ErrorCode, HiveError};
 use crate::{workspace_config::Candidate, workspace_status::RuntimeTarget};
@@ -152,7 +151,7 @@ pub(in crate::dolt) fn write_resolved(
     if !is_uuid(&args.request_id) || !workflow::valid_ref(&args.actor) {
         return Err(invalid("Supply a request UUID and an actor reference."));
     }
-    let decision: Decision<RetireEvidence> = issue_writer::read_decision(&args.evidence_file)?;
+    let decision: Decision<RetireEvidence> = writes::read_decision(&args.evidence_file)?;
     let retire = Retire {
         args,
         workspace_id: workspace.workspace_id(),
@@ -164,7 +163,7 @@ pub(in crate::dolt) fn write_resolved(
         ),
         decision,
     };
-    issue_writer::execute(workspace, target, &retire)
+    writes::execute(workspace, target, &retire)
 }
 
 struct Retire<'a> {
@@ -208,7 +207,7 @@ impl Mutation for Retire<'_> {
     }
 
     fn evidence(&self) -> Result<String, HiveError> {
-        issue_writer::encode(&self.decision.evidence, Kind::BotRetire)
+        writes::encode(&self.decision.evidence, Kind::BotRetire)
     }
 
     fn check_scope(&self, _: &mut Snapshot) -> Result<(), HiveError> {
@@ -296,7 +295,7 @@ impl Mutation for Retire<'_> {
         }
         Ok(StagedMutation {
             record_id: result.bot_id.clone(),
-            result: issue_writer::encode(&result, Kind::BotRetire)?,
+            result: writes::encode(&result, Kind::BotRetire)?,
         })
     }
 }

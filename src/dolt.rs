@@ -33,8 +33,6 @@ mod issue_readiness;
 mod issue_relation;
 pub(crate) mod issue_transition;
 pub(crate) mod issue_update;
-#[cfg(target_os = "linux")]
-pub(crate) mod issue_writer;
 pub(crate) mod label;
 pub(crate) mod operation;
 mod project;
@@ -44,6 +42,8 @@ mod records;
 pub(crate) mod resource;
 #[cfg(unix)]
 mod scope;
+#[cfg(target_os = "linux")]
+pub(crate) mod writes;
 
 use std::ffi::OsStr;
 use std::num::NonZeroU16;

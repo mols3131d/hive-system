@@ -10,8 +10,8 @@ use super::{
     Snapshot, context_workflow as workflow, is_uuid_v7,
     issue_note::HOLDER_NOTE_KINDS,
     issue_note_fingerprint::{KIND, MAX_BODY_BYTES, NoteFingerprint},
-    issue_writer::VerifiedReceipt,
     receipt_history::{HistoricalReceipt, valid_sha256},
+    writes::VerifiedReceipt,
 };
 use crate::error::{HiveError, pending_commit_uncertain};
 

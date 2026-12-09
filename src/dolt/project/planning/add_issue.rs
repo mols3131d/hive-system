@@ -112,9 +112,9 @@ pub(super) fn write(
         request: &request.request_id,
         fingerprint: scope.fingerprint(workspace_id, &request.actor),
         scope,
-        decision: issue_writer::read_decision(&request.evidence_file)?,
+        decision: writes::read_decision(&request.evidence_file)?,
     };
-    issue_writer::execute(workspace, target, &mutation)
+    writes::execute(workspace, target, &mutation)
 }
 
 impl Mutation for AddIssue<'_> {
@@ -153,7 +153,7 @@ impl Mutation for AddIssue<'_> {
     }
 
     fn evidence(&self) -> Result<String, HiveError> {
-        issue_writer::encode(&self.decision.evidence, Kind::ProjectAddIssue)
+        writes::encode(&self.decision.evidence, Kind::ProjectAddIssue)
     }
 
     fn check_scope(&self, snapshot: &mut Snapshot) -> Result<(), HiveError> {
@@ -291,7 +291,7 @@ impl Mutation for AddIssue<'_> {
         };
         Ok(StagedMutation {
             record_id: result.project_id.clone(),
-            result: issue_writer::encode(&result, Kind::ProjectAddIssue)?,
+            result: writes::encode(&result, Kind::ProjectAddIssue)?,
         })
     }
 }
@@ -345,7 +345,7 @@ impl ScopedMembership {
         snapshot: &mut Snapshot,
         introduced: &str,
         receipt: &HistoricalReceipt,
-    ) -> Result<issue_writer::VerifiedReceipt, HiveError> {
+    ) -> Result<writes::VerifiedReceipt, HiveError> {
         let base = &receipt.base_commit;
         let result = self.result;
         let member = &result.membership;
@@ -375,7 +375,7 @@ impl ScopedMembership {
                 ("projects", 0, 0, 1),
             ],
         )?;
-        Ok(issue_writer::VerifiedReceipt {
+        Ok(writes::VerifiedReceipt {
             scope: json!({
                 "project_id": result.project_id,
                 "area_id": member.area_id,

@@ -9,15 +9,14 @@ use crate::cli::{ArtifactCreateArgs, CommonOptions};
 use crate::dolt::{
     DoltSuccess, DoltTarget, Snapshot,
     context_resolve::observe_time,
-    context_workflow as workflow, is_uuid, is_uuid_v7,
-    issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
-        invalid, new_uuid_v7, valid_revision, valid_title,
-    },
-    read_error,
+    context_workflow as workflow, is_uuid, is_uuid_v7, read_error,
     receipt_history::{HistoricalReceipt, valid_sha256, verify_delta},
     records::is_artifact_kind,
     scope::{require_active_area, require_active_area_at},
+    writes::{
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7, valid_revision, valid_title,
+    },
 };
 use crate::error::{ErrorCode, HiveError};
 
@@ -93,7 +92,7 @@ struct CurrentDelegation {
 }
 
 fn read_delegation<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, HiveError> {
-    issue_writer::read_workflow_object(path).map_err(|_| workflow::unverified())
+    writes::read_workflow_object(path).map_err(|_| workflow::unverified())
 }
 
 enum Authorization<'a> {
@@ -276,12 +275,10 @@ pub(in crate::dolt) fn write_resolved(
                 reference: read_delegation(&args.evidence_file)?,
                 source,
             },
-            None => {
-                Authorization::Reviewed(Box::new(issue_writer::read_decision(&args.evidence_file)?))
-            }
+            None => Authorization::Reviewed(Box::new(writes::read_decision(&args.evidence_file)?)),
         },
     };
-    issue_writer::execute(workspace, target, &create)
+    writes::execute(workspace, target, &create)
 }
 
 impl Mutation for Create<'_> {
@@ -326,7 +323,7 @@ impl Mutation for Create<'_> {
         let Authorization::Reviewed(decision) = &self.authorization else {
             return Err(workflow::unverified());
         };
-        issue_writer::encode(&decision.evidence, Kind::ArtifactCreate)
+        writes::encode(&decision.evidence, Kind::ArtifactCreate)
     }
 
     fn write_evidence(&self, now: OffsetDateTime) -> Result<String, HiveError> {
@@ -337,7 +334,7 @@ impl Mutation for Create<'_> {
             }
             Authorization::Delegated { reference, source } => {
                 let evidence = self.resolve_delegation(reference, source, now)?;
-                issue_writer::encode(&evidence, Kind::ArtifactCreate)
+                writes::encode(&evidence, Kind::ArtifactCreate)
             }
         }
     }
@@ -357,7 +354,7 @@ impl Mutation for Create<'_> {
         };
         let now = observe_time()?;
         let current = self.resolve_delegation(reference, source, now)?;
-        if issue_writer::encode(&current, Kind::ArtifactCreate)? != staged_evidence {
+        if writes::encode(&current, Kind::ArtifactCreate)? != staged_evidence {
             return Err(workflow::unverified());
         }
         Ok(())
@@ -433,7 +430,7 @@ impl Mutation for Create<'_> {
         };
         Ok(StagedMutation {
             record_id: artifact,
-            result: issue_writer::encode(&result, Kind::ArtifactCreate)?,
+            result: writes::encode(&result, Kind::ArtifactCreate)?,
         })
     }
 }

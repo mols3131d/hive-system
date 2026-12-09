@@ -22,14 +22,14 @@ use super::super::{
     context_evidence::read_evidence_bytes,
     context_workflow as workflow, is_commit_hash, is_uuid, is_uuid_v7,
     issue_readiness::{Blocker, NON_WHITESPACE},
-    issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
-        invalid, new_uuid_v7, valid_revision,
-    },
     read_error,
     receipt_history::{HistoricalReceipt, valid_sha256, verify_delta},
     records::{IssueStatus, is_issue_type},
     scope::{ScopeRef, require_active_area, require_active_area_at},
+    writes::{
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7, valid_revision,
+    },
 };
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
@@ -809,7 +809,7 @@ fn execute(
         .filter(|(issue, rev)| *issue == args.issue && valid_revision(rev))
         .map(|(_, rev)| rev)
         .ok_or_else(|| invalid("Supply one Issue revision as --if-match ISSUE=REV."))?;
-    let decision: Decision<Evidence> = issue_writer::read_decision(&args.evidence_file)?;
+    let decision: Decision<Evidence> = writes::read_decision(&args.evidence_file)?;
     let mut stopped = None;
     let mut result_evidence_ref = None;
     let mut epic = None;
@@ -884,7 +884,7 @@ fn execute(
         decision,
         body,
     };
-    issue_writer::execute(workspace, target, &transition)
+    writes::execute(workspace, target, &transition)
 }
 
 impl Transition<'_> {
@@ -924,7 +924,7 @@ impl Mutation for Transition<'_> {
     }
 
     fn evidence(&self) -> Result<String, HiveError> {
-        issue_writer::encode(&self.decision.evidence, self.identity().kind)
+        writes::encode(&self.decision.evidence, self.identity().kind)
     }
 
     fn check_scope(&self, snapshot: &mut Snapshot) -> Result<(), HiveError> {
@@ -1100,7 +1100,7 @@ impl Mutation for Transition<'_> {
             }
         }
         let kind = self.identity().kind;
-        let encoded = issue_writer::encode(&record, kind)?;
+        let encoded = writes::encode(&record, kind)?;
         db.exec_drop(
             "INSERT INTO issue_updates (id, issue_id, kind, body, author_ref, created_at, transition_json)
              VALUES (?, ?, 'transition', ?, ?, ?, ?)",
@@ -1628,9 +1628,8 @@ pub(in crate::dolt) fn check_scope(
     let created = workflow::parse_time(&receipt.created_at).ok_or_else(workflow::unverified)?;
     binding.verify(&evidence, &receipt.fingerprint, created)?;
     if operation.is_reconciliation()
-        && (issue_writer::encode(&record, Kind::Transition(operation))? != receipt.result
-            || issue_writer::encode(&evidence, Kind::Transition(operation))?
-                != receipt.workflow_evidence)
+        && (writes::encode(&record, Kind::Transition(operation))? != receipt.result
+            || writes::encode(&evidence, Kind::Transition(operation))? != receipt.workflow_evidence)
     {
         return Err(workflow::unverified());
     }

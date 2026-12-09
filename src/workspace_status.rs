@@ -36,7 +36,7 @@ pub(crate) fn run(
     let mut format = options.format.unwrap_or_default();
     #[cfg(target_os = "linux")]
     let result = runtime::run(options, command, &mut format, |bytes, id, nonce| {
-        let pending = crate::dolt::issue_writer::Pending::read(bytes, id, nonce)?;
+        let pending = crate::dolt::writes::Pending::read(bytes, id, nonce)?;
         Ok(move |snapshot: &mut crate::dolt::Snapshot| pending.resolve(snapshot))
     });
     #[cfg(not(target_os = "linux"))]

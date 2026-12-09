@@ -1,7 +1,7 @@
 use serde_json::json;
 
-use crate::dolt::issue_writer::VerifiedReceipt;
 use crate::dolt::receipt_history::{HistoricalReceipt, verify_delta};
+use crate::dolt::writes::VerifiedReceipt;
 
 use super::*;
 

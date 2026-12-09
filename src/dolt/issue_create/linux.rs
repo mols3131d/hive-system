@@ -7,15 +7,14 @@ use super::{CommonOptions, DoltSuccess, ErrorCode, HiveError, IssueCreateArgs};
 use crate::dolt::{
     DoltTarget, Snapshot,
     context_evidence::read_evidence_bytes,
-    context_workflow as workflow, is_uuid, is_uuid_v7,
-    issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
-        invalid, new_uuid_v7, valid_title,
-    },
-    read_error,
+    context_workflow as workflow, is_uuid, is_uuid_v7, read_error,
     receipt_history::{HistoricalReceipt, valid_sha256},
     records::is_issue_type,
     scope::require_active_area,
+    writes::{
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7, valid_title,
+    },
 };
 
 pub(in crate::dolt) const KIND: &str = "issue.create";
@@ -184,7 +183,7 @@ pub(in crate::dolt) fn write_resolved(
             .map(|text| digest(text.as_bytes()))
             .as_deref(),
     );
-    let decision = issue_writer::read_decision(&args.evidence_file)?;
+    let decision = writes::read_decision(&args.evidence_file)?;
     let create = Create {
         args,
         area,
@@ -193,7 +192,7 @@ pub(in crate::dolt) fn write_resolved(
         fingerprint,
         decision,
     };
-    issue_writer::execute(workspace, target, &create)
+    writes::execute(workspace, target, &create)
 }
 
 fn fingerprint(
@@ -245,7 +244,7 @@ impl Mutation for Create<'_> {
     }
 
     fn evidence(&self) -> Result<String, HiveError> {
-        issue_writer::encode(&self.decision.evidence, Kind::Create)
+        writes::encode(&self.decision.evidence, Kind::Create)
     }
 
     fn check_scope(&self, snapshot: &mut Snapshot) -> Result<(), HiveError> {
@@ -350,7 +349,7 @@ impl Mutation for Create<'_> {
              VALUES (?, ?, ?, ?, ?, ?, 'backlog', ?, ?, ?)",
             (&result.issue_id, number, self.area, &args.title, &self.body, &args.kind, &result.issue_revision, sql_time, sql_time),
         ).map_err(read_error)?;
-        let encoded = issue_writer::encode(&result, Kind::Create)?;
+        let encoded = writes::encode(&result, Kind::Create)?;
         Ok(StagedMutation {
             record_id: result.issue_id,
             result: encoded,

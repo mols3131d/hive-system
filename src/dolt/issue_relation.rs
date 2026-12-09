@@ -9,9 +9,9 @@ use crate::error::{ErrorCode, HiveError};
 use super::{
     Snapshot, context_workflow as workflow, is_commit_hash, is_uuid_v7,
     issue_readiness::NON_WHITESPACE,
-    issue_writer::{invalid, valid_revision},
     read_error,
     records::{self, IssueStatus},
+    writes::{invalid, valid_revision},
 };
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
