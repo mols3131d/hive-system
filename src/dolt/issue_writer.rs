@@ -482,7 +482,18 @@ pub(super) fn execute<'a>(
             receipt_at(snapshot, request.request_id, &commit, None).map_err(|_| uncertain())?;
         mutation.verify_decision(observe_time()?)?;
         let (outcome, base, introduced, verified) = if let Some(receipt) = existing {
-            if matches!(request.kind, Kind::ArtifactCreate | Kind::ArtifactUpdate | Kind::AreaCreate | Kind::BotRegister | Kind::BotRetire | Kind::Transition(_) | Kind::SetParent) || request.kind.is_project() || request.kind.is_dependency() {
+            if matches!(
+                request.kind,
+                Kind::ArtifactCreate
+                    | Kind::ArtifactUpdate
+                    | Kind::AreaCreate
+                    | Kind::BotRegister
+                    | Kind::BotRetire
+                    | Kind::Transition(_)
+                    | Kind::SetParent
+            ) || request.kind.is_project()
+                || request.kind.is_dependency()
+            {
                 check_fingerprint(&receipt.fingerprint, request.fingerprint, request.kind)?;
             }
             let scoped = ScopedReceipt::read(
@@ -528,7 +539,6 @@ pub(super) fn execute<'a>(
                 "db_commit": if outcome == "confirmed" { &introduced } else { &commit },
                 "policy_revision": workspace.policy_revision(),
                 "scope": scope.unwrap_or_else(|| match request.kind {
-                    Kind::ProjectCreate | Kind::ProjectSetSlug => json!({"project_id": result["project_id"], "area_id": request.area_id, "issue_id": null}),
                     Kind::DependencyAdd | Kind::DependencyRemove => json!({
                         "area_id": request.area_id, "issue_id": result["issue_id"],
                         "prerequisite_area_id": result["prerequisite_area_id"],
@@ -1008,7 +1018,9 @@ impl ScopedReceipt {
             Self::AreaCreate(scoped) => {
                 return area_create::verify_effect(snapshot, commit, receipt, &scoped);
             }
-            Self::Project(scoped) => planning::verify_effect(snapshot, commit, receipt, *scoped),
+            Self::Project(scoped) => {
+                return planning::verify_effect(snapshot, commit, receipt, *scoped);
+            }
             Self::ProjectAddIssue(scoped) => {
                 return scoped.verify_effect(snapshot, commit, receipt);
             }

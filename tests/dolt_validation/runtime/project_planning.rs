@@ -168,6 +168,10 @@ fn project_planning_crosses_areas_and_recovers_the_exact_membership() {
         assert_eq!(created["data"]["outcome"], "confirmed");
         assert_eq!(created["data"]["base_commit"], baseline.0);
         let project = created["data"]["result"]["project_id"].as_str().unwrap();
+        assert_eq!(
+            created["context"]["scope"],
+            json!({"project_id": project, "area_id": null, "issue_id": null})
+        );
         let project_r1 = created["data"]["result"]["project_revision"]
             .as_str()
             .unwrap();

@@ -1,5 +1,6 @@
-use serde_json::{Value, json};
+use serde_json::json;
 
+use crate::dolt::issue_writer::VerifiedReceipt;
 use crate::dolt::receipt_history::{HistoricalReceipt, verify_delta};
 
 use super::*;
@@ -76,7 +77,7 @@ pub(in crate::dolt) fn verify_effect(
     introduced: &str,
     receipt: &HistoricalReceipt,
     scoped: ScopedProject,
-) -> Result<Value, HiveError> {
+) -> Result<VerifiedReceipt, HiveError> {
     // The receipt introduction verifier validated both commit hashes.
     let base = &receipt.base_commit;
     let result = &scoped.result;
@@ -121,7 +122,10 @@ pub(in crate::dolt) fn verify_effect(
         &[("operation_receipts", 1, 0, 0), ("projects", 1, 0, 0)][..]
     };
     verify_delta(&mut snapshot.connection, base, introduced, expected)?;
-    Ok(json!(result))
+    Ok(VerifiedReceipt {
+        result: json!(result),
+        scope: Some(json!({"project_id": result.project_id, "area_id": null, "issue_id": null})),
+    })
 }
 
 fn verify_slug_assignment(

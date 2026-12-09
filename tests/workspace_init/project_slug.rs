@@ -64,6 +64,10 @@ fn project_slug_retains_v1_history_and_resolves_across_registered_devices() {
             0,
         )
     });
+    assert_eq!(legacy["data"]["outcome"], "confirmed");
+    let legacy_id = legacy["data"]["result"]["project_id"].as_str().unwrap();
+    let legacy_scope = json!({"project_id": legacy_id, "area_id": null, "issue_id": null});
+    assert_eq!(legacy["context"]["scope"], legacy_scope);
 
     let v1_dump = a.fixture.0.join("backup-v1");
     let v1_restore = b.fixture.0.join("restored-v1");
@@ -143,6 +147,7 @@ fn project_slug_retains_v1_history_and_resolves_across_registered_devices() {
             0,
         );
         assert_eq!(legacy_replay["data"]["outcome"], "replayed");
+        assert_eq!(legacy_replay["context"]["scope"], legacy_scope);
         assert_eq!(legacy_replay["data"]["result"], legacy["data"]["result"]);
         assert_eq!(
             legacy_replay["data"]["confirmed_commit"],
@@ -199,11 +204,15 @@ fn project_slug_retains_v1_history_and_resolves_across_registered_devices() {
             "STALE_REVISION",
         );
         let written = write(&a, &source, &assign_args, ASSIGN_REQUEST, &assigned, 0);
+        let assigned_scope = json!({"project_id": PROJECT, "area_id": null, "issue_id": null});
+        assert_eq!(written["data"]["outcome"], "confirmed");
+        assert_eq!(written["context"]["scope"], assigned_scope);
         assert_eq!(written["data"]["result"]["project_id"], PROJECT);
         assert_eq!(written["data"]["result"]["slug"], PROJECT_SLUG);
         assert_ne!(written["data"]["result"]["project_revision"], REV);
         let replay = write(&a, &source, &assign_args, ASSIGN_REQUEST, &assigned, 0);
         assert_eq!(replay["data"]["outcome"], "replayed");
+        assert_eq!(replay["context"]["scope"], assigned_scope);
         assert_eq!(replay["data"]["result"], written["data"]["result"]);
         fail_write(
             &a,
