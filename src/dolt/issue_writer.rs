@@ -23,7 +23,7 @@ use super::{
         HistoricalReceipt, has_receipt_history, receipt_at, receipt_introduction, valid_sha256,
     },
 };
-use crate::error::{ErrorCode, HiveError};
+use crate::error::{ErrorCode, HiveError, pending_commit_uncertain as uncertain};
 use crate::workspace_config::Candidate;
 use crate::workspace_status::{RuntimeTarget, WriterRuntime, token, with_writer_runtime};
 
@@ -1050,13 +1050,6 @@ fn conflict(kind: Kind) -> HiveError {
     HiveError::new(
         ErrorCode::RequestConflict,
         format!("The request UUID is bound to a different {}.", kind.label()),
-    )
-}
-
-pub(crate) fn uncertain() -> HiveError {
-    HiveError::new(
-        ErrorCode::CommitUncertain,
-        "The pending Dolt write outcome could not be established.",
     )
 }
 

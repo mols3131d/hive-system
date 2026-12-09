@@ -35,11 +35,15 @@ const CONFIG_ID: &str = "config-id";
 const CONFIG_SEALS: i32 =
     libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
 
-pub(super) fn run(
+pub(super) fn run<Resolve>(
     options: &CommonOptions,
     command: &WorkspaceCommand,
     format: &mut Format,
-) -> Result<Value, HiveError> {
+    prepare_pending: impl FnOnce(&[u8], &str, &str) -> Result<Resolve, HiveError>,
+) -> Result<Value, HiveError>
+where
+    Resolve: FnOnce(&mut Snapshot) -> Result<&'static str, HiveError>,
+{
     with_registered(
         options,
         format,
@@ -52,20 +56,19 @@ pub(super) fn run(
                 return migration::run(workspace, state, check_selection);
             }
             migration::require_idle(state)?;
-            let id = workspace.workspace_id();
             let root = json_path(&workspace.root.path)?;
             if let WorkspaceCommand::Recover { dolt_bin } = command {
                 return recovery::recover(
                     state,
-                    &workspace.root,
-                    id,
+                    workspace,
                     root,
-                    workspace.storage_schema_version(),
                     dolt_bin,
                     check_selection,
+                    prepare_pending,
                 );
             }
 
+            let id = workspace.workspace_id();
             require_no_launch_intent(state)?;
             let store = recovery::Store::open(&workspace.root)?;
             let server: Option<Server> = read_json(Some(state), "server.json")?;

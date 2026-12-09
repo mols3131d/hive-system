@@ -86,6 +86,14 @@ pub(crate) struct HiveError {
     pub(crate) input: Option<Box<ErrorInput>>,
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn pending_commit_uncertain() -> HiveError {
+    HiveError::new(
+        ErrorCode::CommitUncertain,
+        "The pending Dolt write outcome could not be established.",
+    )
+}
+
 #[cfg(unix)]
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct ErrorInput {

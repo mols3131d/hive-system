@@ -1,7 +1,7 @@
 use super::*;
 use std::os::unix::fs::PermissionsExt;
 
-use crate::dolt::issue_writer::{Pending, uncertain};
+use crate::error::pending_commit_uncertain as uncertain;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -233,15 +233,17 @@ impl StopCapture {
     }
 }
 
-pub(super) fn recover(
+pub(super) fn recover<Resolve>(
     state: &ScopedDirectory,
-    workspace_root: &ScopedDirectory,
-    id: &str,
+    workspace: &Candidate,
     root: &str,
-    storage_schema_version: u32,
     executable: &Path,
     check_selection: &dyn Fn() -> Result<(), HiveError>,
-) -> Result<Value, HiveError> {
+    prepare_pending: impl FnOnce(&[u8], &str, &str) -> Result<Resolve, HiveError>,
+) -> Result<Value, HiveError>
+where
+    Resolve: FnOnce(&mut Snapshot) -> Result<&'static str, HiveError>,
+{
     if !executable.is_absolute() {
         return Err(HiveError::new(
             ErrorCode::InvalidArgument,
@@ -250,9 +252,10 @@ pub(super) fn recover(
     }
     let resolve = || -> Result<Value, HiveError> {
         require_no_launch_intent(state)?;
-        let store = Store::open(workspace_root)?;
+        let store = Store::open(&workspace.root)?;
         let server: Option<Server> = read_json(Some(state), "server.json")?;
         let proof: StoppedRequest = read_proof(state)?;
+        let id = workspace.workspace_id();
         check_server(&proof.server, id, root)?;
         if proof.version != 1
             || proof.server.endpoint.database != DATABASE
@@ -268,7 +271,7 @@ pub(super) fn recover(
         if proof.marker != Fingerprint::pending(&entry)? {
             return Err(uncertain());
         }
-        let marker = Pending::read(&entry.bytes, id, &proof.server.nonce)?;
+        let resolve_pending = prepare_pending(&entry.bytes, id, &proof.server.nonce)?;
         let store_lock = regular(&store.noms, "LOCK")?;
         store.lock(&store_lock)?;
         if proof.store != store.identity(&store_lock)? {
@@ -287,7 +290,14 @@ pub(super) fn recover(
         }
         // Execute the checked inode even if the supplied path is replaced.
         let binary = PathBuf::from(format!("/proc/self/fd/{}", engine.as_raw_fd()));
-        let outcome = inspect_copy(state, &store, id, storage_schema_version, &binary, &marker)?;
+        let outcome = inspect_copy(
+            state,
+            &store,
+            id,
+            workspace.storage_schema_version(),
+            &binary,
+            resolve_pending,
+        )?;
 
         check_selection()?;
         require_no_launch_intent(state)?;
@@ -391,7 +401,7 @@ fn inspect_copy(
     id: &str,
     storage_schema_version: u32,
     executable: &Path,
-    marker: &Pending,
+    resolve_pending: impl FnOnce(&mut Snapshot) -> Result<&'static str, HiveError>,
 ) -> Result<&'static str, HiveError> {
     let scratch = tempfile::Builder::new()
         .prefix(".recovery-")
@@ -472,7 +482,7 @@ fn inspect_copy(
             if snapshot.storage_schema_version != storage_schema_version {
                 return Err(schema_mismatch());
             }
-            let outcome = marker.resolve(&mut snapshot)?;
+            let outcome = resolve_pending(&mut snapshot)?;
             check()?;
             Ok(outcome)
         };
