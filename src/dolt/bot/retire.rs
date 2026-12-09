@@ -1,6 +1,6 @@
 use mysql::{Transaction, prelude::Queryable};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use time::OffsetDateTime;
 
 use crate::cli::{BotRetireArgs, CommonOptions};
@@ -8,7 +8,8 @@ use crate::dolt::{
     DoltSuccess, DoltTarget, Snapshot, context_workflow as workflow, is_commit_hash, is_uuid,
     is_uuid_v7,
     issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, WriteIdentity, digest, invalid, new_uuid_v7,
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7,
     },
     read_error,
     receipt_history::{HistoricalReceipt, verify_delta},
@@ -341,7 +342,7 @@ pub(in crate::dolt) fn verify_effect(
     introduced: &str,
     receipt: &HistoricalReceipt,
     result: &RetireResult,
-) -> Result<Value, HiveError> {
+) -> Result<VerifiedReceipt, HiveError> {
     let evidence: RetireEvidence =
         serde_json::from_str(&receipt.workflow_evidence).map_err(|_| workflow::unverified())?;
     let base = &receipt.base_commit;
@@ -373,7 +374,10 @@ pub(in crate::dolt) fn verify_effect(
     )?;
     let mut response = json!(result);
     response["bot"] = json!(BotMetadata::try_from(retired)?);
-    Ok(response)
+    Ok(VerifiedReceipt {
+        result: response,
+        scope: Some(json!({"bot_id": result.bot_id})),
+    })
 }
 
 fn bot_at(snapshot: &mut Snapshot, commit: &str, bot: &str) -> Result<Vec<BotRow>, HiveError> {

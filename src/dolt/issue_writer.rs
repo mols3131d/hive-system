@@ -544,7 +544,6 @@ pub(super) fn execute<'a>(
                         "prerequisite_area_id": result["prerequisite_area_id"],
                         "prerequisite_id": result["prerequisite_id"],
                     }),
-                    Kind::BotRegister | Kind::BotRetire => json!({"bot_id": result["bot_id"]}),
                     Kind::SetParent => json!({
                         "area_id": request.area_id, "issue_id": result["issue"]["issue_id"],
                         "old_parent_id": result["old_parent"]["issue_id"],
@@ -1025,13 +1024,13 @@ impl ScopedReceipt {
                 return scoped.verify_effect(snapshot, commit, receipt);
             }
             Self::BotRegister(result) => {
-                bot_register::verify_effect(snapshot, commit, receipt, &result)
+                return bot_register::verify_effect(snapshot, commit, receipt, &result);
             }
             Self::Create(result) => {
                 return result.verify_write_effect(snapshot, commit, receipt);
             }
             Self::BotRetire(result) => {
-                bot_retire::verify_effect(snapshot, commit, receipt, &result)
+                return bot_retire::verify_effect(snapshot, commit, receipt, &result);
             }
         }?;
         Ok(VerifiedReceipt {

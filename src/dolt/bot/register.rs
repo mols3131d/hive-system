@@ -2,7 +2,7 @@ use std::path::Path;
 
 use mysql::{Transaction, prelude::Queryable};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use time::OffsetDateTime;
 
 use crate::cli::{BotRegisterArgs, CommonOptions, is_slug};
@@ -10,8 +10,8 @@ use crate::config_git::{PinnedAssets, is_full_lowercase_oid};
 use crate::dolt::{
     DoltSuccess, DoltTarget, Snapshot, context_workflow as workflow, is_uuid, is_uuid_v7,
     issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, WriteIdentity, digest, invalid,
-        new_uuid_v7, valid_title,
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7, valid_title,
     },
     read_error,
     receipt_history::{HistoricalReceipt, verify_delta},
@@ -283,7 +283,7 @@ pub(in crate::dolt) fn verify_effect(
     introduced: &str,
     receipt: &HistoricalReceipt,
     result: &RegisterResult,
-) -> Result<Value, HiveError> {
+) -> Result<VerifiedReceipt, HiveError> {
     // Receipt history validates both commit literals.
     let base = &receipt.base_commit;
     let rows: Vec<BotRow> = snapshot.exec_rows(
@@ -328,5 +328,8 @@ pub(in crate::dolt) fn verify_effect(
         revision.clone(),
         None
     ))?);
-    Ok(response)
+    Ok(VerifiedReceipt {
+        result: response,
+        scope: Some(json!({"bot_id": result.bot_id})),
+    })
 }

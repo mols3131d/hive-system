@@ -243,6 +243,10 @@ fn bot_register_checks_soul_and_confirms_replays_and_recovers() {
             assert_eq!(report["command"], "bot register");
             assert_eq!(report["data"]["outcome"], "confirmed");
             let result = &report["data"]["result"];
+            assert_eq!(
+                report["context"]["scope"],
+                json!({"bot_id": result["bot_id"]})
+            );
             let bot = &result["bot"];
             assert_eq!(result["asset_revision"], asset);
             assert_eq!(bot["slug"], slug);
@@ -612,6 +616,7 @@ fn bot_register_checks_soul_and_confirms_replays_and_recovers() {
         fs::rename(&assets, workspace.join("assets-unavailable")).unwrap();
         let replay = register(first.0, "alpha", &asset, "", 0);
         assert_eq!(replay["data"]["outcome"], "replayed");
+        assert_eq!(replay["context"]["scope"], first.1["context"]["scope"]);
         assert_eq!(replay["data"]["result"], first.1["data"]["result"]);
         assert_eq!(replay["context"]["db_commit"], head.0);
         assert_eq!(
