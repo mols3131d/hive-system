@@ -2,7 +2,7 @@ use std::path::Path;
 
 use mysql::{Transaction, prelude::Queryable};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use time::OffsetDateTime;
 
 use crate::cli::{ArtifactCreateArgs, CommonOptions};
@@ -11,8 +11,8 @@ use crate::dolt::{
     context_resolve::observe_time,
     context_workflow as workflow, is_uuid, is_uuid_v7,
     issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, WriteIdentity, digest, invalid,
-        new_uuid_v7, valid_revision, valid_title,
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7, valid_revision, valid_title,
     },
     read_error,
     receipt_history::{HistoricalReceipt, valid_sha256, verify_delta},
@@ -529,7 +529,7 @@ pub(in crate::dolt) fn verify_effect(
     introduced: &str,
     receipt: &HistoricalReceipt,
     scoped: &ScopedCreate,
-) -> Result<Value, HiveError> {
+) -> Result<VerifiedReceipt, HiveError> {
     // Receipt history validates both commit literals before this verifier runs.
     let base = &receipt.base_commit;
     let result = &scoped.result;
@@ -586,7 +586,10 @@ pub(in crate::dolt) fn verify_effect(
         expected.splice(0..0, [("areas", 0, 0, 1), ("artifact_areas", 1, 0, 0)]);
     }
     verify_delta(&mut snapshot.connection, base, introduced, &expected)?;
-    Ok(json!(result))
+    Ok(VerifiedReceipt {
+        result: json!(result),
+        scope: Some(json!({"area_id": result.area_id, "artifact_id": result.artifact_id})),
+    })
 }
 
 fn verify_area_revision(
@@ -622,6 +625,7 @@ fn verify_area_revision(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     #[test]
     fn commit_delegation_requires_the_same_current_evidence_as_staging() {

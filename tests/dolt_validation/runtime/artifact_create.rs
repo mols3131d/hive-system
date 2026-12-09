@@ -189,6 +189,10 @@ fn artifact_create_confirms_replays_and_recovers() {
         let standalone_id = standalone["data"]["result"]["artifact_id"]
             .as_str()
             .unwrap();
+        assert_eq!(
+            standalone["context"]["scope"],
+            json!({"area_id": null, "artifact_id": standalone_id})
+        );
         let before_linked = storage_state(&mut reader);
         assert_eq!(before_linked.0, standalone["data"]["confirmed_commit"]);
 
@@ -198,6 +202,10 @@ fn artifact_create_confirms_replays_and_recovers() {
         assert_eq!(linked["data"]["outcome"], "confirmed");
         assert_eq!(linked["data"]["base_commit"], before_linked.0);
         let artifact = linked["data"]["result"]["artifact_id"].as_str().unwrap();
+        assert_eq!(
+            linked["context"]["scope"],
+            json!({"area_id": area, "artifact_id": artifact})
+        );
         let area_revision = linked["data"]["result"]["area_revision"].as_str().unwrap();
         assert_ne!(artifact, standalone_id);
         assert_ne!(area_revision, revision);
@@ -252,6 +260,7 @@ fn artifact_create_confirms_replays_and_recovers() {
         let assert_replay = |actual: Value, original: &Value, head: &str| {
             assert_eq!(actual["data"]["outcome"], "replayed");
             assert_eq!(actual["context"]["db_commit"], head);
+            assert_eq!(actual["context"]["scope"], original["context"]["scope"]);
             for field in ["base_commit", "confirmed_commit", "result"] {
                 assert_eq!(actual["data"][field], original["data"][field]);
             }

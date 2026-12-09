@@ -314,6 +314,10 @@ fn artifact_update_confirms_replays_and_recovers() {
         };
         let standalone_result = apply(&standalone_edit, 0);
         assert_eq!(standalone_result["data"]["result"]["area_id"], Value::Null);
+        assert_eq!(
+            standalone_result["context"]["scope"],
+            json!({"area_id": null, "artifact_id": standalone})
+        );
         let empty: Vec<u8> = reader
             .exec_first(
                 "SELECT CAST(body AS BINARY) FROM artifacts WHERE id = ?",
@@ -335,6 +339,10 @@ fn artifact_update_confirms_replays_and_recovers() {
         assert_ne!(revision, REVISION);
         assert_eq!(result["artifact_id"], linked);
         assert_eq!(result["area_id"], area);
+        assert_eq!(
+            confirmed["context"]["scope"],
+            json!({"area_id": area, "artifact_id": linked})
+        );
         let proof: (Vec<u8>, String, bool, bool) = reader.exec_first(
             "SELECT CAST(a.body AS BINARY), a.revision,
                     a.kind = 'report' AND a.title = 'Fixture report' AND a.author_ref = 'fixture-author'
@@ -376,11 +384,14 @@ fn artifact_update_confirms_replays_and_recovers() {
         let later = apply(&later_edit, 0);
         let head = storage_state(&mut reader);
         assert_eq!(head.0, later["data"]["confirmed_commit"]);
-        let replay = apply(&edit, 0);
-        assert_eq!(replay["data"]["outcome"], "replayed");
-        assert_eq!(replay["context"]["db_commit"], head.0);
-        for field in ["base_commit", "confirmed_commit", "result"] {
-            assert_eq!(replay["data"][field], confirmed["data"][field]);
+        for (edit, original) in [(&edit, &confirmed), (&standalone_edit, &standalone_result)] {
+            let replay = apply(edit, 0);
+            assert_eq!(replay["data"]["outcome"], "replayed");
+            assert_eq!(replay["context"]["db_commit"], head.0);
+            assert_eq!(replay["context"]["scope"], original["context"]["scope"]);
+            for field in ["base_commit", "confirmed_commit", "result"] {
+                assert_eq!(replay["data"][field], original["data"][field]);
+            }
         }
         let changed_request = Edit {
             body: b"different request body",

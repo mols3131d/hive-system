@@ -529,7 +529,6 @@ pub(super) fn execute<'a>(
                 "policy_revision": workspace.policy_revision(),
                 "scope": scope.unwrap_or_else(|| match request.kind {
                     Kind::AreaCreate => json!({"area_id": result["area_id"], "parent_id": request.area_id}),
-                    Kind::ArtifactCreate | Kind::ArtifactUpdate => json!({"area_id": request.area_id, "artifact_id": result["artifact_id"]}),
                     Kind::ProjectCreate | Kind::ProjectSetSlug => json!({"project_id": result["project_id"], "area_id": request.area_id, "issue_id": null}),
                     Kind::DependencyAdd | Kind::DependencyRemove => json!({
                         "area_id": request.area_id, "issue_id": result["issue_id"],
@@ -1002,10 +1001,10 @@ impl ScopedReceipt {
             }
             Self::Parent(parent) => parent.verify_effect(snapshot, commit, receipt),
             Self::ArtifactCreate(scoped) => {
-                artifact_create::verify_effect(snapshot, commit, receipt, &scoped)
+                return artifact_create::verify_effect(snapshot, commit, receipt, &scoped);
             }
             Self::ArtifactUpdate(scoped) => {
-                artifact_update::verify_effect(snapshot, commit, receipt, &scoped)
+                return artifact_update::verify_effect(snapshot, commit, receipt, &scoped);
             }
             Self::AreaCreate(scoped) => {
                 area_create::verify_effect(snapshot, commit, receipt, &scoped)
