@@ -250,7 +250,7 @@ fn resolve_workspace(
         }
         #[cfg(target_os = "linux")]
         if let Some(asset_commit) = request.asset_commit {
-            use super::issue::context::{SnapshotInputs, resolve_snapshot};
+            use super::context::{SnapshotInputs, resolve_snapshot};
 
             return crate::workspace_status::with_owned_snapshot(workspace, target, |snapshot| {
                 // Capture freshness only after the runtime lock, ownership

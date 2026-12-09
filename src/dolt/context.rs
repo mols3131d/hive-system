@@ -3,29 +3,22 @@
 //! establishes the database selection, not the actor's workflow authority.
 
 use crate::dolt::directive_receipt as activation_receipt;
-#[path = "context/assembly.rs"]
 mod assembly;
-#[path = "context/directives.rs"]
 mod directives;
-#[path = "context/references.rs"]
 mod references;
-#[path = "context/resume.rs"]
 mod resume;
 use crate::dolt::context_workflow as workflow;
 
 use std::collections::HashSet;
 
-use super::{
-    IssueDetail, IssueMetaRow, MAX_INLINE_BYTES, load_issue_detail, load_issue_meta,
-    parse_selector, validate_issue,
-};
 use crate::dolt::{
     Snapshot,
     area::select_area,
     is_uuid_v7,
+    issue::{IssueDetail, MAX_INLINE_BYTES, SelectedIssue},
     issue_readiness::NON_WHITESPACE,
     project::is_project_status,
-    records::{Diagnostics, IssueStatus, is_issue_type},
+    records::{IssueStatus, is_issue_type},
 };
 use crate::error::{ErrorCode, HiveError};
 
@@ -58,7 +51,7 @@ struct Scope {
     // checks and confer no additional disclosure scope.
     ancestry: Vec<AreaRef>,
     project: Option<ProjectSummary>,
-    issue: Option<IssueMetaRow>,
+    issue: Option<SelectedIssue>,
 }
 
 fn resolve_scope(
@@ -85,28 +78,23 @@ fn resolve_scope(
     }
 
     let issue = issue
-        .map(|selector| load_issue_meta(snapshot, &parse_selector(selector)?))
+        .map(|selector| SelectedIssue::read(snapshot, selector))
         .transpose()?;
-    if let Some((id, _, owner, ..)) = &issue {
-        if !is_uuid_v7(id) || !is_uuid_v7(owner) {
-            return Err(invalid_record(
-                "The selected Issue has an invalid ID or owning Area.",
-            ));
-        }
-        if area.is_some_and(|area| area != owner) {
-            return Err(HiveError::new(
-                ErrorCode::InvalidArgument,
-                "The selected Area must match the Issue's owning Area.",
-            ));
-        }
+    if let Some(issue) = &issue
+        && area.is_some_and(|area| area != issue.area_id())
+    {
+        return Err(HiveError::new(
+            ErrorCode::InvalidArgument,
+            "The selected Area must match the Issue's owning Area.",
+        ));
     }
     let ancestry = load_ancestry(
         snapshot,
-        issue.as_ref().map(|row| row.2.as_str()).or(area),
+        issue.as_ref().map(SelectedIssue::area_id).or(area),
         issue.is_some(),
     )?;
     let project = project
-        .map(|id| load_project(snapshot, id, issue.as_ref().map(|row| row.0.as_str())))
+        .map(|id| load_project(snapshot, id, issue.as_ref().map(SelectedIssue::id)))
         .transpose()?;
     Ok(Scope {
         db_commit: snapshot.commit.clone(),
@@ -236,18 +224,10 @@ fn collect_work(
             "The context inline budget cannot exceed 64 KiB.",
         ));
     }
-    let Some(meta) = &scope.issue else {
+    let Some(selected_issue) = &scope.issue else {
         return Ok(None);
     };
-    let mut issue = load_issue_detail(snapshot, meta.clone(), budget)?;
-    let mut diagnostics = Diagnostics::default();
-    validate_issue(&issue, &mut diagnostics);
-    let claimed = super::load_claim_id(snapshot, &issue, &mut diagnostics)?.is_some();
-    if !diagnostics.items.is_empty() || issue.revision.trim().is_empty() {
-        return Err(invalid_record(
-            "The selected Issue or its current Claim is invalid.",
-        ));
-    }
+    let (mut issue, claimed) = selected_issue.read_context_detail(snapshot, budget)?;
     let inline_bytes = issue.inline_bytes();
     let (prerequisites, prerequisite_blocked) = load_prerequisites(snapshot, &issue)?;
     if let Some(id) = &issue.parent_id {
@@ -271,7 +251,7 @@ fn collect_work(
     }
     let (handoff, _) = load_updates(snapshot, &issue.id, true, 0)?;
     // Closure author is unnecessary for resume.
-    issue.closed_by_ref = None;
+    issue.omit_closure_author();
     Ok(Some(Work {
         db_commit: snapshot.commit.clone(),
         issue,
@@ -504,5 +484,4 @@ pub(in crate::dolt) fn resolve_snapshot(
 }
 
 #[cfg(test)]
-#[path = "context/tests.rs"]
 mod tests;
