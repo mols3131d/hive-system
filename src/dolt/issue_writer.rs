@@ -528,7 +528,6 @@ pub(super) fn execute<'a>(
                 "db_commit": if outcome == "confirmed" { &introduced } else { &commit },
                 "policy_revision": workspace.policy_revision(),
                 "scope": scope.unwrap_or_else(|| match request.kind {
-                    Kind::AreaCreate => json!({"area_id": result["area_id"], "parent_id": request.area_id}),
                     Kind::ProjectCreate | Kind::ProjectSetSlug => json!({"project_id": result["project_id"], "area_id": request.area_id, "issue_id": null}),
                     Kind::DependencyAdd | Kind::DependencyRemove => json!({
                         "area_id": request.area_id, "issue_id": result["issue_id"],
@@ -1007,7 +1006,7 @@ impl ScopedReceipt {
                 return artifact_update::verify_effect(snapshot, commit, receipt, &scoped);
             }
             Self::AreaCreate(scoped) => {
-                area_create::verify_effect(snapshot, commit, receipt, &scoped)
+                return area_create::verify_effect(snapshot, commit, receipt, &scoped);
             }
             Self::Project(scoped) => planning::verify_effect(snapshot, commit, receipt, *scoped),
             Self::ProjectAddIssue(scoped) => {
