@@ -96,12 +96,8 @@ impl Kind {
             Self::DependencyAdd | Self::DependencyRemove => "Issue dependency",
             Self::BotRegister => "Bot register",
             Self::BotRetire => "Bot retire",
-            Self::Transition(issue_transition::Operation::Select) => "Issue select",
-            Self::Transition(issue_transition::Operation::Claim) => "Issue claim",
-            Self::Transition(issue_transition::Operation::Cancel) => "Issue cancel",
-            Self::Transition(issue_transition::Operation::Reopen) => "Issue reopen",
             Self::SetParent => "Issue set-parent",
-            Self::Transition(operation) => operation.name(),
+            Self::Transition(operation) => operation.label(),
         }
     }
 
@@ -111,33 +107,10 @@ impl Kind {
 
     fn grants(self, area: Option<&str>) -> &'static [(&'static str, &'static str)] {
         match self {
-            Self::Transition(issue_transition::Operation::Claim) => &[
+            Self::Transition(operation) => operation.grants(),
+            Self::Note => &[
                 ("issues", "UPDATE"),
                 ("issue_updates", "INSERT"),
-                ("issue_claims", "INSERT"),
-                ("operation_receipts", "INSERT"),
-            ],
-            Self::Note
-            | Self::Transition(
-                issue_transition::Operation::Select
-                | issue_transition::Operation::SubmitEpic
-                | issue_transition::Operation::RequestChanges
-                | issue_transition::Operation::Accept
-                | issue_transition::Operation::Cancel
-                | issue_transition::Operation::Reopen,
-            ) => &[
-                ("issues", "UPDATE"),
-                ("issue_updates", "INSERT"),
-                ("operation_receipts", "INSERT"),
-            ],
-            Self::Transition(
-                issue_transition::Operation::Release
-                | issue_transition::Operation::Recover
-                | issue_transition::Operation::Submit,
-            ) => &[
-                ("issues", "UPDATE"),
-                ("issue_updates", "INSERT"),
-                ("issue_claims", "DELETE"),
                 ("operation_receipts", "INSERT"),
             ],
             Self::Update | Self::SetParent => {
@@ -1031,7 +1004,7 @@ impl ScopedReceipt {
             Self::Update(update) => issue_update::verify_effect(snapshot, commit, receipt, &update),
             Self::Dependency(dependency) => dependency.verify_effect(snapshot, commit, receipt),
             Self::Transition(record) => {
-                issue_transition::verify_effect(snapshot, commit, receipt, &record)
+                return record.verify_write_effect(snapshot, commit, receipt);
             }
             Self::Parent(parent) => parent.verify_effect(snapshot, commit, receipt),
             Self::ArtifactCreate(scoped) => {

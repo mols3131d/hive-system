@@ -23,8 +23,8 @@ use super::super::{
     context_workflow as workflow, is_commit_hash, is_uuid, is_uuid_v7,
     issue_readiness::{Blocker, NON_WHITESPACE},
     issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, WriteIdentity, digest, invalid,
-        new_uuid_v7, valid_revision,
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7, valid_revision,
     },
     read_error,
     receipt_history::{HistoricalReceipt, valid_sha256, verify_delta},
@@ -85,6 +85,43 @@ impl Operation {
             Self::Release => "issue.release",
             Self::Cancel => "issue.cancel",
             Self::Reopen => "issue.reopen",
+        }
+    }
+
+    pub(in crate::dolt) fn label(self) -> &'static str {
+        match self {
+            Self::Select => "Issue select",
+            Self::Claim => "Issue claim",
+            Self::Cancel => "Issue cancel",
+            Self::Reopen => "Issue reopen",
+            _ => self.name(),
+        }
+    }
+
+    pub(in crate::dolt) fn grants(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Claim => &[
+                ("issues", "UPDATE"),
+                ("issue_updates", "INSERT"),
+                ("issue_claims", "INSERT"),
+                ("operation_receipts", "INSERT"),
+            ],
+            Self::Release | Self::Recover | Self::Submit => &[
+                ("issues", "UPDATE"),
+                ("issue_updates", "INSERT"),
+                ("issue_claims", "DELETE"),
+                ("operation_receipts", "INSERT"),
+            ],
+            Self::Select
+            | Self::SubmitEpic
+            | Self::RequestChanges
+            | Self::Accept
+            | Self::Cancel
+            | Self::Reopen => &[
+                ("issues", "UPDATE"),
+                ("issue_updates", "INSERT"),
+                ("operation_receipts", "INSERT"),
+            ],
         }
     }
 
@@ -1448,6 +1485,19 @@ fn stale() -> HiveError {
 }
 
 impl Record {
+    pub(in crate::dolt) fn verify_write_effect(
+        &self,
+        snapshot: &mut Snapshot,
+        introduced: &str,
+        receipt: &HistoricalReceipt,
+    ) -> Result<VerifiedReceipt, HiveError> {
+        let result = verify_effect(snapshot, introduced, receipt, self)?;
+        Ok(VerifiedReceipt {
+            result,
+            scope: Some(json!({"area_id": self.area_id, "issue_id": self.issue_id})),
+        })
+    }
+
     fn valid_ids(&self) -> bool {
         is_uuid_v7(&self.transition_id)
             && is_uuid_v7(&self.issue_revision)
@@ -1702,6 +1752,11 @@ fn verify_rows(
         return Err(workflow::unverified());
     }
 
+    let mut expected = vec![
+        ("issue_updates", 1, 0, 0),
+        ("issues", 0, 0, 1),
+        ("operation_receipts", 1, 0, 0),
+    ];
     if let Some((id, holder)) = record.effect.claim() {
         let claim = Claim::read(db, &record.issue_id, Some(introduced))?;
         if !matches!(claim, Some(claim)
@@ -1709,14 +1764,6 @@ fn verify_rows(
         {
             return Err(workflow::unverified());
         }
-    }
-
-    let mut expected = vec![
-        ("issue_updates", 1, 0, 0),
-        ("issues", 0, 0, 1),
-        ("operation_receipts", 1, 0, 0),
-    ];
-    if record.effect.operation() == Operation::Claim {
         expected.insert(0, ("issue_claims", 1, 0, 0));
     } else if binding.stopped.is_some() {
         expected.insert(0, ("issue_claims", 0, 1, 0));

@@ -115,19 +115,19 @@ pub(super) fn exercise(
     }
     assert_eq!(run_command(&args, 4)["error"]["code"], "INVALID_TRANSITION");
 
-    let (args, path, decision) = command("select", &task, &revision, &id(208), None);
+    let (select_args, path, decision) = command("select", &task, &revision, &id(208), None);
     let mut expired = decision.clone();
     expired["evidence"]["expires_at"] = expired["evidence"]["valid_from"].clone();
     fs::write(&path, expired.to_string()).unwrap();
     let before = storage_state(&mut reader);
     assert_eq!(
-        run_command(&args, 7)["error"]["code"],
+        run_command(&select_args, 7)["error"]["code"],
         "AUTHORITY_UNVERIFIED"
     );
     assert_eq!(storage_state(&mut reader), before);
 
     fs::write(&path, decision.to_string()).unwrap();
-    let selected = run_command(&args, 0);
+    let selected = run_command(&select_args, 0);
     assert_eq!(selected["data"]["result"]["status"], "todo");
     assert!(selected["data"]["result"].get("claim_id").is_none());
     let todo = selected["data"]["result"]["issue_revision"]
@@ -193,13 +193,14 @@ pub(super) fn exercise(
         let right = race(&b);
         (left.join().unwrap(), right)
     });
-    let (winner, loser, args, path, decision, request, holder) = if left.0 == 0 {
-        (left, right, &a, &path_a, evidence_a, &request_a, HOLDER)
+    let (winner, loser, args, losing_args, path, decision, request, holder) = if left.0 == 0 {
+        (left, right, &a, &b, &path_a, evidence_a, &request_a, HOLDER)
     } else {
         (
             right,
             left,
             &b,
+            &a,
             &path_b,
             evidence_b,
             &request_b,
@@ -217,6 +218,14 @@ pub(super) fn exercise(
     assert_eq!(winner.1["data"]["base_commit"], ready.0);
     let after = storage_state(&mut reader);
     assert_eq!(winner.1["data"]["confirmed_commit"], after.0);
+    let scope = json!({"area_id": area, "issue_id": task});
+    assert_eq!(winner.1["context"]["scope"], scope);
+    assert_eq!(
+        run_command(losing_args, 5)["error"]["code"],
+        "CLAIM_CONFLICT"
+    );
+    assert_eq!(storage_state(&mut reader), after);
+    assert!(!marker.exists());
     let stored: (String, String, String, String, String, String) = reader
         .exec_first(
             "SELECT i.status, i.revision, c.claim_id, c.holder_ref, u.author_ref, u.transition_json
@@ -270,9 +279,24 @@ pub(super) fn exercise(
     assert_eq!(run_command(args, 8)["error"]["code"], "COMMIT_UNCERTAIN");
     drop(prior);
     wait_for_session_exit(&mut observer, session);
+    // Reconcile the saved Claim before replaying a different operation.
+    let select_replay = run_command(&select_args, 0);
+    assert_eq!(select_replay["data"]["outcome"], "replayed");
+    assert_eq!(select_replay["data"]["result"], selected["data"]["result"]);
+    assert_eq!(
+        select_replay["data"]["confirmed_commit"],
+        selected["data"]["confirmed_commit"]
+    );
+    assert_eq!(select_replay["context"]["db_commit"], after.0);
+    assert_eq!(select_replay["context"]["scope"], scope);
+    assert_eq!(storage_state(&mut reader), after);
+    assert!(!marker.exists());
+
     let replay = run_command(args, 0);
     assert_eq!(replay["data"]["outcome"], "replayed");
     assert_eq!(replay["data"]["result"], *result);
+    assert_eq!(replay["data"]["confirmed_commit"], after.0);
+    assert_eq!(replay["context"]["scope"], scope);
     assert_eq!(storage_state(&mut reader), after);
     assert!(!marker.exists());
 
@@ -1156,6 +1180,10 @@ fn registered_lifecycle_scope_is_local_to_the_selected_workspace() {
         assert_eq!(applied["data"]["outcome"], "confirmed");
         assert_eq!(applied["context"]["workspace_id"], second_id);
         assert_eq!(applied["data"]["result"]["area_id"], second_area);
+        assert_eq!(
+            applied["context"]["scope"],
+            json!({"area_id": second_area, "issue_id": issue})
+        );
         let after = inspect();
         assert_eq!(after[0], before[0]);
         assert_ne!(after[1].0, before[1].0);
@@ -1178,6 +1206,7 @@ fn registered_lifecycle_scope_is_local_to_the_selected_workspace() {
         );
         assert_eq!(replay["data"]["outcome"], "replayed");
         assert_eq!(replay["data"]["result"], applied["data"]["result"]);
+        assert_eq!(replay["context"]["scope"], applied["context"]["scope"]);
         assert_eq!(
             replay["data"]["confirmed_commit"],
             applied["data"]["confirmed_commit"]
