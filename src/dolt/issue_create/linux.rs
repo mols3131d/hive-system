@@ -9,8 +9,8 @@ use crate::dolt::{
     context_evidence::read_evidence_bytes,
     context_workflow as workflow, is_uuid, is_uuid_v7,
     issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, WriteIdentity, digest, invalid,
-        new_uuid_v7, valid_title,
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7, valid_title,
     },
     read_error,
     receipt_history::{HistoricalReceipt, valid_sha256},
@@ -26,9 +26,43 @@ const MAX_BODY_BYTES: usize = 256 * 1024;
 pub(in crate::dolt) struct CreateResult {
     version: u8,
     area_id: String,
-    pub(in crate::dolt) issue_id: String,
+    issue_id: String,
     number: u64,
     issue_revision: String,
+}
+
+impl CreateResult {
+    pub(in crate::dolt) fn check_current_scope(
+        &self,
+        snapshot: &mut Snapshot,
+    ) -> Result<(), HiveError> {
+        let owners: Vec<String> = snapshot.exec_rows(
+            |commit| {
+                format!(
+                    "SELECT area_id FROM issues AS OF '{commit}' WHERE CAST(id AS BINARY) = ? LIMIT 2"
+                )
+            },
+            (&self.issue_id,),
+        )?;
+        if matches!(owners.as_slice(), [owner] if owner == &self.area_id) {
+            Ok(())
+        } else {
+            Err(workflow::unverified())
+        }
+    }
+
+    pub(in crate::dolt) fn verify_write_effect(
+        &self,
+        snapshot: &mut Snapshot,
+        introduced: &str,
+        receipt: &HistoricalReceipt,
+    ) -> Result<VerifiedReceipt, HiveError> {
+        verify_effect(snapshot, introduced, receipt, self)?;
+        Ok(VerifiedReceipt {
+            result: json!(self),
+            scope: Some(json!({"area_id": self.area_id, "issue_id": self.issue_id})),
+        })
+    }
 }
 
 #[derive(Deserialize, Serialize)]

@@ -2479,6 +2479,8 @@ fn issue_create_writer_fixture(
     assert_eq!(result["area_id"], area);
     assert_eq!(result["number"], 5);
     let issue = result["issue_id"].as_str().unwrap();
+    let scope = serde_json::json!({"area_id": area, "issue_id": issue});
+    assert_eq!(created["context"]["scope"], scope);
     assert_eq!(&issue[14..15], "7");
     assert_eq!(&result["issue_revision"].as_str().unwrap()[14..15], "7");
     assert!(!created.to_string().contains("Synthetic Issue body"));
@@ -2535,6 +2537,9 @@ fn issue_create_writer_fixture(
     assert_eq!(expired["error"]["code"], "AUTHORITY_UNVERIFIED");
     let conflict = create(&request, &area, title, None, 1, 5);
     assert_eq!(conflict["error"]["code"], "REQUEST_CONFLICT");
+    // The other Area exists, but the receipt belongs to this Area.
+    let wrong_scope = create(&request, &id(2), title, Some(body), 1, 7);
+    assert_eq!(wrong_scope["error"]["code"], "AUTHORITY_UNVERIFIED");
     let conflict = create(&id(46), &area, title, None, 1, 5);
     assert_eq!(conflict["error"]["code"], "REQUEST_CONFLICT");
     assert_eq!(storage_state(&mut reader), after);
@@ -2583,6 +2588,52 @@ fn issue_create_writer_fixture(
     prior.query_drop("ROLLBACK").unwrap();
     drop(prior);
     wait_for_session_exit(&mut current, session);
+
+    // A different write reconciles the stored create before checking its own revision.
+    let cancel_request = id(88);
+    let stale_revision = id(4);
+    let reason = "Synthetic cross-command reconciliation";
+    fs::write(
+        &decision_path,
+        IssueDecision {
+            workspace: &workspace,
+            area: &area,
+            actor,
+            request: &cancel_request,
+        }
+        .reconcile("cancel", issue, &stale_revision, reason)
+        .to_string(),
+    )
+    .unwrap();
+    let stale_cancel = run(
+        &[
+            "issue",
+            "cancel",
+            issue,
+            "--workspace-id",
+            &workspace,
+            "--database",
+            "db",
+            "--port",
+            port,
+            "--area",
+            &area,
+            "--actor",
+            actor,
+            "--if-match",
+            &format!("{issue}={stale_revision}"),
+            "--reason",
+            reason,
+            "--request-id",
+            &cancel_request,
+            "--evidence-file",
+            decision_path.to_str().unwrap(),
+        ],
+        5,
+    );
+    assert_eq!(stale_cancel["error"]["code"], "STALE_REVISION");
+    assert!(!marker.exists());
+    assert_eq!(storage_state(&mut reader), after);
     assert_eq!(
         create(&request, &area, title, Some(body), 1, 0)["data"],
         replayed["data"]
@@ -2619,6 +2670,14 @@ fn issue_create_writer_fixture(
     assert!(no_body);
     let inspection_snapshot = storage_state(&mut reader);
     let observed_commit = &inspection_snapshot.0;
+    assert_ne!(observed_commit, &after.0);
+    let later_replay = create(&request, &area, title, Some(body), 1, 0);
+    assert_eq!(later_replay["data"], replayed["data"]);
+    assert_eq!(later_replay["context"]["scope"], scope);
+    assert_eq!(
+        later_replay["context"]["db_commit"],
+        observed_commit.as_str()
+    );
     let invocation = id(86);
     let now = fixture_now();
     let inspection = serde_json::json!({
@@ -2667,6 +2726,27 @@ fn issue_create_writer_fixture(
 
     drop(current);
     drop(reader);
+
+    let other_area = id(2);
+    for sql in [
+        format!("UPDATE issues SET area_id = '{other_area}' WHERE id = '{issue}'"),
+        // A bad receipt base would fail historical proof if it ran before the ownership check.
+        format!(
+            "DELETE FROM issues WHERE id = '{issue}';
+             UPDATE operation_receipts SET base_commit = '{observed_commit}'
+                 WHERE request_id = '{request}'"
+        ),
+    ] {
+        restart(Some(OfflineFixtureEdit::CommitSql(&sql)), None);
+        let mut reader = connect("reader");
+        let unchanged = storage_state(&mut reader);
+        let conflict = create(&request, &area, title, None, 1, 5);
+        assert_eq!(conflict["error"]["code"], "REQUEST_CONFLICT");
+        let refused = create(&request, &area, title, Some(body), 1, 7);
+        assert_eq!(refused["error"]["code"], "AUTHORITY_UNVERIFIED");
+        assert_eq!(storage_state(&mut reader), unchanged);
+        assert!(!marker.exists());
+    }
 
     for (sql, request, error) in [
         (

@@ -496,13 +496,7 @@ pub(super) fn execute<'a>(
             )?;
             check_fingerprint(&receipt.fingerprint, request.fingerprint, request.kind)?;
             if let ScopedReceipt::Create(result) = &scoped {
-                let owners: Vec<String> = snapshot.exec_rows(
-                    |commit| format!("SELECT area_id FROM issues AS OF '{commit}' WHERE CAST(id AS BINARY) = ? LIMIT 2"),
-                    (&result.issue_id,),
-                )?;
-                if !matches!(owners.as_slice(), [owner] if Some(owner.as_str()) == request.area_id) {
-                    return Err(workflow::unverified());
-                }
+                result.check_current_scope(snapshot)?;
             }
             if let ScopedReceipt::ArtifactCreate(scoped) = &scoped {
                 artifact_create::check_current_scope(snapshot, scoped)?;
@@ -1024,8 +1018,7 @@ impl ScopedReceipt {
                 bot_register::verify_effect(snapshot, commit, receipt, &result)
             }
             Self::Create(result) => {
-                issue_create::verify_effect(snapshot, commit, receipt, &result)?;
-                Ok(json!(result))
+                return result.verify_write_effect(snapshot, commit, receipt);
             }
             Self::BotRetire(result) => {
                 bot_retire::verify_effect(snapshot, commit, receipt, &result)
