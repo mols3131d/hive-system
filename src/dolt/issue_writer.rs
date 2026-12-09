@@ -538,9 +538,7 @@ pub(super) fn execute<'a>(
                 "workspace_id": workspace.workspace_id(),
                 "db_commit": if outcome == "confirmed" { &introduced } else { &commit },
                 "policy_revision": workspace.policy_revision(),
-                "scope": scope.unwrap_or_else(|| json!({
-                    "area_id": request.area_id, "issue_id": result["issue_id"],
-                })),
+                "scope": scope,
             }),
             data: json!({
                 "request_id": request.request_id, "kind": request.kind.name(), "outcome": outcome,
@@ -791,8 +789,7 @@ fn confirm(
 
 pub(super) struct VerifiedReceipt {
     pub(super) result: Value,
-    // Migrated operations supply scope from their typed result.
-    pub(super) scope: Option<Value>,
+    pub(super) scope: Value,
 }
 
 enum ScopedReceipt {
@@ -976,59 +973,31 @@ impl ScopedReceipt {
         commit: &str,
         receipt: &HistoricalReceipt,
     ) -> Result<VerifiedReceipt, HiveError> {
-        let result = match self {
-            Self::Note(note) => {
-                if note.evidence.claim_id.is_none() || note.evidence.bot_id.is_some() {
-                    return Err(uncertain());
-                }
-                issue_note_receipt::verify_effect(
-                    snapshot,
-                    commit,
-                    receipt,
-                    &note,
-                    Some(super::issue_note::HOLDER_NOTE_KINDS),
-                )?;
-                Ok(json!(note.result))
-            }
-            Self::Update(update) => issue_update::verify_effect(snapshot, commit, receipt, &update),
-            Self::Dependency(dependency) => {
-                return dependency.verify_effect(snapshot, commit, receipt);
-            }
-            Self::Transition(record) => {
-                return record.verify_write_effect(snapshot, commit, receipt);
-            }
-            Self::Parent(parent) => {
-                return parent.verify_effect(snapshot, commit, receipt);
-            }
+        match self {
+            Self::Note(note) => note.verify_write_effect(snapshot, commit, receipt),
+            Self::Update(update) => update.verify_write_effect(snapshot, commit, receipt),
+            Self::Dependency(dependency) => dependency.verify_effect(snapshot, commit, receipt),
+            Self::Transition(record) => record.verify_write_effect(snapshot, commit, receipt),
+            Self::Parent(parent) => parent.verify_effect(snapshot, commit, receipt),
             Self::ArtifactCreate(scoped) => {
-                return artifact_create::verify_effect(snapshot, commit, receipt, &scoped);
+                artifact_create::verify_effect(snapshot, commit, receipt, &scoped)
             }
             Self::ArtifactUpdate(scoped) => {
-                return artifact_update::verify_effect(snapshot, commit, receipt, &scoped);
+                artifact_update::verify_effect(snapshot, commit, receipt, &scoped)
             }
             Self::AreaCreate(scoped) => {
-                return area_create::verify_effect(snapshot, commit, receipt, &scoped);
+                area_create::verify_effect(snapshot, commit, receipt, &scoped)
             }
-            Self::Project(scoped) => {
-                return planning::verify_effect(snapshot, commit, receipt, *scoped);
-            }
-            Self::ProjectAddIssue(scoped) => {
-                return scoped.verify_effect(snapshot, commit, receipt);
-            }
+            Self::Project(scoped) => planning::verify_effect(snapshot, commit, receipt, *scoped),
+            Self::ProjectAddIssue(scoped) => scoped.verify_effect(snapshot, commit, receipt),
             Self::BotRegister(result) => {
-                return bot_register::verify_effect(snapshot, commit, receipt, &result);
+                bot_register::verify_effect(snapshot, commit, receipt, &result)
             }
-            Self::Create(result) => {
-                return result.verify_write_effect(snapshot, commit, receipt);
-            }
+            Self::Create(result) => result.verify_write_effect(snapshot, commit, receipt),
             Self::BotRetire(result) => {
-                return bot_retire::verify_effect(snapshot, commit, receipt, &result);
+                bot_retire::verify_effect(snapshot, commit, receipt, &result)
             }
-        }?;
-        Ok(VerifiedReceipt {
-            result,
-            scope: None,
-        })
+        }
     }
 }
 

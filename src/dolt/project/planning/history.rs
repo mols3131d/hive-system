@@ -124,7 +124,7 @@ pub(in crate::dolt) fn verify_effect(
     verify_delta(&mut snapshot.connection, base, introduced, expected)?;
     Ok(VerifiedReceipt {
         result: json!(result),
-        scope: Some(json!({"project_id": result.project_id, "area_id": null, "issue_id": null})),
+        scope: json!({"project_id": result.project_id, "area_id": null, "issue_id": null}),
     })
 }
 

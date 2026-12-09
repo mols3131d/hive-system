@@ -160,13 +160,16 @@ pub(super) fn exercise(
     );
     let result = &confirmed["data"]["result"];
     let revision = result["issue_revision"].as_str().unwrap();
+    let scope = json!({"area_id": area, "issue_id": issue});
     assert_ne!(revision, expected);
     assert_eq!(confirmed["data"]["kind"], "issue.update");
     assert_eq!(confirmed["data"]["outcome"], "confirmed");
     assert_eq!(confirmed["data"]["base_commit"], before.0);
-    assert_eq!(result["issue_id"], issue);
-    assert_eq!(result["area_id"], area);
-    assert!(result.get("fields").is_none());
+    assert_eq!(confirmed["context"]["scope"], scope);
+    assert_eq!(
+        *result,
+        json!({"version": 1, "area_id": area, "issue_id": issue, "issue_revision": revision})
+    );
     let stored: (String, Vec<u8>, Vec<u8>, u8, String, String, String, String) = reader
         .exec_first(
             "SELECT title, CAST(body AS BINARY), CAST(acceptance_criteria AS BINARY), priority,
@@ -200,6 +203,17 @@ pub(super) fn exercise(
     assert!(!marker.exists());
 
     let receipt = stored_receipt(&mut reader, &request);
+    let stored_result: Value = serde_json::from_str(&receipt.7).unwrap();
+    assert_eq!(
+        stored_result["fields"],
+        json!([
+            "title",
+            "body",
+            "acceptance_criteria",
+            "priority",
+            "hold_reason"
+        ])
+    );
     let mut observer = connect_owned(state, port, "writer");
     let mut prior = connect_owned(state, port, "writer");
     prior.query_drop("START TRANSACTION").unwrap();
@@ -240,6 +254,7 @@ pub(super) fn exercise(
         0,
     );
     assert_eq!(recovered["data"]["outcome"], "replayed");
+    assert_eq!(recovered["context"]["scope"], scope);
     assert_eq!(recovered["data"]["result"], *result);
     assert!(!marker.exists());
 
@@ -331,6 +346,8 @@ pub(super) fn exercise(
     let replayed = update(
         &request, &area, &issue, &expected, &all_edits, all_values, 0,
     );
+    assert_eq!(replayed["data"]["outcome"], "replayed");
+    assert_eq!(replayed["context"]["scope"], scope);
     assert_eq!(replayed["data"]["result"], *result);
     assert_eq!(replayed["data"]["confirmed_commit"], after.0);
     assert_eq!(replayed["context"]["db_commit"], archived.0);
@@ -377,6 +394,7 @@ pub(super) fn exercise(
         0,
     );
     assert_eq!(inspected["data"]["result"], *result);
+    assert_eq!(inspected["context"]["scope"], scope);
     assert_eq!(inspected["data"]["confirmed_commit"], after.0);
     assert!(inspected["data"]["current_claim"].is_null());
     assert!(!inspected.to_string().contains("Synthetic revised body"));

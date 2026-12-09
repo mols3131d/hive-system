@@ -431,12 +431,12 @@ impl ScopedDependency {
         )?;
         Ok(VerifiedReceipt {
             result: json!(self.result),
-            scope: Some(json!({
+            scope: json!({
                 "area_id": self.result.area_id,
                 "issue_id": self.result.issue_id,
                 "prerequisite_area_id": self.result.prerequisite_area_id,
                 "prerequisite_id": self.result.prerequisite_id,
-            })),
+            }),
         })
     }
 }

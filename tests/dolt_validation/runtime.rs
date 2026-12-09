@@ -1305,6 +1305,10 @@ fn context_resolves_owned_snapshot_and_clean_asset_commit() {
     };
     let proof = operation_proof(&request);
     let report = operation(&request, &area, &issue, "fixture-holder", Some(&proof), 0);
+    assert_eq!(
+        report["context"]["scope"],
+        serde_json::json!({"area_id": area, "issue_id": issue})
+    );
     assert_eq!(report["data"]["result"], note_result);
     assert_eq!(report["data"]["base_commit"], note_base);
     assert_eq!(report["data"]["confirmed_commit"], note_commit);
@@ -1749,6 +1753,10 @@ fn issue_note_writer_fixture(
     );
     assert_eq!(blocked["error"]["code"], "COMMIT_UNCERTAIN");
     assert_eq!(
+        blocked["error"]["message"],
+        "The pending Issue note outcome could not be established."
+    );
+    assert_eq!(
         fs::read(&marker).unwrap(),
         b"synthetic incomplete pending intent"
     );
@@ -1759,12 +1767,15 @@ fn issue_note_writer_fixture(
     assert_eq!(holder["error"]["code"], "CLAIM_MISMATCH");
     let body = "Synthetic progress\r\nλ\n";
     let written = note(&id(60), "fixture-holder", revision, body, 0);
+    let scope = serde_json::json!({"area_id": area, "issue_id": issue});
     assert_eq!(written["data"]["outcome"], "confirmed");
+    assert_eq!(written["context"]["scope"], scope);
     assert!(!written.to_string().contains("Synthetic progress"));
     assert!(!marker.exists());
 
     let replayed = note(&id(60), "fixture-holder", revision, body, 0);
     assert_eq!(replayed["data"]["outcome"], "replayed");
+    assert_eq!(replayed["context"]["scope"], scope);
     for key in ["base_commit", "confirmed_commit", "result"] {
         assert_eq!(written["data"][key], replayed["data"][key]);
     }

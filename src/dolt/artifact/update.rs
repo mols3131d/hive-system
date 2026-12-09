@@ -437,6 +437,6 @@ pub(in crate::dolt) fn verify_effect(
     )?;
     Ok(VerifiedReceipt {
         result: json!(result),
-        scope: Some(json!({"area_id": result.area_id, "artifact_id": result.artifact_id})),
+        scope: json!({"area_id": result.area_id, "artifact_id": result.artifact_id}),
     })
 }

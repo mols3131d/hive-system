@@ -330,6 +330,6 @@ pub(in crate::dolt) fn verify_effect(
     ))?);
     Ok(VerifiedReceipt {
         result: response,
-        scope: Some(json!({"bot_id": result.bot_id})),
+        scope: json!({"bot_id": result.bot_id}),
     })
 }

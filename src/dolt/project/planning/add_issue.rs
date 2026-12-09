@@ -376,11 +376,11 @@ impl ScopedMembership {
             ],
         )?;
         Ok(issue_writer::VerifiedReceipt {
-            scope: Some(json!({
+            scope: json!({
                 "project_id": result.project_id,
                 "area_id": member.area_id,
                 "issue_id": member.issue_id,
-            })),
+            }),
             result: json!(result),
         })
     }

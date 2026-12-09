@@ -471,14 +471,14 @@ impl ScopedParent {
         let parent = result.parent.as_ref();
         Ok(VerifiedReceipt {
             result: json!(result),
-            scope: Some(json!({
+            scope: json!({
                 "area_id": result.issue.area_id,
                 "issue_id": result.issue.issue_id,
                 "old_parent_id": old_parent.map(|endpoint| &endpoint.issue_id),
                 "old_parent_area_id": old_parent.map(|endpoint| &endpoint.area_id),
                 "parent_id": parent.map(|endpoint| &endpoint.issue_id),
                 "parent_area_id": parent.map(|endpoint| &endpoint.area_id),
-            })),
+            }),
         })
     }
 }

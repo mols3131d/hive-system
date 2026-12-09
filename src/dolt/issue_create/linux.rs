@@ -60,7 +60,7 @@ impl CreateResult {
         verify_effect(snapshot, introduced, receipt, self)?;
         Ok(VerifiedReceipt {
             result: json!(self),
-            scope: Some(json!({"area_id": self.area_id, "issue_id": self.issue_id})),
+            scope: json!({"area_id": self.area_id, "issue_id": self.issue_id}),
         })
     }
 }

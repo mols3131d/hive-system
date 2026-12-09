@@ -11,8 +11,8 @@ use crate::dolt::{
     context_evidence::read_evidence_bytes,
     context_workflow as workflow, is_commit_hash, is_uuid, is_uuid_v7,
     issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, WriteIdentity, digest, invalid,
-        new_uuid_v7, valid_revision, valid_title,
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7, valid_revision, valid_title,
     },
     read_error,
     receipt_history::{HistoricalReceipt, valid_sha256},
@@ -522,6 +522,21 @@ impl Issue {
 pub(in crate::dolt) struct ScopedUpdate {
     result: UpdateResult,
     expected: String,
+}
+
+impl ScopedUpdate {
+    pub(in crate::dolt) fn verify_write_effect(
+        &self,
+        snapshot: &mut Snapshot,
+        introduced: &str,
+        receipt: &HistoricalReceipt,
+    ) -> Result<VerifiedReceipt, HiveError> {
+        let result = verify_effect(snapshot, introduced, receipt, self)?;
+        Ok(VerifiedReceipt {
+            result,
+            scope: json!({"area_id": self.result.area_id, "issue_id": self.result.issue_id}),
+        })
+    }
 }
 
 pub(in crate::dolt) fn check_scope(

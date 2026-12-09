@@ -376,7 +376,7 @@ pub(in crate::dolt) fn verify_effect(
     response["bot"] = json!(BotMetadata::try_from(retired)?);
     Ok(VerifiedReceipt {
         result: response,
-        scope: Some(json!({"bot_id": result.bot_id})),
+        scope: json!({"bot_id": result.bot_id}),
     })
 }
 
