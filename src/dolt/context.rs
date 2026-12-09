@@ -416,35 +416,45 @@ fn limit(message: &str) -> HiveError {
     HiveError::new(ErrorCode::ContextLimit, message)
 }
 
+/// Explicit selections, pinned policy, and evidence checked at the snapshot's
+/// observation time.
+#[cfg(target_os = "linux")]
+pub(in crate::dolt) struct SnapshotInputs<'a> {
+    pub(in crate::dolt) area: Option<&'a str>,
+    pub(in crate::dolt) project: Option<&'a str>,
+    pub(in crate::dolt) issue: Option<&'a str>,
+    pub(in crate::dolt) actor_ref: &'a str,
+    pub(in crate::dolt) bot_id: Option<&'a str>,
+    pub(in crate::dolt) invocation_id: &'a str,
+    pub(in crate::dolt) role: crate::cli::ContextRole,
+    pub(in crate::dolt) policy_revision: &'a str,
+    pub(in crate::dolt) role_body: &'a str,
+    pub(in crate::dolt) budget: usize,
+    pub(in crate::dolt) cursor: Option<&'a str>,
+    pub(in crate::dolt) observed_at: time::OffsetDateTime,
+    pub(in crate::dolt) evidence: crate::dolt::context_evidence::CheckedEvidence<'a>,
+}
+
 #[cfg(target_os = "linux")]
 pub(in crate::dolt) fn resolve_snapshot(
     snapshot: &mut Snapshot,
-    workspace: &crate::workspace_config::Candidate,
-    common: &crate::cli::CommonOptions,
-    args: &crate::cli::ContextResolveArgs,
+    asset_root: &crate::config_file::ScopedDirectory,
     asset_commit: &str,
-    verified: &crate::dolt::context_resolve::VerifiedInputs<'_>,
+    inputs: &SnapshotInputs<'_>,
 ) -> Result<crate::dolt::DoltSuccess, HiveError> {
     use crate::config_git::PinnedAssets;
     use workflow::CurrentInput::OperatorRequest;
 
-    let assets = PinnedAssets::open(&workspace.root, asset_commit)?;
-    let scope = resolve_scope(
-        snapshot,
-        args.area.as_deref(),
-        common.project.as_ref().map(|project| project.as_str()),
-        args.issue.as_deref(),
-    )
-    .map_err(|error| error.context_limit_ref("role", verified.role.policy_name()))?;
-    let soul = args
-        .bot
-        .as_deref()
-        .map(|id| crate::dolt::bot::read_soul(snapshot, &workspace.root, id, asset_commit))
+    let assets = PinnedAssets::open(asset_root, asset_commit)?;
+    let scope = resolve_scope(snapshot, inputs.area, inputs.project, inputs.issue)
+        .map_err(|error| error.context_limit_ref("role", inputs.role.policy_name()))?;
+    let soul = inputs
+        .bot_id
+        .map(|id| crate::dolt::bot::read_soul(snapshot, asset_root, id, asset_commit))
         .transpose()?;
     let commit = snapshot.commit.clone();
     let workspace_id = snapshot.workspace_id.clone();
-    let policy_revision = workspace.policy_revision();
-    let artifacts: Vec<_> = verified
+    let artifacts: Vec<_> = inputs
         .evidence
         .artifacts
         .iter()
@@ -457,13 +467,13 @@ pub(in crate::dolt) fn resolve_snapshot(
         snapshot,
         &scope,
         &assembly::Inputs {
-            role: verified.role,
-            policy_revision,
+            role: inputs.role,
+            policy_revision: inputs.policy_revision,
             asset_commit,
             role_body: assembly::RoleBody {
-                role: verified.role,
-                policy_revision,
-                body: verified.body,
+                role: inputs.role,
+                policy_revision: inputs.policy_revision,
+                body: inputs.role_body,
             },
             soul: soul.as_ref().map(|soul| assembly::SoulBody {
                 workspace_id: &workspace_id,
@@ -475,20 +485,20 @@ pub(in crate::dolt) fn resolve_snapshot(
                 body: &soul.body,
             }),
             request: workflow::Request {
-                actor_ref: args.actor.as_deref().expect("validated actor"),
-                bot_id: args.bot.as_deref(),
-                invocation_id: args.invocation_id.as_deref().unwrap_or_default(),
-                observed_at: verified.observed_at,
-                input: verified.evidence.handoff.map(OperatorRequest),
+                actor_ref: inputs.actor_ref,
+                bot_id: inputs.bot_id,
+                invocation_id: inputs.invocation_id,
+                observed_at: inputs.observed_at,
+                input: inputs.evidence.handoff.map(OperatorRequest),
             },
-            activation_receipts: &verified.evidence.activation_receipts,
+            activation_receipts: &inputs.evidence.activation_receipts,
             artifacts: &artifacts,
-            budget: Some(verified.budget),
-            cursor: args.cursor.as_deref(),
-            evidence_fingerprint: &verified.evidence.fingerprint(),
+            budget: Some(inputs.budget),
+            cursor: inputs.cursor,
+            evidence_fingerprint: &inputs.evidence.fingerprint(),
         },
     )
-    .map_err(|error| error.context_limit_ref("role", verified.role.policy_name()))?;
+    .map_err(|error| error.context_limit_ref("role", inputs.role.policy_name()))?;
     assets.recheck()?;
     Ok(result)
 }

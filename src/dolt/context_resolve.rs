@@ -1,5 +1,7 @@
 //! Resolve explicit current context through the owned workspace runtime.
 
+use std::path::Path;
+
 use crate::cli::{CommonOptions, ContextResolveArgs, ContextRole};
 use crate::error::{ErrorCode, HiveError};
 
@@ -22,9 +24,9 @@ pub(crate) fn resolve(
     common: &CommonOptions,
     args: &ContextResolveArgs,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
-    let (role, budget) = selection(common, args).map_err(DoltFailure::without_context)?;
+    let request = validate_request(common, args).map_err(DoltFailure::without_context)?;
     let target = DoltTarget::parse(&args.target).map_err(DoltFailure::without_context)?;
-    preflight(common, args, target, role, budget)
+    preflight(common, target, request)
 }
 
 #[cfg(target_os = "linux")]
@@ -34,14 +36,37 @@ pub(crate) fn resolve_registered(
     workspace: &crate::workspace_config::Candidate,
     target: crate::workspace_status::RuntimeTarget<'_>,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
-    let (role, budget) = selection(common, args).map_err(DoltFailure::without_context)?;
-    resolve_workspace(common, args, workspace, target, role, budget)
+    let request = validate_request(common, args).map_err(DoltFailure::without_context)?;
+    resolve_workspace(workspace, target, request)
 }
 
-fn selection(
-    common: &CommonOptions,
-    args: &ContextResolveArgs,
-) -> Result<(ContextRole, usize), HiveError> {
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        dead_code,
+        reason = "Only Linux assembles Context from an owned runtime"
+    )
+)]
+struct ValidatedRequest<'a> {
+    policy_root: &'a Path,
+    asset_commit: Option<&'a str>,
+    actor_ref: &'a str,
+    role: ContextRole,
+    bot_id: Option<&'a str>,
+    area: Option<&'a str>,
+    project: Option<&'a str>,
+    issue: Option<&'a str>,
+    artifacts: &'a [String],
+    evidence_file: Option<&'a Path>,
+    invocation_id: Option<&'a str>,
+    cursor: Option<&'a str>,
+    budget: usize,
+}
+
+fn validate_request<'a>(
+    common: &'a CommonOptions,
+    args: &'a ContextResolveArgs,
+) -> Result<ValidatedRequest<'a>, HiveError> {
     let actor = args
         .actor
         .as_deref()
@@ -128,16 +153,28 @@ fn selection(
             .ok_or_else(|| invalid("Supply an inline budget from 1 to 65536 bytes."))?,
         None => DEFAULT_BUDGET,
     };
-    Ok((role, budget))
+    Ok(ValidatedRequest {
+        policy_root: args.policy_root.as_deref().expect("validated policy root"),
+        asset_commit: args.asset_commit.as_deref(),
+        actor_ref: actor,
+        role,
+        bot_id: args.bot.as_deref(),
+        area: args.area.as_deref(),
+        project,
+        issue: args.issue.as_deref(),
+        artifacts: &args.include_artifact,
+        evidence_file: args.evidence_file.as_deref(),
+        invocation_id: args.invocation_id.as_deref(),
+        cursor: args.cursor.as_deref(),
+        budget,
+    })
 }
 
 #[cfg(unix)]
 fn preflight(
     common: &CommonOptions,
-    args: &ContextResolveArgs,
     target: DoltTarget<'_>,
-    role: ContextRole,
-    budget: usize,
+    request: ValidatedRequest<'_>,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
     use crate::workspace_config;
 
@@ -151,74 +188,70 @@ fn preflight(
         )));
     }
     resolve_workspace(
-        common,
-        args,
         &workspace,
         #[cfg(target_os = "linux")]
         target.into(),
-        role,
-        budget,
+        request,
     )
 }
 
 #[cfg(unix)]
 fn resolve_workspace(
-    common: &CommonOptions,
-    args: &ContextResolveArgs,
     workspace: &crate::workspace_config::Candidate,
     #[cfg(target_os = "linux")] target: crate::workspace_status::RuntimeTarget<'_>,
-    role: ContextRole,
-    budget: usize,
+    request: ValidatedRequest<'_>,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
     use crate::local_path;
     use serde_json::json;
 
+    let policy_revision = workspace.policy_revision();
     let policy = local_path::current_dir()
         .and_then(|cwd| {
             local_path::resolve_path(
-                args.policy_root.as_deref().expect("validated policy root"),
+                request.policy_root,
                 &cwd,
                 local_path::absolute_env("HOME").as_deref(),
             )
         })
-        .and_then(|root| read_role(&root, workspace.policy_revision(), role))
+        .and_then(|root| read_role(&root, policy_revision, request.role))
         .map_err(DoltFailure::without_context)?;
-    let context = json!({"policy_revision": workspace.policy_revision()});
-    if policy.len() > budget {
+    let context = json!({"policy_revision": policy_revision});
+    if policy.len() > request.budget {
         return Err(DoltFailure::with_context(
             context,
             HiveError::new(
                 ErrorCode::ContextLimit,
                 "The required Role policy exceeds the inline context budget.",
             )
-            .context_limit_ref("role", role.policy_name()),
+            .context_limit_ref("role", request.role.policy_name()),
         ));
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use super::context_evidence::{EvidenceFile, Selection};
 
-        let evidence = args
+        let evidence = request
             .evidence_file
-            .as_deref()
             .map(EvidenceFile::read)
             .transpose()
             .map_err(|error| DoltFailure::with_context(context.clone(), error))?;
         let selection = Selection {
             workspace_id: workspace.workspace_id(),
-            actor_ref: args.actor.as_deref().expect("validated actor"),
-            bot_id: args.bot.as_deref(),
-            invocation_id: args.invocation_id.as_deref(),
-            issue: args.issue.as_deref(),
-            area: args.area.as_deref(),
-            artifacts: &args.include_artifact,
+            actor_ref: request.actor_ref,
+            bot_id: request.bot_id,
+            invocation_id: request.invocation_id,
+            issue: request.issue,
+            area: request.area,
+            artifacts: request.artifacts,
         };
         if let Some(file) = &evidence {
             file.preflight(&selection)
                 .map_err(|error| DoltFailure::with_context(context.clone(), error))?;
         }
         #[cfg(target_os = "linux")]
-        if let Some(asset_commit) = args.asset_commit.as_deref() {
+        if let Some(asset_commit) = request.asset_commit {
+            use super::issue::context::{SnapshotInputs, resolve_snapshot};
+
             return crate::workspace_status::with_owned_snapshot(workspace, target, |snapshot| {
                 // Capture freshness only after the runtime lock, ownership
                 // checks and authenticated snapshot acquisition have succeeded.
@@ -228,16 +261,22 @@ fn resolve_workspace(
                     .map(|file| file.validate(&selection, observed_at))
                     .transpose()?
                     .unwrap_or_default();
-                super::issue::context::resolve_snapshot(
+                resolve_snapshot(
                     snapshot,
-                    workspace,
-                    common,
-                    args,
+                    &workspace.root,
                     asset_commit,
-                    &VerifiedInputs {
-                        role,
-                        body: &policy,
-                        budget,
+                    &SnapshotInputs {
+                        area: request.area,
+                        project: request.project,
+                        issue: request.issue,
+                        actor_ref: request.actor_ref,
+                        bot_id: request.bot_id,
+                        invocation_id: request.invocation_id.unwrap_or_default(),
+                        role: request.role,
+                        policy_revision,
+                        role_body: &policy,
+                        budget: request.budget,
+                        cursor: request.cursor,
                         observed_at,
                         evidence: checked,
                     },
@@ -247,7 +286,7 @@ fn resolve_workspace(
         }
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    if args.evidence_file.is_some() {
+    if request.evidence_file.is_some() {
         return Err(DoltFailure::with_context(
             context,
             HiveError::new(
@@ -281,22 +320,11 @@ pub(super) fn observe_time() -> Result<time::OffsetDateTime, HiveError> {
         })
 }
 
-#[cfg(target_os = "linux")]
-pub(super) struct VerifiedInputs<'a> {
-    pub(super) role: ContextRole,
-    pub(super) body: &'a str,
-    pub(super) budget: usize,
-    pub(super) observed_at: time::OffsetDateTime,
-    pub(super) evidence: super::context_evidence::CheckedEvidence<'a>,
-}
-
 #[cfg(not(unix))]
 fn preflight(
     _common: &CommonOptions,
-    _args: &ContextResolveArgs,
     _target: DoltTarget<'_>,
-    _role: ContextRole,
-    _budget: usize,
+    _request: ValidatedRequest<'_>,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
     Err(DoltFailure::without_context(HiveError::new(
         ErrorCode::NotImplemented,
@@ -305,9 +333,8 @@ fn preflight(
 }
 
 #[cfg(unix)]
-fn read_role(root: &std::path::Path, pinned: &str, role: ContextRole) -> Result<String, HiveError> {
+fn read_role(root: &Path, pinned: &str, role: ContextRole) -> Result<String, HiveError> {
     use crate::config_git;
-    use std::path::Path;
 
     let unavailable = || {
         HiveError::new(
