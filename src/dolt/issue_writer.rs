@@ -538,16 +538,9 @@ pub(super) fn execute<'a>(
                 "workspace_id": workspace.workspace_id(),
                 "db_commit": if outcome == "confirmed" { &introduced } else { &commit },
                 "policy_revision": workspace.policy_revision(),
-                "scope": scope.unwrap_or_else(|| match request.kind {
-                    Kind::SetParent => json!({
-                        "area_id": request.area_id, "issue_id": result["issue"]["issue_id"],
-                        "old_parent_id": result["old_parent"]["issue_id"],
-                        "old_parent_area_id": result["old_parent"]["area_id"],
-                        "parent_id": result["parent"]["issue_id"],
-                        "parent_area_id": result["parent"]["area_id"],
-                    }),
-                    _ => json!({"area_id": request.area_id, "issue_id": result["issue_id"]}),
-                }),
+                "scope": scope.unwrap_or_else(|| json!({
+                    "area_id": request.area_id, "issue_id": result["issue_id"],
+                })),
             }),
             data: json!({
                 "request_id": request.request_id, "kind": request.kind.name(), "outcome": outcome,
@@ -1004,7 +997,9 @@ impl ScopedReceipt {
             Self::Transition(record) => {
                 return record.verify_write_effect(snapshot, commit, receipt);
             }
-            Self::Parent(parent) => parent.verify_effect(snapshot, commit, receipt),
+            Self::Parent(parent) => {
+                return parent.verify_effect(snapshot, commit, receipt);
+            }
             Self::ArtifactCreate(scoped) => {
                 return artifact_create::verify_effect(snapshot, commit, receipt, &scoped);
             }

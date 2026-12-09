@@ -169,7 +169,30 @@ pub(super) fn exercise(
         let (code, report) = submit(&edit.args(root, port));
         assert_eq!(report["command"], "issue set-parent");
         assert_eq!(code, exit, "{report}");
+        if exit == 0 {
+            let old = edit.old_parent.as_ref();
+            let new = edit.parent.as_ref();
+            assert_eq!(
+                report["context"]["scope"],
+                json!({
+                    "area_id": edit.issue.0,
+                    "issue_id": edit.issue.1,
+                    "old_parent_id": old.map(|endpoint| &endpoint.1),
+                    "old_parent_area_id": old.map(|endpoint| &endpoint.0),
+                    "parent_id": new.map(|endpoint| &endpoint.1),
+                    "parent_area_id": new.map(|endpoint| &endpoint.0),
+                })
+            );
+        }
         report
+    };
+    let assert_replay = |plan: &Edit, confirmed: &Value, head: &str| {
+        let replay = edit(plan, 0);
+        assert_eq!(replay["data"]["outcome"], "replayed");
+        assert_eq!(replay["context"]["db_commit"], head);
+        for field in ["base_commit", "confirmed_commit", "result"] {
+            assert_eq!(replay["data"][field], confirmed["data"][field]);
+        }
     };
     let connect = |role| connect_owned(state, port, role);
     let stop = || {
@@ -208,9 +231,11 @@ pub(super) fn exercise(
         archived_parent,
     ] = [170, 171, 172, 173, 174, 175, 176, 177, 178].map(id);
     let area = id(2);
+    let move_parent = id(13);
     let rev = id(4);
     restart(Some(OfflineFixtureEdit::CommitSql(&format!(
         "UPDATE workspace_counters SET next_value = 17 WHERE name = 'issue_number';
+         UPDATE issues SET area_id = '{area}' WHERE id = '{move_parent}';
          INSERT INTO areas (id, slug, name, revision, archived_at)
            VALUES ('{archive}', 'archived-root', 'Archived root', '{rev}', '2026-01-01');
          INSERT INTO areas (id, parent_id, slug, name, revision)
@@ -318,7 +343,9 @@ pub(super) fn exercise(
     assert_eq!(storage_state(&mut reader), base);
 
     let move_plan = Edit::new(180, child.clone(), Some(old.clone()), Some(parent.clone()));
+    assert_ne!(child.0, parent.0);
     let moved = edit(&move_plan, 0);
+    assert_eq!(moved["data"]["outcome"], "confirmed");
     assert_eq!(moved["data"]["base_commit"], base.0);
     assert_eq!(parent_of(&mut reader, &child.1), Some(parent.1.clone()));
     for (number, prior, key) in [
@@ -339,6 +366,7 @@ pub(super) fn exercise(
     let former = endpoint(&mut reader, 10);
     let clear = Edit::new(181, child.clone(), Some(parent.clone()), None);
     let cleared = edit(&clear, 0);
+    assert_eq!(cleared["data"]["outcome"], "confirmed");
     assert!(cleared["data"]["result"]["parent"].is_null());
     assert_eq!(parent_of(&mut reader, &child.1), None);
     assert_ne!(endpoint(&mut reader, 11).2, child.2);
@@ -347,14 +375,7 @@ pub(super) fn exercise(
     assert_eq!(protected_rows(&mut reader), unchanged_issues);
     assert_eq!(claims(&mut reader), initial_claims);
     let cleared_state = storage_state(&mut reader);
-    assert_eq!(
-        edit(&move_plan, 0)["data"]["result"],
-        moved["data"]["result"]
-    );
-    assert_eq!(
-        edit(&move_plan, 0)["data"]["confirmed_commit"],
-        moved["data"]["confirmed_commit"]
-    );
+    assert_replay(&move_plan, &moved, &cleared_state.0);
     assert_eq!(
         edit(
             &Edit::new(180, endpoint(&mut reader, 11), None, Some(former.clone())),
@@ -406,6 +427,7 @@ pub(super) fn exercise(
     start();
     assert_eq!(storage_state(&mut connect("reader")), cleared_state);
     let attached = edit(&attach, 0);
+    assert_eq!(attached["data"]["outcome"], "confirmed");
     assert_eq!(
         parent_of(&mut connect("reader"), &attach.issue.1),
         Some(former.1.clone())
@@ -413,6 +435,10 @@ pub(super) fn exercise(
     assert!(attached["data"]["result"]["old_parent"].is_null());
     assert_eq!(protected_rows(&mut connect("reader")), unchanged_issues);
     assert_eq!(claims(&mut connect("reader")), initial_claims);
+    let attached_state = storage_state(&mut connect("reader"));
+    assert_replay(&clear, &cleared, &attached_state.0);
+    assert_replay(&attach, &attached, &attached_state.0);
+    assert_eq!(storage_state(&mut connect("reader")), attached_state);
 
     // Two otherwise valid proposals use disjoint Issue endpoints. Together they close a
     // cycle through B -> C and D -> A, so stale revisions alone cannot stop the loser.

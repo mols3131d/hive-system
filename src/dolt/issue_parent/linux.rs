@@ -2,7 +2,7 @@ use std::borrow::Borrow;
 
 use mysql::{Transaction, prelude::Queryable};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use time::OffsetDateTime;
 
 use crate::{error::HiveError, workspace_config};
@@ -12,7 +12,8 @@ use crate::dolt::{
     DoltTarget, Snapshot, context_workflow as workflow, is_uuid, is_uuid_v7,
     issue_relation::{Endpoint, Grant, Issue, bind_revisions, stale},
     issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, WriteIdentity, digest, invalid, new_uuid_v7,
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7,
     },
     read_error,
     receipt_history::{HistoricalReceipt, verify_delta},
@@ -428,7 +429,7 @@ impl ScopedParent {
         snapshot: &mut Snapshot,
         introduced: &str,
         receipt: &HistoricalReceipt,
-    ) -> Result<Value, HiveError> {
+    ) -> Result<VerifiedReceipt, HiveError> {
         let base = &receipt.base_commit;
         let db = &mut snapshot.connection;
         let relation = self.evidence.relation();
@@ -465,6 +466,19 @@ impl ScopedParent {
             introduced,
             &[("issues", 0, 0, count), ("operation_receipts", 1, 0, 0)],
         )?;
-        Ok(json!(self.result))
+        let result = &self.result;
+        let old_parent = result.old_parent.as_ref();
+        let parent = result.parent.as_ref();
+        Ok(VerifiedReceipt {
+            result: json!(result),
+            scope: Some(json!({
+                "area_id": result.issue.area_id,
+                "issue_id": result.issue.issue_id,
+                "old_parent_id": old_parent.map(|endpoint| &endpoint.issue_id),
+                "old_parent_area_id": old_parent.map(|endpoint| &endpoint.area_id),
+                "parent_id": parent.map(|endpoint| &endpoint.issue_id),
+                "parent_area_id": parent.map(|endpoint| &endpoint.area_id),
+            })),
+        })
     }
 }
