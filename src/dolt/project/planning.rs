@@ -1,5 +1,6 @@
 //! Bounded Project planning over the shared owned-runtime writer.
 
+pub(in crate::dolt) mod add_issue;
 mod history;
 
 use mysql::{Transaction, prelude::Queryable};
@@ -15,40 +16,14 @@ use crate::dolt::{
         self, Decision, Kind, Mutation, StagedMutation, WriteIdentity, digest, invalid,
         new_uuid_v7, valid_revision, valid_title,
     },
-    read_error,
-    scope::require_active_area,
-    valid_project_slug,
+    read_error, valid_project_slug,
 };
 use crate::error::{ErrorCode, HiveError};
 
 pub(in crate::dolt) use history::{ScopedProject, check_scope, verify_effect};
 
 pub(in crate::dolt) const CREATE: &str = "project.create";
-pub(in crate::dolt) const ADD_ISSUE: &str = "project.add-issue";
 pub(in crate::dolt) const SET_SLUG: &str = "project.set-slug";
-const ARCHIVED_AREA: &str = "Project membership requires active ancestry for the Issue's Area.";
-
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-struct Membership {
-    project_id: String,
-    issue_id: String,
-    area_id: String,
-    expected_project_revision: String,
-    expected_issue_revision: String,
-}
-
-impl Membership {
-    fn valid(&self) -> bool {
-        is_uuid_v7(&self.project_id)
-            && is_uuid_v7(&self.issue_id)
-            && self.project_id != self.issue_id
-            && is_uuid_v7(&self.area_id)
-            && valid_revision(&self.expected_project_revision)
-            && valid_revision(&self.expected_issue_revision)
-    }
-}
-
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct SlugAssignment {
@@ -67,7 +42,7 @@ impl SlugAssignment {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Evidence {
+struct Evidence<M> {
     version: u8,
     operation: String,
     workspace_id: String,
@@ -75,7 +50,7 @@ struct Evidence {
     fingerprint: String,
     actor_ref: String,
     bot_id: Option<String>,
-    membership: Option<Membership>,
+    membership: M,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     slug_assignment: Option<SlugAssignment>,
     authorization_ref: String,
@@ -88,7 +63,7 @@ struct Evidence {
     withdrawn: bool,
 }
 
-impl Evidence {
+impl<M> Evidence<M> {
     fn verifies(
         &self,
         workspace: &str,
@@ -120,26 +95,17 @@ impl Evidence {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct ResultRow {
+struct ResultRow<M> {
     version: u8,
     project_id: String,
     project_revision: String,
-    membership: Option<MemberResult>,
+    membership: M,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     slug: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct MemberResult {
-    area_id: String,
-    issue_id: String,
-    issue_revision: String,
-}
-
 enum Intent<'a> {
     Create(&'a str),
-    AddIssue(Membership),
     SetSlug(SlugAssignment),
 }
 
@@ -147,7 +113,6 @@ impl Intent<'_> {
     fn kind(&self) -> Kind {
         match self {
             Self::Create(_) => Kind::ProjectCreate,
-            Self::AddIssue(_) => Kind::ProjectAddIssue,
             Self::SetSlug(_) => Kind::ProjectSetSlug,
         }
     }
@@ -155,17 +120,6 @@ impl Intent<'_> {
     fn fingerprint(&self, workspace: &str, actor: &str) -> String {
         let payload = match self {
             Self::Create(name) => json!([1, CREATE, workspace, actor, name]),
-            Self::AddIssue(scope) => json!([
-                1,
-                ADD_ISSUE,
-                workspace,
-                actor,
-                scope.project_id,
-                scope.issue_id,
-                scope.area_id,
-                scope.expected_project_revision,
-                scope.expected_issue_revision,
-            ]),
             Self::SetSlug(assignment) => json!([
                 1,
                 SET_SLUG,
@@ -185,13 +139,6 @@ impl Intent<'_> {
             _ => None,
         }
     }
-
-    fn membership(&self) -> Option<&Membership> {
-        match self {
-            Self::Create(_) | Self::SetSlug(_) => None,
-            Self::AddIssue(scope) => Some(scope),
-        }
-    }
 }
 
 struct Planning<'a> {
@@ -200,7 +147,7 @@ struct Planning<'a> {
     request: &'a str,
     fingerprint: String,
     intent: Intent<'a>,
-    decision: Decision<Evidence>,
+    decision: Decision<Evidence<Option<()>>>,
 }
 
 pub(super) fn write(
@@ -233,37 +180,7 @@ pub(in crate::dolt) fn write_resolved(
             }
             Intent::Create(&args.name)
         }
-        ProjectWrite::AddIssue(args) => {
-            let revision_error = || {
-                invalid("Supply exactly one --if-match PROJECT=REV and one --if-match ISSUE=REV.")
-            };
-            let [first, second] = args.if_match.as_slice() else {
-                return Err(revision_error());
-            };
-            let first = first.split_once('=').ok_or_else(revision_error)?;
-            let second = second.split_once('=').ok_or_else(revision_error)?;
-            let (project, issue) = if first.0 == args.project_id {
-                (first, second)
-            } else {
-                (second, first)
-            };
-            if project.0 != args.project_id || issue.0 != args.issue_id {
-                return Err(revision_error());
-            }
-            let scope = Membership {
-                project_id: args.project_id.clone(),
-                issue_id: args.issue_id.clone(),
-                area_id: args.area.clone(),
-                expected_project_revision: project.1.to_owned(),
-                expected_issue_revision: issue.1.to_owned(),
-            };
-            if !scope.valid() {
-                return Err(invalid(
-                    "Supply distinct exact Project and Issue UUIDv7s, an owning Area UUIDv7, and valid revisions.",
-                ));
-            }
-            Intent::AddIssue(scope)
-        }
+        ProjectWrite::AddIssue(args) => return add_issue::write(workspace, target, args),
         ProjectWrite::SetSlug(args) => {
             let assignment = SlugAssignment {
                 project_id: args.project_id.clone(),
@@ -294,16 +211,14 @@ impl Mutation for Planning<'_> {
     type Guard = ();
 
     fn identity(&self) -> WriteIdentity<'_> {
-        let scope = self.intent.membership();
         WriteIdentity {
             kind: self.intent.kind(),
             request_id: self.request,
-            area_id: scope.map(|scope| scope.area_id.as_str()),
-            record_id: scope.map(|scope| scope.project_id.as_str()).or_else(|| {
-                self.intent
-                    .slug_assignment()
-                    .map(|assignment| assignment.project_id.as_str())
-            }),
+            area_id: None,
+            record_id: self
+                .intent
+                .slug_assignment()
+                .map(|assignment| assignment.project_id.as_str()),
             actor: self.actor,
             fingerprint: &self.fingerprint,
             authorization_ref: &self.decision.evidence.authorization_ref,
@@ -314,7 +229,7 @@ impl Mutation for Planning<'_> {
         let evidence = &self.decision.evidence;
         if self.decision.decision == "allow"
             && evidence.operation == self.intent.kind().name()
-            && evidence.membership.as_ref() == self.intent.membership()
+            && evidence.membership.is_none()
             && evidence.slug_assignment.as_ref() == self.intent.slug_assignment()
             && evidence.verifies(
                 self.workspace,
@@ -343,89 +258,12 @@ impl Mutation for Planning<'_> {
                 "Project slug assignment requires storage schema 2. Stop the workspace and run hive workspace migrate-project-slugs.",
             ));
         }
-        if let Some(scope) = self.intent.membership() {
-            let owners: Vec<String> = snapshot.exec_rows(
-                |commit| format!(
-                    "SELECT i.area_id FROM issues AS OF '{commit}' i
-                     JOIN areas AS OF '{commit}' a ON CAST(a.id AS BINARY) = CAST(i.area_id AS BINARY)
-                     WHERE CAST(i.id AS BINARY) = ? LIMIT 2"
-                ),
-                (&scope.issue_id,),
-            )?;
-            if owners != [scope.area_id.as_str()] {
-                return Err(workflow::unverified());
-            }
-            let projects: Vec<String> = snapshot.exec_rows(
-                |commit| format!(
-                    "SELECT id FROM projects AS OF '{commit}' WHERE CAST(id AS BINARY) = ? LIMIT 1"
-                ),
-                (&scope.project_id,),
-            )?;
-            if projects.is_empty() {
-                return Err(HiveError::new(
-                    ErrorCode::NotFound,
-                    "The selected Project was not found.",
-                ));
-            }
-        }
         Ok(())
     }
 
     fn guard(&self, db: &mut Transaction<'_>, _: &mut Snapshot) -> Result<(), HiveError> {
         if let Some(assignment) = self.intent.slug_assignment() {
             return guard_slug_assignment(db, assignment);
-        }
-        let Some(scope) = self.intent.membership() else {
-            return Ok(());
-        };
-        require_active_area(db, &scope.area_id, ARCHIVED_AREA)?;
-        let issue: Option<(String, String)> = db
-            .exec_first(
-                "SELECT area_id, revision FROM issues WHERE CAST(id AS BINARY) = ?",
-                (&scope.issue_id,),
-            )
-            .map_err(read_error)?;
-        let project: Option<(String, String)> = db
-            .exec_first(
-                "SELECT status, revision FROM projects WHERE CAST(id AS BINARY) = ?",
-                (&scope.project_id,),
-            )
-            .map_err(read_error)?;
-        let (Some((owner, issue_revision)), Some((status, project_revision))) = (issue, project)
-        else {
-            return Err(workflow::unverified());
-        };
-        if owner != scope.area_id {
-            return Err(workflow::unverified());
-        }
-        if issue_revision != scope.expected_issue_revision
-            || project_revision != scope.expected_project_revision
-        {
-            return Err(stale());
-        }
-        if !super::is_project_status(&status) {
-            return Err(HiveError::new(
-                ErrorCode::InvalidRecord,
-                "The selected Project status is invalid.",
-            ));
-        }
-        if status != "active" {
-            return Err(HiveError::new(
-                ErrorCode::InvalidTransition,
-                "Only an active Project accepts new members.",
-            ));
-        }
-        let existing: Option<u8> = db
-            .exec_first(
-                "SELECT 1 FROM project_issues WHERE project_id = ? AND issue_id = ? LIMIT 1",
-                (&scope.project_id, &scope.issue_id),
-            )
-            .map_err(read_error)?;
-        if existing.is_some() {
-            return Err(HiveError::new(
-                ErrorCode::AlreadyExists,
-                "The Issue is already a direct member of the Project.",
-            ));
         }
         Ok(())
     }
@@ -438,7 +276,7 @@ impl Mutation for Planning<'_> {
         _: &str,
     ) -> Result<StagedMutation, HiveError> {
         let project_revision = new_uuid_v7(now)?;
-        let (project_id, membership) = match &self.intent {
+        let project_id = match &self.intent {
             Intent::Create(name) => {
                 let project_id = new_uuid_v7(now)?;
                 db.exec_drop(
@@ -446,7 +284,7 @@ impl Mutation for Planning<'_> {
                     (&project_id, name, &project_revision),
                 )
                 .map_err(read_error)?;
-                (project_id, None)
+                project_id
             }
             Intent::SetSlug(assignment) => {
                 db.exec_drop(
@@ -460,51 +298,14 @@ impl Mutation for Planning<'_> {
                 if db.affected_rows() != 1 {
                     return Err(stale());
                 }
-                (assignment.project_id.clone(), None)
-            }
-            Intent::AddIssue(scope) => {
-                let issue_revision = new_uuid_v7(now)?;
-                db.exec_drop(
-                    "UPDATE projects SET revision = ?
-                     WHERE CAST(id AS BINARY) = ? AND CAST(revision AS BINARY) = ?",
-                    (
-                        &project_revision,
-                        &scope.project_id,
-                        &scope.expected_project_revision,
-                    ),
-                )
-                .map_err(read_error)?;
-                if db.affected_rows() != 1 {
-                    return Err(stale());
-                }
-                db.exec_drop(
-                    "UPDATE issues SET revision = ?
-                     WHERE CAST(id AS BINARY) = ? AND CAST(area_id AS BINARY) = ? AND CAST(revision AS BINARY) = ?",
-                    (&issue_revision, &scope.issue_id, &scope.area_id, &scope.expected_issue_revision),
-                ).map_err(read_error)?;
-                if db.affected_rows() != 1 {
-                    return Err(stale());
-                }
-                db.exec_drop(
-                    "INSERT INTO project_issues (project_id, issue_id) VALUES (?, ?)",
-                    (&scope.project_id, &scope.issue_id),
-                )
-                .map_err(read_error)?;
-                (
-                    scope.project_id.clone(),
-                    Some(MemberResult {
-                        area_id: scope.area_id.clone(),
-                        issue_id: scope.issue_id.clone(),
-                        issue_revision,
-                    }),
-                )
+                assignment.project_id.clone()
             }
         };
         let result = ResultRow {
             version: 1,
             project_id,
             project_revision,
-            membership,
+            membership: None::<()>,
             slug: self
                 .intent
                 .slug_assignment()

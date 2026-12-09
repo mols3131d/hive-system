@@ -186,6 +186,14 @@ fn project_planning_crosses_areas_and_recovers_the_exact_membership() {
             &revision,
         );
         let added_first = submit(&first, 0);
+        assert_eq!(
+            added_first["context"]["scope"],
+            json!({"project_id": project, "area_id": subarea, "issue_id": executing})
+        );
+        assert_eq!(
+            added_first["context"]["db_commit"],
+            added_first["data"]["confirmed_commit"]
+        );
         let project_r2 = added_first["data"]["result"]["project_revision"]
             .as_str()
             .unwrap();
@@ -325,6 +333,8 @@ fn project_planning_crosses_areas_and_recovers_the_exact_membership() {
             for field in ["base_commit", "confirmed_commit", "result"] {
                 assert_eq!(replayed["data"][field], original["data"][field]);
             }
+            assert_eq!(replayed["context"]["scope"], original["context"]["scope"]);
+            assert_eq!(replayed["context"]["db_commit"], head.0);
         }
         assert_eq!(storage_state(&mut reader), head);
 
@@ -365,6 +375,13 @@ fn project_planning_crosses_areas_and_recovers_the_exact_membership() {
                 head
             );
         };
+        record(&intent);
+        assert_eq!(submit(&create, 0)["data"]["outcome"], "replayed");
+        assert!(!marker.exists());
+        assert_eq!(
+            storage_state(&mut connect_owned(&state, &port, "reader")),
+            head
+        );
         record(&intent);
         recover("confirmed");
 
