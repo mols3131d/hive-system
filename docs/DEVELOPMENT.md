@@ -125,7 +125,7 @@ mise exec -- rulesync generate &&
 
 CI validates the configuration with `mise exec -- rulesync doctor --strict`.
 
-Normal generation keeps stale outputs. To retire old outputs, supply explicit
+Normal generation keeps stale outputs. When disabling a target or feature, supply explicit
 comma-separated target and feature lists to `generate --retire-targets <targets> --features <features> --dry-run --json`.
 Review the deletion plan, rerun the command without the preview flags when
 removal is approved, and run `gitignore` with the active target and feature
@@ -134,6 +134,30 @@ previously configured targets.
 
 - Scope instructions to actual responsibilities. Use supported path-matched rules and task-selected Skills where appropriate.
 - When evaluating the harness or changing instruction loading, distinguish configured, reachable and observed applied. Verify actual instruction/Skill loading and representative behavior, including permission boundaries. Record runtime, ref, loaded sources, outcome and limitations.
+
+#### One-time skill cleanup for existing clones
+
+After updating a clone that used Hive's previous Rulesync skill source, save
+any locally edited or linked copies under `.rulesync/skills/.curated/` outside
+the checkout before running `mise exec -- rulesync install` from the repository
+root. Install clears curated copies recorded in the old lockfile. Git removes
+the tracked `mols-test-design` files. Generation with `delete: false` leaves
+ignored projections in place, and the skill targets remain configured.
+
+Inspect the directories for `mols-coding-context`, `mols-test-design`, and
+`review-changes` under the following project-relative roots.
+
+| Root | Contents |
+| --- | --- |
+| `.agents/skills/` | Shared projections for Agent Skills, Antigravity IDE and CLI, and Codex CLI |
+| `.github/skills/` | GitHub Copilot projections |
+| `.rulesync/skills/.curated/` | Cached source copies that can remain when the old lockfile is missing |
+
+Move only confirmed stale copies outside the checkout. Leave edited, custom,
+or symlinked copies in place, along with other skills, local Rulesync overlays,
+and user-wide skills. Run `mise exec -- rulesync generate --dry-run --json`
+and check for writes for the three retired IDs. Any such writes should come
+from local sources you chose to keep.
 
 ## Documentation
 
