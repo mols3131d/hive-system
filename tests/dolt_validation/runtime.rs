@@ -3,6 +3,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::Path;
+use std::process::Child;
 #[path = "runtime/area_create.rs"]
 mod area_create;
 #[path = "runtime/artifact_create.rs"]
@@ -390,46 +391,6 @@ fn assert_only_loopback_listener(proc: &Path, port: u16) {
             "Dolt opened an unexpected Unix listener"
         );
     }
-}
-
-fn register_fixture(fixture: &Fixture, workspace: &Path, state: &Path) -> Value {
-    register_fixture_with_id(fixture, workspace, state, &id(1))
-}
-
-fn register_fixture_with_id(
-    fixture: &Fixture,
-    workspace: &Path,
-    state: &Path,
-    workspace_id: &str,
-) -> Value {
-    fs::DirBuilder::new().mode(0o700).create(workspace).unwrap();
-    fs::rename(fixture.root.join(DATABASE), workspace.join("db")).unwrap();
-    fs::write(
-        workspace.join("hive-workspace.yml"),
-        format!(
-            "version: 2\nworkspace_id: {workspace_id}\nschema_version: 1\npolicy_revision: {}\n",
-            "a".repeat(40)
-        ),
-    )
-    .unwrap();
-    register_fixture_root(workspace, state, workspace_id)
-}
-
-// Only records authority inside the disposable fixture's own XDG state.
-pub(super) fn register_fixture_root(workspace: &Path, state: &Path, workspace_id: &str) -> Value {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(state)
-        .unwrap();
-    let registration = state.join("active-root.json");
-    let registered_root = serde_json::json!({
-        "version": 2,
-        "workspace_id": workspace_id,
-        "workspace_root": workspace
-    });
-    fs::write(registration, registered_root.to_string()).unwrap();
-    registered_root
 }
 
 fn lifecycle_command(fixture: &Fixture, workspace: &Path, state_home: &Path) -> Command {

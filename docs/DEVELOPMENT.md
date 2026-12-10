@@ -78,6 +78,29 @@ Cargo-deny checks RustSec advisories, duplicate versions, dependency sources
 and the license allowlist in [deny.toml](../deny.toml). Advisory checks use
 the current RustSec database, so results can change without a lockfile change.
 
+### CLI benchmarks
+
+On Linux or Ubuntu WSL2, use the [pinned Dolt setup](guides/wsl2.md#prepare-the-linux-tools)
+and a local filesystem with loopback and pidfd support. From the repository root:
+
+```sh
+HIVE_DOLT_BIN=/absolute/path/to/dolt HIVE_BENCH_SAMPLES=5 \
+  cargo bench --locked --bench cli > samples.jsonl
+```
+
+Each sample starts a fresh synthetic workspace. With Dolt running, the harness
+times three separate Hive processes in order: workspace status, a new
+`project add-issue`, and replay of the same request. It checks the status,
+membership, outcomes and original commit before emitting one JSON row. Values
+are elapsed microseconds from process launch through output collection. Fixture
+setup, server startup, JSON assertions and cleanup are outside the intervals.
+
+For a before/after comparison, run this same harness with `HIVE_BENCH_BIN`
+set to the absolute path of each revision's release binary. Record both SHAs,
+Rust and Dolt versions, filesystem and host conditions beside the raw samples.
+Alternate the builds and compare each command's median and spread with repeated
+runs of the same build. The default is five samples per command.
+
 ### Tool versions
 
 Major-prefix requests can drift. Review release changes and generated or lint diffs on Rulesync, rumdl and Biome upgrades; check compatibility for Node.js and Lefthook. Use a reviewed `mise.lock` when exact tool reproducibility matters.
