@@ -298,7 +298,7 @@ impl AssetRepository {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) const ASSET_BACKUP_REF: &str = "refs/heads/inspection";
+const ASSET_BACKUP_REF: &str = "refs/heads/inspection";
 
 #[cfg(target_os = "linux")]
 pub(crate) fn with_asset_bundle<T>(
@@ -383,7 +383,48 @@ pub(crate) fn with_asset_bundle<T>(
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn verify_checkout_tree(
+/// Restore the exact asset commit into private staging and return its symlink paths.
+pub(crate) fn restore_asset_bundle(
+    git: impl Fn(&[&str]) -> Result<String, HiveError>,
+    checkout_git: impl Fn() -> Command,
+    bundle: &str,
+    revision: &str,
+) -> Result<HashSet<PathBuf>, HiveError> {
+    let object_format = if revision.len() == 64 {
+        "sha256"
+    } else {
+        "sha1"
+    };
+    let unverified = |message| HiveError::new(ErrorCode::AuthorityUnverified, message);
+    git(&[
+        "init",
+        "--initial-branch=main",
+        "--template=",
+        &format!("--object-format={object_format}"),
+    ])?;
+    git(&["bundle", "verify", bundle])?;
+    if git(&["bundle", "unbundle", bundle])? != format!("{revision} {ASSET_BACKUP_REF}\n") {
+        return Err(unverified(
+            "The asset bundle revision differs from the manifest.",
+        ));
+    }
+    git(&["update-ref", "refs/heads/main", revision])?;
+    git(&["fsck", "--full", "--no-reflogs", revision])?;
+    if git(&["rev-parse", "--verify", "HEAD^{commit}"])?.trim() != revision {
+        return Err(unverified(
+            "The restored asset revision differs from the manifest.",
+        ));
+    }
+    let links = verify_checkout_tree(checkout_git, revision)?;
+    git(&["-c", "core.symlinks=true", "reset", "--hard", revision])?;
+    if !git(&["status", "--porcelain", "--untracked-files=all"])?.is_empty() {
+        return Err(unverified("The restored asset worktree is not clean."));
+    }
+    Ok(links)
+}
+
+#[cfg(target_os = "linux")]
+fn verify_checkout_tree(
     git: impl Fn() -> Command,
     revision: &str,
 ) -> Result<HashSet<PathBuf>, HiveError> {

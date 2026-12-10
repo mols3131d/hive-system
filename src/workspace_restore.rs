@@ -26,7 +26,6 @@ pub(crate) fn run(
 #[cfg(target_os = "linux")]
 mod linux {
     use std::collections::BTreeMap;
-    use std::collections::HashSet;
     use std::ffi::OsStr;
     use std::fs::{self, File, OpenOptions};
     use std::io::{self, Read, Write};
@@ -39,7 +38,7 @@ mod linux {
     use serde_json::{Value, json, value::RawValue};
 
     use crate::config_file::ScopedDirectory;
-    use crate::config_git::{ASSET_BACKUP_REF, is_full_lowercase_oid, verify_checkout_tree};
+    use crate::config_git::{is_full_lowercase_oid, restore_asset_bundle};
     use crate::dolt::{
         DOLT_VERSION, conversation_archive, is_commit_hash, is_uuid,
         offline_maintenance::verify_db, supported_storage_schema, validate_restored_records,
@@ -151,12 +150,15 @@ mod linux {
             manifest.storage_schema_version,
         )?;
 
-        let links = restore_assets(
-            &installed,
-            &assets,
+        let links = restore_asset_bundle(
+            |args| installed.git(&assets, args),
+            || installed.git_command(&assets),
             &format!("{snapshot_path}/assets.bundle"),
             &manifest.asset_git_commit,
-        )?;
+        )?
+        .into_iter()
+        .map(|link| Path::new("assets").join(link))
+        .collect();
         let queens = validate_restored_records(
             &installed,
             &db,
@@ -493,48 +495,6 @@ mod linux {
             return Err(rejected());
         }
         Ok(())
-    }
-
-    fn restore_assets(
-        installed: &Installed<'_>,
-        assets: &Path,
-        bundle: &str,
-        revision: &str,
-    ) -> Result<HashSet<PathBuf>, HiveError> {
-        let object_format = if revision.len() == 64 {
-            "sha256"
-        } else {
-            "sha1"
-        };
-        let git = |args: &[&str]| installed.git(assets, args);
-        git(&[
-            "init",
-            "--initial-branch=main",
-            "--template=",
-            &format!("--object-format={object_format}"),
-        ])?;
-        git(&["bundle", "verify", bundle])?;
-        if git(&["bundle", "unbundle", bundle])? != format!("{revision} {ASSET_BACKUP_REF}\n") {
-            return Err(unverified(
-                "The asset bundle revision differs from the manifest.",
-            ));
-        }
-        git(&["update-ref", "refs/heads/main", revision])?;
-        git(&["fsck", "--full", "--no-reflogs", revision])?;
-        if git(&["rev-parse", "--verify", "HEAD^{commit}"])?.trim() != revision {
-            return Err(unverified(
-                "The restored asset revision differs from the manifest.",
-            ));
-        }
-        let links = verify_checkout_tree(|| installed.git_command(assets), revision)?;
-        git(&["-c", "core.symlinks=true", "reset", "--hard", revision])?;
-        if !git(&["status", "--porcelain", "--untracked-files=all"])?.is_empty() {
-            return Err(unverified("The restored asset worktree is not clean."));
-        }
-        Ok(links
-            .into_iter()
-            .map(|link| Path::new("assets").join(link))
-            .collect())
     }
 
     fn changed_target() -> HiveError {
