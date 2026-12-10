@@ -49,8 +49,7 @@ Thumbs.db
 # Rulesync local Codex hook ownership record.
 /.codex/.rulesync-hooks-lock.json
 
-# Track standard agent assets while keeping tool-specific skills local.
+# Track standard agent instructions while keeping generated skills local.
 !AGENTS.md
 !/.agents/skills/
 /.agents/skills/*
-!/.agents/skills/mols-test-design/

@@ -85,8 +85,8 @@ Major-prefix requests can drift. Review release changes and generated or lint di
 ### Agent Assets
 
 Development sources belong to `.rulesync/` and [rulesync.jsonc](../rulesync.jsonc).
-Git tracks standard `AGENTS.md` instructions and `.agents/skills/` projections
-so a fresh checkout has them available. Distributable Hive assets belong to
+Git tracks standard `AGENTS.md` instructions. General development skills come
+from the agent's global configuration. Distributable Hive assets belong to
 [agents-configs/](../agents-configs/README.md). Edit upstream-owned sources upstream
 and regenerate projections after reviewing the source and target compatibility.
 
@@ -115,9 +115,8 @@ skills, and hooks. Antigravity and GitHub Copilot receive command projections.
 Use skills for reusable project commands in Codex.
 
 After reviewing the plan, generate the files and update vendor-specific Git
-excludes. Standard and vendor-specific skills share `.agents/skills/`. When the
-`agentsskills` selection changes, update the tracked skill directories in
-`.gitignore` and stage their reviewed projections with the source change.
+excludes. Standard and vendor-specific skill projections share
+`.agents/skills/`.
 
 ```sh
 mise exec -- rulesync generate &&
