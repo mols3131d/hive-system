@@ -163,7 +163,7 @@ pub(super) fn write(
 
 pub(in crate::dolt) fn write_resolved(
     workspace: &crate::workspace_config::Candidate,
-    target: crate::workspace_status::RuntimeTarget<'_>,
+    target: crate::workspace_runtime::RuntimeTarget<'_>,
     command: &ProjectWrite,
 ) -> Result<DoltSuccess, HiveError> {
     let args = command.request();

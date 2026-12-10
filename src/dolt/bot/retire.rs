@@ -14,7 +14,7 @@ use crate::dolt::{
     },
 };
 use crate::error::{ErrorCode, HiveError};
-use crate::{workspace_config::Candidate, workspace_status::RuntimeTarget};
+use crate::{workspace_config::Candidate, workspace_runtime::RuntimeTarget};
 
 use super::{BotMetadata, BotRow, COLUMNS};
 

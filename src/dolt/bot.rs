@@ -320,7 +320,7 @@ pub(super) fn check_asset_commit(commit: &str) -> Result<(), Box<DoltFailure>> {
 #[cfg(target_os = "linux")]
 pub(super) fn show_soul_owned(
     candidate: &crate::workspace_config::Candidate,
-    target: crate::workspace_status::RuntimeTarget<'_>,
+    target: crate::workspace_runtime::RuntimeTarget<'_>,
     id: &str,
     commit: &str,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {

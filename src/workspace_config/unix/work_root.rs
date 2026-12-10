@@ -16,7 +16,7 @@ use crate::dolt::{
     read_project_selection, resolve_area_path, resolve_project_slug, valid_project_slug,
     verify_scope_at,
 };
-use crate::workspace_status::{
+use crate::workspace_runtime::{
     RuntimeTarget, with_exclusive_owned_snapshot, with_owned_snapshot, with_owned_target,
 };
 

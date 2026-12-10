@@ -1,86 +1,7 @@
 use serde_json::Value;
 
-use crate::cli::{CommonOptions, DoltTargetArgs, Format, WorkspaceCommand};
+use crate::cli::{CommonOptions, DoltTargetArgs, Format};
 use crate::error::HiveError;
-
-#[cfg(target_os = "linux")]
-#[path = "workspace_runtime.rs"]
-mod runtime;
-
-#[cfg(target_os = "linux")]
-pub(crate) use runtime::{
-    RuntimeTarget, WriterRuntime, require_local_filesystem, token, with_exclusive_owned_snapshot,
-    with_operation_snapshot, with_owned_snapshot, with_owned_target, with_owned_target_then,
-    with_writer_runtime,
-};
-
-#[cfg(target_os = "linux")]
-pub(crate) use unix::require_inactive_target;
-
-pub(crate) fn run(
-    options: &CommonOptions,
-    command: &WorkspaceCommand,
-) -> (Format, Result<Value, HiveError>) {
-    if let WorkspaceCommand::Status(target) = command {
-        return observe(options, target);
-    }
-    let mut format = options.format.unwrap_or_default();
-    #[cfg(target_os = "linux")]
-    let result = runtime::run(options, command, &mut format, |bytes, id, nonce| {
-        let pending = crate::dolt::writes::Pending::read(bytes, id, nonce)?;
-        Ok(move |snapshot: &mut crate::dolt::Snapshot| pending.resolve(snapshot))
-    });
-    #[cfg(not(target_os = "linux"))]
-    let result = Err(HiveError::new(
-        crate::error::ErrorCode::NotImplemented,
-        "Workspace lifecycle is available only on Linux.",
-    ));
-    (format, result)
-}
-
-pub(crate) fn backup(
-    options: &CommonOptions,
-    command: &crate::cli::BackupCommand,
-) -> (Format, Result<Value, HiveError>) {
-    use crate::cli::BackupCommand;
-
-    let format = options.format.unwrap_or_default();
-    if let BackupCommand::Restore {
-        source,
-        target,
-        include_conversations,
-    } = command
-    {
-        return (
-            format,
-            crate::workspace_restore::run(source, target, *include_conversations),
-        );
-    }
-    let BackupCommand::Create {
-        destination,
-        include_conversations,
-    } = command
-    else {
-        unreachable!("restore returned above");
-    };
-    #[cfg(target_os = "linux")]
-    {
-        let mut format = format;
-        let result = runtime::backup(options, destination, *include_conversations, &mut format);
-        (format, result)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (destination, include_conversations);
-        (
-            format,
-            Err(HiveError::new(
-                crate::error::ErrorCode::NotImplemented,
-                "Backup creation is supported only on Linux.",
-            )),
-        )
-    }
-}
 
 pub(crate) fn observe(
     options: &CommonOptions,
@@ -276,37 +197,6 @@ mod unix {
             "mode": format!("{mode:04o}"),
             "private": owned && mode == 0o700,
         })
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn require_inactive_target(
-        workspace_id: &str,
-        target: &std::path::Path,
-    ) -> Result<(), HiveError> {
-        let Some(state) = find_state(workspace_id, target)? else {
-            return Ok(());
-        };
-        if target.starts_with(&state.path) {
-            return Err(invalid(
-                "The restore target must be outside workspace runtime state.",
-            ));
-        }
-        // A stale registration can still match an absent or empty path.
-        // Runtime compares the exact canonical path from the descriptor.
-        let path = json_path(target)?;
-        if read_json::<Registration>(Some(&state), "active-root.json")?
-            .is_some_and(|record| record.workspace_root == path)
-        {
-            return Err(unverified(
-                "The restore target is the registered active root.",
-            ));
-        }
-        Ok(())
-    }
-
-    #[cfg(target_os = "linux")]
-    fn invalid(message: impl Into<String>) -> HiveError {
-        HiveError::new(ErrorCode::InvalidConfig, message)
     }
 
     fn unverified(message: &'static str) -> HiveError {

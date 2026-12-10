@@ -55,7 +55,8 @@ mod linux {
         Installed, fd_path, inspect_target_parent, lock_target, require_entries, restrict_db_modes,
         same_directory, sync_tree_with_links, verify_target_directory,
     };
-    use crate::workspace_status::{require_inactive_target, require_local_filesystem};
+    use crate::workspace_runtime::require_local_filesystem;
+    use crate::workspace_state::{Registration, find_state, read_json};
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -230,7 +231,26 @@ mod linux {
         }
 
         fn verify_inactive(&self, workspace_id: &str) -> Result<(), HiveError> {
-            require_inactive_target(workspace_id, &self.path)
+            let Some(state) = find_state(workspace_id, &self.path)? else {
+                return Ok(());
+            };
+            if self.path.starts_with(&state.path) {
+                return Err(HiveError::new(
+                    ErrorCode::InvalidConfig,
+                    "The restore target must be outside workspace runtime state.",
+                ));
+            }
+            // A stale registration can still match an absent or empty path.
+            // Runtime compares the exact canonical path from the descriptor.
+            let path = json_path(&self.path)?;
+            if read_json::<Registration>(Some(&state), "active-root.json")?
+                .is_some_and(|record| record.workspace_root == path)
+            {
+                return Err(unverified(
+                    "The restore target is the registered active root.",
+                ));
+            }
+            Ok(())
         }
 
         fn stage(&self, workspace_id: &str) -> Result<(tempfile::TempDir, File), HiveError> {

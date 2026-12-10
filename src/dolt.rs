@@ -91,7 +91,7 @@ enum ReadSource<'a> {
     #[cfg(target_os = "linux")]
     Owned(
         &'a crate::workspace_config::Candidate,
-        crate::workspace_status::RuntimeTarget<'a>,
+        crate::workspace_runtime::RuntimeTarget<'a>,
     ),
 }
 
@@ -118,7 +118,7 @@ impl ReadSource<'_> {
                 query(&mut snapshot, &workspace, None)
             }
             #[cfg(target_os = "linux")]
-            Self::Owned(workspace, target) => crate::workspace_status::with_owned_target(
+            Self::Owned(workspace, target) => crate::workspace_runtime::with_owned_target(
                 workspace,
                 target,
                 |snapshot, endpoint| Ok(query(snapshot, workspace.workspace_id(), Some(endpoint))),

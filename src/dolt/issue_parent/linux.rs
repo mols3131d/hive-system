@@ -171,7 +171,7 @@ pub(super) fn write(
 
 pub(in crate::dolt) fn write_resolved(
     workspace: &workspace_config::Candidate,
-    target: crate::workspace_status::RuntimeTarget<'_>,
+    target: crate::workspace_runtime::RuntimeTarget<'_>,
     args: &IssueParentArgs,
 ) -> Result<DoltSuccess, HiveError> {
     write_with_target(args, || Ok((workspace, target)))
@@ -179,7 +179,7 @@ pub(in crate::dolt) fn write_resolved(
 
 fn write_with_target<'a, W: Borrow<workspace_config::Candidate>>(
     args: &IssueParentArgs,
-    select_target: impl FnOnce() -> Result<(W, crate::workspace_status::RuntimeTarget<'a>), HiveError>,
+    select_target: impl FnOnce() -> Result<(W, crate::workspace_runtime::RuntimeTarget<'a>), HiveError>,
 ) -> Result<DoltSuccess, HiveError> {
     let endpoint = |issue_id: &String, area_id: &String| Endpoint {
         area_id: area_id.clone(),

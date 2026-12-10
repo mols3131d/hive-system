@@ -10,7 +10,7 @@ use crate::workspace_config::ScopeNeeds;
 #[cfg(target_os = "linux")]
 use crate::workspace_config::{record_output_preferences, resolve_records};
 #[cfg(target_os = "linux")]
-use crate::workspace_status::RuntimeTarget;
+use crate::workspace_runtime::RuntimeTarget;
 
 use super::{DoltFailure, DoltSuccess};
 #[cfg(target_os = "linux")]

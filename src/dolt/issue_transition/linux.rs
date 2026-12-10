@@ -13,7 +13,7 @@ use crate::cli::{
 };
 use crate::error::{ErrorCode, HiveError};
 use crate::workspace_config::Candidate;
-use crate::workspace_status::RuntimeTarget;
+use crate::workspace_runtime::RuntimeTarget;
 
 mod submission_history;
 

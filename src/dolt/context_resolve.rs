@@ -34,7 +34,7 @@ pub(crate) fn resolve_registered(
     common: &CommonOptions,
     args: &ContextResolveArgs,
     workspace: &crate::workspace_config::Candidate,
-    target: crate::workspace_status::RuntimeTarget<'_>,
+    target: crate::workspace_runtime::RuntimeTarget<'_>,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
     let request = validate_request(common, args).map_err(DoltFailure::without_context)?;
     resolve_workspace(workspace, target, request)
@@ -198,7 +198,7 @@ fn preflight(
 #[cfg(unix)]
 fn resolve_workspace(
     workspace: &crate::workspace_config::Candidate,
-    #[cfg(target_os = "linux")] target: crate::workspace_status::RuntimeTarget<'_>,
+    #[cfg(target_os = "linux")] target: crate::workspace_runtime::RuntimeTarget<'_>,
     request: ValidatedRequest<'_>,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
     use crate::local_path;
@@ -252,7 +252,7 @@ fn resolve_workspace(
         if let Some(asset_commit) = request.asset_commit {
             use super::context::{SnapshotInputs, resolve_snapshot};
 
-            return crate::workspace_status::with_owned_snapshot(workspace, target, |snapshot| {
+            return crate::workspace_runtime::with_owned_snapshot(workspace, target, |snapshot| {
                 // Capture freshness only after the runtime lock, ownership
                 // checks and authenticated snapshot acquisition have succeeded.
                 let observed_at = observe_time()?;

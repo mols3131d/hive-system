@@ -23,7 +23,7 @@ pub(crate) fn write(
 #[cfg(target_os = "linux")]
 pub(super) fn write_resolved(
     workspace: &crate::workspace_config::Candidate,
-    target: crate::workspace_status::RuntimeTarget<'_>,
+    target: crate::workspace_runtime::RuntimeTarget<'_>,
     area: super::scope::ScopeRef<'_>,
     command: &Command,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {

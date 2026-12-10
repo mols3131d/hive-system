@@ -12,6 +12,8 @@ mod workspace_config;
 mod workspace_doctor;
 mod workspace_init;
 mod workspace_restore;
+#[cfg(target_os = "linux")]
+mod workspace_runtime;
 #[cfg(unix)]
 mod workspace_state;
 mod workspace_status;
@@ -22,7 +24,7 @@ use std::process::ExitCode;
 use cli::{
     AreaCommand, BotCommand, Command, ConfigCommand, ContextCommand, ConversationCommand,
     DirectiveCommand, DoltArtifactCommand, Invocation, IssueCommand, ParseFailure, ResourceCommand,
-    WorkspaceAction,
+    WorkspaceAction, WorkspaceCommand,
 };
 use error::{ErrorCode, HiveError};
 
@@ -75,7 +77,37 @@ fn dispatch(invocation: Invocation) -> ExitCode {
         };
     }
     if let Command::Backup(command) = &invocation.command {
-        let (format, result) = workspace_status::backup(&invocation.common, command);
+        #[cfg(target_os = "linux")]
+        let mut format = format;
+        let result = match command {
+            cli::BackupCommand::Create {
+                destination,
+                include_conversations,
+            } => {
+                #[cfg(target_os = "linux")]
+                {
+                    workspace_runtime::backup(
+                        &invocation.common,
+                        destination,
+                        *include_conversations,
+                        &mut format,
+                    )
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let _ = (destination, include_conversations);
+                    Err(HiveError::new(
+                        ErrorCode::NotImplemented,
+                        "Backup creation is supported only on Linux.",
+                    ))
+                }
+            }
+            cli::BackupCommand::Restore {
+                source,
+                target,
+                include_conversations,
+            } => workspace_restore::run(source, target, *include_conversations),
+        };
         return match result {
             Ok(data) => {
                 let status = output::success(format, name, None, &data);
@@ -103,7 +135,32 @@ fn dispatch(invocation: Invocation) -> ExitCode {
             WorkspaceAction::Doctor { target, endpoint } => {
                 workspace_doctor::observe(&invocation.common, target.as_deref(), endpoint)
             }
-            WorkspaceAction::Runtime(command) => workspace_status::run(&invocation.common, command),
+            WorkspaceAction::Runtime(WorkspaceCommand::Status(target)) => {
+                workspace_status::observe(&invocation.common, target)
+            }
+            WorkspaceAction::Runtime(command) => {
+                #[cfg(target_os = "linux")]
+                let mut format = format;
+                #[cfg(target_os = "linux")]
+                let result = workspace_runtime::run(
+                    &invocation.common,
+                    command,
+                    &mut format,
+                    |bytes, id, nonce| {
+                        let pending = dolt::writes::Pending::read(bytes, id, nonce)?;
+                        Ok(move |snapshot: &mut dolt::Snapshot| pending.resolve(snapshot))
+                    },
+                );
+                #[cfg(not(target_os = "linux"))]
+                let result = {
+                    let _ = command;
+                    Err(HiveError::new(
+                        ErrorCode::NotImplemented,
+                        "Workspace lifecycle is available only on Linux.",
+                    ))
+                };
+                (format, result)
+            }
         };
         return match result {
             Ok(data) => output::success(format, name, None, &data),

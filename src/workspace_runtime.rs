@@ -792,11 +792,8 @@ fn schema_mismatch() -> HiveError {
     )
 }
 
-#[path = "workspace_runtime/migration.rs"]
 mod migration;
-#[path = "workspace_runtime/pending.rs"]
 mod pending;
-#[path = "workspace_runtime/recovery.rs"]
 mod recovery;
 
 fn verify(

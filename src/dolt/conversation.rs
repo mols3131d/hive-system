@@ -186,12 +186,12 @@ pub(super) fn read(
 #[cfg(target_os = "linux")]
 pub(super) fn read_owned(
     candidate: &workspace_config::Candidate,
-    target: crate::workspace_status::RuntimeTarget<'_>,
+    target: crate::workspace_runtime::RuntimeTarget<'_>,
     bot_id: &str,
     conversation_id: &str,
     destination: Option<&Path>,
 ) -> Result<DoltSuccess, HiveError> {
-    crate::workspace_status::with_owned_target_then(
+    crate::workspace_runtime::with_owned_target_then(
         candidate,
         target,
         |snapshot, endpoint| {

@@ -19,7 +19,7 @@ use crate::dolt::{
 use crate::error::{ErrorCode, HiveError};
 use crate::workspace_config::Candidate;
 use crate::workspace_init::{Installed, fd_path, sync_tree};
-use crate::workspace_status::require_local_filesystem;
+use crate::workspace_runtime::require_local_filesystem;
 
 pub(crate) const MAX_FILES: usize = 2048;
 pub(crate) const MAX_MANIFEST_BYTES: usize = 512 * 1024;

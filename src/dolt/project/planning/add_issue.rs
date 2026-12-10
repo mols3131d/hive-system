@@ -6,7 +6,7 @@ use crate::dolt::{
     scope::{require_active_area, require_active_area_at},
 };
 use crate::workspace_config::Candidate;
-use crate::workspace_status::RuntimeTarget;
+use crate::workspace_runtime::RuntimeTarget;
 
 use super::*;
 

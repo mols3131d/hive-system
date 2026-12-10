@@ -124,7 +124,7 @@ pub(super) fn write(
 
 pub(in crate::dolt) fn write_resolved(
     workspace: &workspace_config::Candidate,
-    target: crate::workspace_status::RuntimeTarget<'_>,
+    target: crate::workspace_runtime::RuntimeTarget<'_>,
     args: &IssueDependencyArgs,
     add: bool,
 ) -> Result<DoltSuccess, HiveError> {
@@ -134,7 +134,7 @@ pub(in crate::dolt) fn write_resolved(
 fn write_with_target<'a, W: Borrow<workspace_config::Candidate>>(
     args: &IssueDependencyArgs,
     add: bool,
-    select_target: impl FnOnce() -> Result<(W, crate::workspace_status::RuntimeTarget<'a>), HiveError>,
+    select_target: impl FnOnce() -> Result<(W, crate::workspace_runtime::RuntimeTarget<'a>), HiveError>,
 ) -> Result<DoltSuccess, HiveError> {
     if args.issue == args.prerequisite {
         return Err(invalid("Select two distinct Issue endpoints."));
