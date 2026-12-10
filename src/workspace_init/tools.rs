@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::dolt::{
-    DOLT_VERSION, INITIAL_SCHEMA, STORAGE_SCHEMA_VERSION, is_commit_hash, schema_tables,
-    table_shape,
+    DOLT_VERSION, INITIAL_SCHEMA, STORAGE_SCHEMA_VERSION, is_commit_hash,
+    offline_maintenance::{self, unverified_initial_db as unverified_db},
 };
 use crate::error::{ErrorCode, HiveError};
 
@@ -166,25 +166,9 @@ impl<'a> Installed<'a> {
                 return Err(unverified_db());
             }
         }
-        self.verify_schema(db, commit, STORAGE_SCHEMA_VERSION)?;
+        offline_maintenance::verify_schema(self, db, commit, STORAGE_SCHEMA_VERSION)?;
         restrict_db_modes(db)?;
         Ok(commit.to_owned())
-    }
-
-    pub(crate) fn verify_schema(
-        &self,
-        db: &Path,
-        commit: &str,
-        storage_schema_version: u32,
-    ) -> Result<(), HiveError> {
-        let tables = self.query(db, &format!("SHOW FULL TABLES AS OF '{commit}'"))?;
-        if tables.len() != schema_tables(storage_schema_version).count() {
-            return Err(unverified_db());
-        }
-        for (table, digest) in schema_tables(storage_schema_version) {
-            self.verify_table_shape(db, commit, table, digest)?;
-        }
-        Ok(())
     }
 
     pub(crate) fn verify_table_shape(
@@ -194,20 +178,7 @@ impl<'a> Installed<'a> {
         table: &str,
         digest: &str,
     ) -> Result<(), HiveError> {
-        let rows = self.query(
-            db,
-            &format!("SHOW CREATE TABLE {table} AS OF '{reference}'"),
-        )?;
-        if !matches!(rows.as_slice(), [row] if row["Table"] == table
-            && row["Create Table"].as_str().is_some_and(|sql|
-                format!("{:x}", Sha256::digest(table_shape(sql))) == digest))
-        {
-            return Err(HiveError::new(
-                ErrorCode::SchemaIncompatible,
-                format!("The definition of {table} differs from the pinned storage schema."),
-            ));
-        }
-        Ok(())
+        offline_maintenance::verify_table_shape(self, db, reference, table, digest)
     }
 
     pub(crate) fn initialize_assets(&self, assets: &Path) -> Result<(String, File), HiveError> {
@@ -618,11 +589,4 @@ fn run(mut command: Command, engine: &str, step: &str) -> Result<String, HiveErr
             format!("{engine} returned invalid output during {step}."),
         )
     })
-}
-
-fn unverified_db() -> HiveError {
-    HiveError::new(
-        ErrorCode::AuthorityUnverified,
-        "Could not verify the initial Dolt main commit, ledger, workspace identity, or counter.",
-    )
 }

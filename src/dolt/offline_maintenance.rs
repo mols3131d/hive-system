@@ -1,8 +1,9 @@
 use std::path::Path;
 
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
-use super::{is_commit_hash, schema_ledger};
+use super::{is_commit_hash, schema_ledger, schema_tables, table_shape};
 use crate::error::{ErrorCode, HiveError};
 use crate::workspace_init::Installed;
 
@@ -101,7 +102,46 @@ pub(crate) fn verify_db_schema_at(
     {
         return Err(unverified("Could not verify the Dolt workspace identity or migration ledger."));
     }
-    installed.verify_schema(db, reference, storage_schema_version)
+    verify_schema(installed, db, reference, storage_schema_version)
+}
+
+pub(crate) fn verify_schema(
+    installed: &Installed<'_>,
+    db: &Path,
+    commit: &str,
+    storage_schema_version: u32,
+) -> Result<(), HiveError> {
+    let tables = installed.query(db, &format!("SHOW FULL TABLES AS OF '{commit}'"))?;
+    if tables.len() != schema_tables(storage_schema_version).count() {
+        return Err(unverified_initial_db());
+    }
+    for (table, digest) in schema_tables(storage_schema_version) {
+        verify_table_shape(installed, db, commit, table, digest)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_table_shape(
+    installed: &Installed<'_>,
+    db: &Path,
+    reference: &str,
+    table: &str,
+    digest: &str,
+) -> Result<(), HiveError> {
+    let rows = installed.query(
+        db,
+        &format!("SHOW CREATE TABLE {table} AS OF '{reference}'"),
+    )?;
+    if !matches!(rows.as_slice(), [row] if row["Table"] == table
+        && row["Create Table"].as_str().is_some_and(|sql|
+            format!("{:x}", Sha256::digest(table_shape(sql))) == digest))
+    {
+        return Err(HiveError::new(
+            ErrorCode::SchemaIncompatible,
+            format!("The definition of {table} differs from the pinned storage schema."),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn verify_db(
@@ -130,6 +170,12 @@ pub(crate) fn verify_db(
         storage_schema_version,
     )?;
     Ok(revisions.head)
+}
+
+pub(crate) fn unverified_initial_db() -> HiveError {
+    unverified(
+        "Could not verify the initial Dolt main commit, ledger, workspace identity, or counter.",
+    )
 }
 
 fn unverified(message: &'static str) -> HiveError {
