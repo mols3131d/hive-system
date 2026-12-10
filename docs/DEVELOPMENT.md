@@ -137,12 +137,17 @@ previously configured targets.
 
 #### One-time skill cleanup for existing clones
 
-After updating a clone that used Hive's previous Rulesync skill source, save
-any locally edited or linked copies under `.rulesync/skills/.curated/` outside
-the checkout before running `mise exec -- rulesync install` from the repository
-root. Install clears curated copies recorded in the old lockfile. Git removes
-the tracked `mols-test-design` files. Generation with `delete: false` leaves
-ignored projections in place, and the skill targets remain configured.
+Rulesync refuses to install while the managed `.rulesync/skills/.curated/`
+tree contains a symlink. After updating a clone that used Hive's previous
+Rulesync skill source, move any symlinks in that tree outside the checkout
+before installing. Move the link itself without following it or changing its
+target. Record a relative link's original location before moving it. Save any
+locally edited cached files outside the checkout as well.
+
+Then run `mise exec -- rulesync install` from the repository root to clear
+curated copies recorded in the old lockfile. Git removes the tracked
+`mols-test-design` files. Generation with `delete: false` leaves ignored
+projections in place, and the skill targets remain configured.
 
 Inspect the directories for `mols-coding-context`, `mols-test-design`, and
 `review-changes` under the following project-relative roots.
@@ -154,8 +159,8 @@ Inspect the directories for `mols-coding-context`, `mols-test-design`, and
 | `.rulesync/skills/.curated/` | Cached source copies that can remain when the old lockfile is missing |
 
 Move only confirmed stale copies outside the checkout. Leave edited, custom,
-or symlinked copies in place, along with other skills, local Rulesync overlays,
-and user-wide skills. Run `mise exec -- rulesync generate --dry-run --json`
+or symlinked generated copies in place, along with other skills, local Rulesync
+overlays, and user-wide skills. Run `mise exec -- rulesync generate --dry-run --json`
 and check for writes for the three retired IDs. Any such writes should come
 from local sources you chose to keep.
 
