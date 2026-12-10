@@ -48,7 +48,7 @@ struct Query<'a> {
     limit: u64,
 }
 
-pub(super) type SummaryRow = (
+type SummaryRow = (
     String,
     u64,
     String,
@@ -219,7 +219,10 @@ fn list_page(
             if rows.is_empty() {
                 break;
             }
-            let mut reasons = readiness.reasons(snapshot, &rows)?;
+            let candidates = rows
+                .iter()
+                .map(|(id, _, area_id, ..)| (id.as_str(), area_id.as_str()));
+            let mut reasons = readiness.reasons(snapshot, candidates)?;
             let exhausted = (rows.len() as u64) < batch_size;
             for row in rows {
                 let blockers = reasons.remove(&row.0).ok_or_else(|| {
