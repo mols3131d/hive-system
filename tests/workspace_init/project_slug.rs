@@ -137,7 +137,7 @@ fn project_slug_retains_v1_history_and_resolves_across_registered_devices() {
     let source_root = a.worktree("slug-root-a");
     let source_binding = a.bindings(&source, &workspace, "fixture-a", "old-alias");
     write_binding(&source_binding, &source, &workspace, "fixture-a", None);
-    let selected = with_running(&a, &source, |_| {
+    let selected = with_running(&a, &source, |port| {
         let legacy_replay = write(
             &a,
             &source,
@@ -226,9 +226,19 @@ fn project_slug_retains_v1_history_and_resolves_across_registered_devices() {
         let setup =
             |root: &Path, alias: &str, slug: &str| a.hive(root, &setup_args(alias, slug), 0);
         let selected = setup(&source_root, "fixture-a", PROJECT_SLUG);
-        assert_eq!(selected["data"]["project_slug"], PROJECT_SLUG);
-        assert_eq!(selected["data"]["project_name"], PROJECT_NAME);
         assert_eq!(selected["data"]["project_id"], PROJECT);
+        let shown = verified_work_root_report(&a, &source_root, &workspace, port);
+        assert_eq!(
+            shown["data"]["dolt_commit"],
+            selected["data"]["dolt_commit"]
+        );
+        assert_eq!(
+            selected["data"]["dolt_commit"],
+            written["data"]["confirmed_commit"]
+        );
+        for report in [&selected, &shown] {
+            assert_project_selection(report, json!(PROJECT_SLUG));
+        }
 
         let show = a.hive(&source_root, &["project", "show"], 0);
         assert_eq!(show["data"]["project"]["description"], "Preserved text");
@@ -241,11 +251,15 @@ fn project_slug_retains_v1_history_and_resolves_across_registered_devices() {
 
         let invalid = a.worktree("invalid-slug");
         let config_tree = tree(&a.fixture.0.join("config"));
-        fail(
-            &a,
+        let missing = a.error(
             &invalid,
             &setup_args("fixture-a", "missing-project"),
+            3,
             "NOT_FOUND",
+        );
+        assert_eq!(
+            missing["error"]["input"],
+            json!({"kind": "project", "source": "cli"})
         );
         fail(
             &a,
@@ -293,10 +307,27 @@ fn project_slug_retains_v1_history_and_resolves_across_registered_devices() {
             "fixture-a",
             Some(("legacy-kebab", SECOND_PROJECT)),
         );
+        let alias_fallback = a.worktree("alias-fallback");
+        let null_slug = setup(&alias_fallback, "fixture-a", "legacy-kebab");
+        let shown = verified_work_root_report(&a, &alias_fallback, &workspace, port);
         assert_eq!(
-            setup(&a.worktree("alias-fallback"), "fixture-a", "legacy-kebab")["data"]["project_id"],
-            SECOND_PROJECT,
+            shown["data"]["dolt_commit"],
+            null_slug["data"]["dolt_commit"]
         );
+        for report in [&null_slug, &shown] {
+            assert_eq!(report["data"]["project_id"], SECOND_PROJECT);
+            assert_eq!(report["data"]["project_alias"], "legacy-kebab");
+            assert_project_selection(report, Value::Null);
+        }
+        let offline = a.hive(
+            &alias_fallback,
+            &["config", "show", "--scope", "work-root"],
+            0,
+        );
+        for key in ["project_name", "project_slug"] {
+            assert!(offline["data"].get(key).is_none(), "{offline}");
+            assert!(offline["data"]["sources"].get(key).is_none(), "{offline}");
+        }
         write_binding(&source_binding, &source, &workspace, "fixture-a", None);
 
         let prior_project = &legacy["data"]["result"];
@@ -390,6 +421,14 @@ fn project_slug_retains_v1_history_and_resolves_across_registered_devices() {
         assert_eq!(shown["data"]["project_id"], PROJECT);
         assert_eq!(shown["data"]["project_name"], PROJECT_NAME);
     });
+}
+
+fn assert_project_selection(report: &Value, slug: Value) {
+    assert_eq!(report["data"]["project_name"], PROJECT_NAME);
+    assert_eq!(report["data"].get("project_slug"), Some(&slug), "{report}");
+    for key in ["project_name", "project_slug"] {
+        assert_eq!(report["data"]["sources"][key], "dolt-commit");
+    }
 }
 
 #[test]

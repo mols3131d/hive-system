@@ -146,6 +146,48 @@ fn path(value: &Path) -> &str {
     value.to_str().unwrap()
 }
 
+fn verified_work_root_report(
+    device: &Device,
+    root: &Path,
+    workspace_id: &str,
+    port: &str,
+) -> Value {
+    let show = ["config", "show", "--scope", "work-root"];
+    let mut registered = device.hive(root, &[&show[..], &["--verify-runtime"]].concat(), 0);
+    let explicit = device.hive(
+        root,
+        &[
+            &show[..],
+            &[
+                "--workspace-id",
+                workspace_id,
+                "--database",
+                "db",
+                "--port",
+                port,
+            ],
+        ]
+        .concat(),
+        0,
+    );
+    let data = registered["data"].as_object_mut().unwrap();
+    assert_eq!(
+        data.remove("runtime_target"),
+        Some(
+            json!({"workspace_id": workspace_id, "database": "db", "port": port.parse::<u16>().unwrap()})
+        )
+    );
+    assert_eq!(
+        data["sources"]
+            .as_object_mut()
+            .unwrap()
+            .remove("runtime_target"),
+        Some(json!("owned-runtime"))
+    );
+    assert_eq!(registered, explicit);
+    explicit
+}
+
 fn checked(command: &mut Command) -> Vec<u8> {
     let output = command.output().unwrap();
     assert!(output.status.success(), "{command:?}: {output:?}");
@@ -271,7 +313,7 @@ fn portable_scope_concurrent_setup_and_override() {
         let gate = fs::File::open(&root).unwrap();
         // SAFETY: The file descriptor is held until both setup calls reach publication.
         assert_eq!(unsafe { libc::flock(gate.as_raw_fd(), libc::LOCK_EX) }, 0);
-        device.hive(&other, &attachment, 0);
+        let attached_v1 = device.hive(&other, &attachment, 0);
         let before = tree(&config);
         let spawn = |args: &[&str]| {
             device
@@ -364,6 +406,18 @@ fn portable_scope_concurrent_setup_and_override() {
         println!("race winner={win}\nrace refusal={loss}");
 
         let normal = device.hive(&other, &show, 0);
+        let legacy_report = verified_work_root_report(&device, &other, &second_id, &second_port);
+        assert_eq!(
+            legacy_report["data"]["dolt_commit"],
+            attached_v1["data"]["dolt_commit"]
+        );
+        assert_eq!(legacy_report["data"]["project_alias"], "kit");
+        for report in [&attached_v1, &legacy_report] {
+            for key in ["project_name", "project_slug"] {
+                assert!(report["data"].get(key).is_none(), "{report}");
+                assert!(report["data"]["sources"].get(key).is_none(), "{report}");
+            }
+        }
         let stored = normal["data"]["work_root_config"].as_str().unwrap();
         let stored_bytes = fs::read(stored).unwrap();
         assert_eq!(

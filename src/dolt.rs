@@ -66,7 +66,9 @@ pub(crate) use issue_list::{IssueView, list as issue_list};
 pub(crate) use project::read as project_read;
 pub(crate) use project::write as project_write;
 #[cfg(target_os = "linux")]
-pub(crate) use project::{project_selection_fields, resolve_project_slug, valid_project_slug};
+pub(crate) use project::{
+    ProjectSelection, read_project_selection, resolve_project_slug, valid_project_slug,
+};
 #[cfg(unix)]
 pub(crate) use scope::{ScopeRef, verify_scope};
 #[cfg(target_os = "linux")]
