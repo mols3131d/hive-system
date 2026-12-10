@@ -177,12 +177,34 @@ pub(super) fn sample(number: usize) -> Value {
         );
     }
     // Read the store after replay and shutdown to leave the timed calls undisturbed.
+    let database = workspace.join("db");
     let head = fixture.local_at(
-        &workspace.join("db"),
+        &database,
         &["sql", "-r", "csv", "-q", "SELECT DOLT_HASHOF('main')"],
         None,
     );
     let head = head.lines().nth(1).expect("Dolt main commit");
     assert_eq!(first["data"]["confirmed_commit"].as_str(), Some(head));
+    let query = format!(
+        "SELECT m.project_id, m.issue_id, i.area_id,
+                p.revision AS project_revision, i.revision AS issue_revision
+         FROM project_issues AS OF '{head}' m
+         JOIN projects AS OF '{head}' p ON p.id = m.project_id
+         JOIN issues AS OF '{head}' i ON i.id = m.issue_id
+         WHERE m.project_id = '{project}' AND m.issue_id = '{issue}'"
+    );
+    let stored = fixture.local_at(&database, &["sql", "-r", "json", "-q", &query], None);
+    let stored: Value = serde_json::from_str(&stored).expect("Dolt committed membership query");
+    assert_eq!(
+        stored["rows"],
+        json!([{
+            "project_id": project,
+            "issue_id": issue,
+            "area_id": area,
+            "project_revision": result["project_revision"],
+            "issue_revision": result["membership"]["issue_revision"],
+        }]),
+        "committed membership and revisions at {head}"
+    );
     sample
 }
