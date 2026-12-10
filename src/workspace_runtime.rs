@@ -15,17 +15,16 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::Registration;
-use super::unix::{
-    Loopback, Server, check_identity, check_server, find_state, process_evidence, process_start,
-    read_json,
-};
 use crate::cli::{CommonOptions, DoltTargetArgs, Format, WorkspaceCommand};
 use crate::config_file::ScopedDirectory;
 use crate::dolt::{DOLT_VERSION, DoltTarget, Snapshot, is_database_name, is_uuid, parse_port};
 use crate::error::{ErrorCode, HiveError};
 use crate::local_path::json_path;
 use crate::workspace_config::{Candidate, read_explicit, select_workspace};
+use crate::workspace_state::{
+    Loopback, Registration, Server, check_identity, check_server, find_state, process_evidence,
+    process_start, read_json,
+};
 
 const WAIT: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_millis(25);

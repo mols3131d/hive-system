@@ -12,6 +12,8 @@ mod workspace_config;
 mod workspace_doctor;
 mod workspace_init;
 mod workspace_restore;
+#[cfg(unix)]
+mod workspace_state;
 mod workspace_status;
 
 use std::io::Write;
