@@ -108,8 +108,8 @@ Major-prefix requests can drift. Review release changes and generated or lint di
 ### Agent Assets
 
 Development sources belong to `.rulesync/` and [rulesync.jsonc](../rulesync.jsonc).
-Git tracks standard `AGENTS.md` instructions and `.agents/skills/` projections
-so a fresh checkout has them available. Distributable Hive assets belong to
+Git tracks standard `AGENTS.md` instructions. General development skills come
+from the agent's global configuration. Distributable Hive assets belong to
 [agents-configs/](../agents-configs/README.md). Edit upstream-owned sources upstream
 and regenerate projections after reviewing the source and target compatibility.
 
@@ -138,9 +138,8 @@ skills, and hooks. Antigravity and GitHub Copilot receive command projections.
 Use skills for reusable project commands in Codex.
 
 After reviewing the plan, generate the files and update vendor-specific Git
-excludes. Standard and vendor-specific skills share `.agents/skills/`. When the
-`agentsskills` selection changes, update the tracked skill directories in
-`.gitignore` and stage their reviewed projections with the source change.
+excludes. Standard and vendor-specific skill projections share
+`.agents/skills/`.
 
 ```sh
 mise exec -- rulesync generate &&
@@ -149,7 +148,7 @@ mise exec -- rulesync generate &&
 
 CI validates the configuration with `mise exec -- rulesync doctor --strict`.
 
-Normal generation keeps stale outputs. To retire old outputs, supply explicit
+Normal generation keeps stale outputs. When disabling a target or feature, supply explicit
 comma-separated target and feature lists to `generate --retire-targets <targets> --features <features> --dry-run --json`.
 Review the deletion plan, rerun the command without the preview flags when
 removal is approved, and run `gitignore` with the active target and feature
@@ -158,6 +157,35 @@ previously configured targets.
 
 - Scope instructions to actual responsibilities. Use supported path-matched rules and task-selected Skills where appropriate.
 - When evaluating the harness or changing instruction loading, distinguish configured, reachable and observed applied. Verify actual instruction/Skill loading and representative behavior, including permission boundaries. Record runtime, ref, loaded sources, outcome and limitations.
+
+#### One-time skill cleanup for existing clones
+
+Rulesync refuses to install while the managed `.rulesync/skills/.curated/`
+tree contains a symlink. After updating a clone that used Hive's previous
+Rulesync skill source, move any symlinks in that tree outside the checkout
+before installing. Move the link itself without following it or changing its
+target. Record a relative link's original location before moving it. Save any
+locally edited cached files outside the checkout as well.
+
+Then run `mise exec -- rulesync install` from the repository root to clear
+curated copies recorded in the old lockfile. Git removes the tracked
+`mols-test-design` files. Generation with `delete: false` leaves ignored
+projections in place, and the skill targets remain configured.
+
+Inspect the directories for `mols-coding-context`, `mols-test-design`, and
+`review-changes` under the following project-relative roots.
+
+| Root | Contents |
+| --- | --- |
+| `.agents/skills/` | Shared projections for Agent Skills, Antigravity IDE and CLI, and Codex CLI |
+| `.github/skills/` | GitHub Copilot projections |
+| `.rulesync/skills/.curated/` | Cached source copies that can remain when the old lockfile is missing |
+
+Move only confirmed stale copies outside the checkout. Leave edited, custom,
+or symlinked generated copies in place, along with other skills, local Rulesync
+overlays, and user-wide skills. Run `mise exec -- rulesync generate --dry-run --json`
+and check for writes for the three retired IDs. Any such writes should come
+from local sources you chose to keep.
 
 ## Documentation
 
