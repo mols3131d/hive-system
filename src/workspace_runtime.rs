@@ -217,7 +217,9 @@ fn check_stopped_store(
         match entry.map_err(io_error)?.file_name().to_str() {
             Some("lock" | "active-root.json") => {}
             Some(recovery::PROOF) => {
-                require_private_file(&regular(state, recovery::PROOF)?)?;
+                let proof = regular(state, recovery::PROOF)
+                    .map_err(|_| unverified("The retained recovery proof is unsafe."))?;
+                require_private_file(&proof)?;
             }
             Some(migration::NAME) if allow_migration => {
                 require_private_file(&regular(state, migration::NAME)?)?;
