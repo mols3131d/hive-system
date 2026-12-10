@@ -2,6 +2,8 @@ pub(crate) mod area;
 pub(crate) mod artifact;
 pub(crate) mod bot;
 pub(crate) mod configured;
+#[cfg(any(test, target_os = "linux"))]
+mod context;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod context_evidence;
 pub(crate) mod context_resolve;
@@ -31,9 +33,9 @@ mod issue_readiness;
 mod issue_relation;
 pub(crate) mod issue_transition;
 pub(crate) mod issue_update;
-#[cfg(target_os = "linux")]
-pub(crate) mod issue_writer;
 pub(crate) mod label;
+#[cfg(target_os = "linux")]
+pub(crate) mod offline_maintenance;
 pub(crate) mod operation;
 mod project;
 #[cfg(any(test, target_os = "linux"))]
@@ -42,6 +44,8 @@ mod records;
 pub(crate) mod resource;
 #[cfg(unix)]
 mod scope;
+#[cfg(target_os = "linux")]
+pub(crate) mod writes;
 
 use std::ffi::OsStr;
 use std::num::NonZeroU16;
@@ -64,7 +68,9 @@ pub(crate) use issue_list::{IssueView, list as issue_list};
 pub(crate) use project::read as project_read;
 pub(crate) use project::write as project_write;
 #[cfg(target_os = "linux")]
-pub(crate) use project::{project_selection_fields, resolve_project_slug, valid_project_slug};
+pub(crate) use project::{
+    ProjectSelection, read_project_selection, resolve_project_slug, valid_project_slug,
+};
 #[cfg(unix)]
 pub(crate) use scope::{ScopeRef, verify_scope};
 #[cfg(target_os = "linux")]
@@ -87,7 +93,7 @@ enum ReadSource<'a> {
     #[cfg(target_os = "linux")]
     Owned(
         &'a crate::workspace_config::Candidate,
-        crate::workspace_status::RuntimeTarget<'a>,
+        crate::workspace_runtime::RuntimeTarget<'a>,
     ),
 }
 
@@ -114,7 +120,7 @@ impl ReadSource<'_> {
                 query(&mut snapshot, &workspace, None)
             }
             #[cfg(target_os = "linux")]
-            Self::Owned(workspace, target) => crate::workspace_status::with_owned_target(
+            Self::Owned(workspace, target) => crate::workspace_runtime::with_owned_target(
                 workspace,
                 target,
                 |snapshot, endpoint| Ok(query(snapshot, workspace.workspace_id(), Some(endpoint))),

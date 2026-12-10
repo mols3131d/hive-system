@@ -17,15 +17,15 @@ use super::{
     context_resolve::observe_time,
     context_workflow as workflow, is_commit_hash, is_uuid, is_uuid_v7, issue_create,
     issue_dependency, issue_note_receipt, issue_parent, issue_transition, issue_update,
-    project::planning,
+    project::planning::{self, add_issue},
     read_error,
     receipt_history::{
         HistoricalReceipt, has_receipt_history, receipt_at, receipt_introduction, valid_sha256,
     },
 };
-use crate::error::{ErrorCode, HiveError};
+use crate::error::{ErrorCode, HiveError, pending_commit_uncertain as uncertain};
 use crate::workspace_config::Candidate;
-use crate::workspace_status::{RuntimeTarget, WriterRuntime, token, with_writer_runtime};
+use crate::workspace_runtime::{RuntimeTarget, WriterRuntime, token, with_writer_runtime};
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 pub(super) enum Kind {
@@ -71,7 +71,7 @@ impl Kind {
             Self::ArtifactUpdate => artifact_update::KIND,
             Self::AreaCreate => area_create::KIND,
             Self::ProjectCreate => planning::CREATE,
-            Self::ProjectAddIssue => planning::ADD_ISSUE,
+            Self::ProjectAddIssue => add_issue::KIND,
             Self::ProjectSetSlug => planning::SET_SLUG,
             Self::DependencyAdd => "issue.add-dependency",
             Self::DependencyRemove => "issue.remove-dependency",
@@ -96,12 +96,8 @@ impl Kind {
             Self::DependencyAdd | Self::DependencyRemove => "Issue dependency",
             Self::BotRegister => "Bot register",
             Self::BotRetire => "Bot retire",
-            Self::Transition(issue_transition::Operation::Select) => "Issue select",
-            Self::Transition(issue_transition::Operation::Claim) => "Issue claim",
-            Self::Transition(issue_transition::Operation::Cancel) => "Issue cancel",
-            Self::Transition(issue_transition::Operation::Reopen) => "Issue reopen",
             Self::SetParent => "Issue set-parent",
-            Self::Transition(operation) => operation.name(),
+            Self::Transition(operation) => operation.label(),
         }
     }
 
@@ -111,33 +107,10 @@ impl Kind {
 
     fn grants(self, area: Option<&str>) -> &'static [(&'static str, &'static str)] {
         match self {
-            Self::Transition(issue_transition::Operation::Claim) => &[
+            Self::Transition(operation) => operation.grants(),
+            Self::Note => &[
                 ("issues", "UPDATE"),
                 ("issue_updates", "INSERT"),
-                ("issue_claims", "INSERT"),
-                ("operation_receipts", "INSERT"),
-            ],
-            Self::Note
-            | Self::Transition(
-                issue_transition::Operation::Select
-                | issue_transition::Operation::SubmitEpic
-                | issue_transition::Operation::RequestChanges
-                | issue_transition::Operation::Accept
-                | issue_transition::Operation::Cancel
-                | issue_transition::Operation::Reopen,
-            ) => &[
-                ("issues", "UPDATE"),
-                ("issue_updates", "INSERT"),
-                ("operation_receipts", "INSERT"),
-            ],
-            Self::Transition(
-                issue_transition::Operation::Release
-                | issue_transition::Operation::Recover
-                | issue_transition::Operation::Submit,
-            ) => &[
-                ("issues", "UPDATE"),
-                ("issue_updates", "INSERT"),
-                ("issue_claims", "DELETE"),
                 ("operation_receipts", "INSERT"),
             ],
             Self::Update | Self::SetParent => {
@@ -174,12 +147,7 @@ impl Kind {
             Self::AreaCreate => &[("areas", "INSERT"), ("operation_receipts", "INSERT")],
             Self::ProjectCreate => &[("projects", "INSERT"), ("operation_receipts", "INSERT")],
             Self::ProjectSetSlug => &[("projects", "UPDATE"), ("operation_receipts", "INSERT")],
-            Self::ProjectAddIssue => &[
-                ("issues", "UPDATE"),
-                ("projects", "UPDATE"),
-                ("project_issues", "INSERT"),
-                ("operation_receipts", "INSERT"),
-            ],
+            Self::ProjectAddIssue => add_issue::GRANTS,
             Self::BotRegister => &[("bots", "INSERT"), ("operation_receipts", "INSERT")],
             Self::BotRetire => &[("bots", "UPDATE"), ("operation_receipts", "INSERT")],
         }
@@ -353,6 +321,62 @@ fn present_id<'de, D: serde::Deserializer<'de>>(
 }
 
 impl Pending {
+    fn from_staged_write(
+        request: &WriteIdentity<'_>,
+        record_id: String,
+        workspace_id: &str,
+        launch_nonce: &str,
+        session_id: u64,
+        base: &str,
+        receipt: &HistoricalReceipt,
+    ) -> Self {
+        let (version, kind) = match request.kind {
+            Kind::Note => (1, None),
+            kind @ (Kind::Create
+            | Kind::Update
+            | Kind::DependencyAdd
+            | Kind::DependencyRemove
+            | Kind::SetParent) => (2, Some(kind)),
+            kind @ (Kind::ArtifactCreate | Kind::ArtifactUpdate) => (3, Some(kind)),
+            kind @ (Kind::AreaCreate
+            | Kind::ProjectCreate
+            | Kind::ProjectAddIssue
+            | Kind::ProjectSetSlug
+            | Kind::BotRegister
+            | Kind::BotRetire) => (4, Some(kind)),
+            kind @ Kind::Transition(_) => (4, Some(kind)),
+        };
+        let area_scope = request.area_id.map(str::to_owned);
+        let (area_id, parent_id, issue_id, artifact_id, project_id, bot_id) = match request.kind {
+            Kind::AreaCreate => (Some(record_id), area_scope, None, None, None, None),
+            Kind::ArtifactCreate | Kind::ArtifactUpdate => {
+                (area_scope, None, None, Some(record_id), None, None)
+            }
+            Kind::ProjectCreate | Kind::ProjectAddIssue | Kind::ProjectSetSlug => {
+                (area_scope, None, None, None, Some(record_id), None)
+            }
+            Kind::BotRegister | Kind::BotRetire => (None, None, None, None, None, Some(record_id)),
+            _ => (area_scope, None, Some(record_id), None, None, None),
+        };
+        Self {
+            version,
+            kind,
+            workspace_id: workspace_id.to_owned(),
+            launch_nonce: launch_nonce.to_owned(),
+            session_id,
+            request_id: request.request_id.to_owned(),
+            base_commit: base.to_owned(),
+            fingerprint: request.fingerprint.to_owned(),
+            area_id,
+            parent_id,
+            issue_id,
+            artifact_id,
+            project_id,
+            bot_id,
+            receipt_digest: receipt_digest(receipt),
+        }
+    }
+
     pub(crate) fn read(bytes: &[u8], workspace: &str, nonce: &str) -> Result<Self, HiveError> {
         let marker: Self = workflow::parse_json_object::<_, serde_json::Error>(
             serde_json::from_slice(bytes).map_err(|_| uncertain())?,
@@ -513,8 +537,19 @@ pub(super) fn execute<'a>(
         let existing =
             receipt_at(snapshot, request.request_id, &commit, None).map_err(|_| uncertain())?;
         mutation.verify_decision(observe_time()?)?;
-        let (outcome, base, introduced, result) = if let Some(receipt) = existing {
-            if matches!(request.kind, Kind::ArtifactCreate | Kind::ArtifactUpdate | Kind::AreaCreate | Kind::BotRegister | Kind::BotRetire | Kind::Transition(_) | Kind::SetParent) || request.kind.is_project() || request.kind.is_dependency() {
+        let (outcome, base, introduced, verified) = if let Some(receipt) = existing {
+            if matches!(
+                request.kind,
+                Kind::ArtifactCreate
+                    | Kind::ArtifactUpdate
+                    | Kind::AreaCreate
+                    | Kind::BotRegister
+                    | Kind::BotRetire
+                    | Kind::Transition(_)
+                    | Kind::SetParent
+            ) || request.kind.is_project()
+                || request.kind.is_dependency()
+            {
                 check_fingerprint(&receipt.fingerprint, request.fingerprint, request.kind)?;
             }
             let scoped = ScopedReceipt::read(
@@ -528,13 +563,7 @@ pub(super) fn execute<'a>(
             )?;
             check_fingerprint(&receipt.fingerprint, request.fingerprint, request.kind)?;
             if let ScopedReceipt::Create(result) = &scoped {
-                let owners: Vec<String> = snapshot.exec_rows(
-                    |commit| format!("SELECT area_id FROM issues AS OF '{commit}' WHERE CAST(id AS BINARY) = ? LIMIT 2"),
-                    (&result.issue_id,),
-                )?;
-                if !matches!(owners.as_slice(), [owner] if Some(owner.as_str()) == request.area_id) {
-                    return Err(workflow::unverified());
-                }
+                result.check_current_scope(snapshot)?;
             }
             if let ScopedReceipt::ArtifactCreate(scoped) = &scoped {
                 artifact_create::check_current_scope(snapshot, scoped)?;
@@ -559,31 +588,13 @@ pub(super) fn execute<'a>(
             let (introduced, result) = apply(runtime, mutation, snapshot, &commit)?;
             ("confirmed", commit.clone(), introduced, result)
         };
+        let VerifiedReceipt { result, scope } = verified;
         Ok(DoltSuccess {
             context: json!({
                 "workspace_id": workspace.workspace_id(),
                 "db_commit": if outcome == "confirmed" { &introduced } else { &commit },
                 "policy_revision": workspace.policy_revision(),
-                "scope": match request.kind {
-                    Kind::AreaCreate => json!({"area_id": result["area_id"], "parent_id": request.area_id}),
-                    Kind::ArtifactCreate | Kind::ArtifactUpdate => json!({"area_id": request.area_id, "artifact_id": result["artifact_id"]}),
-                    Kind::ProjectCreate | Kind::ProjectAddIssue | Kind::ProjectSetSlug => json!({"project_id": result["project_id"], "area_id": request.area_id,
-                           "issue_id": result["membership"]["issue_id"]}),
-                    Kind::DependencyAdd | Kind::DependencyRemove => json!({
-                        "area_id": request.area_id, "issue_id": result["issue_id"],
-                        "prerequisite_area_id": result["prerequisite_area_id"],
-                        "prerequisite_id": result["prerequisite_id"],
-                    }),
-                    Kind::BotRegister | Kind::BotRetire => json!({"bot_id": result["bot_id"]}),
-                    Kind::SetParent => json!({
-                        "area_id": request.area_id, "issue_id": result["issue"]["issue_id"],
-                        "old_parent_id": result["old_parent"]["issue_id"],
-                        "old_parent_area_id": result["old_parent"]["area_id"],
-                        "parent_id": result["parent"]["issue_id"],
-                        "parent_area_id": result["parent"]["area_id"],
-                    }),
-                    _ => json!({"area_id": request.area_id, "issue_id": result["issue_id"]}),
-                },
+                "scope": scope,
             }),
             data: json!({
                 "request_id": request.request_id, "kind": request.kind.name(), "outcome": outcome,
@@ -608,7 +619,7 @@ fn apply(
     mutation: &impl Mutation,
     snapshot: &mut Snapshot,
     base: &str,
-) -> Result<(String, Value), HiveError> {
+) -> Result<(String, VerifiedReceipt), HiveError> {
     let request = mutation.identity();
     let mut writer = open_verified_writer(runtime, request.kind, request.area_id, false)?;
     require_clean(&mut writer.connection, base)?;
@@ -660,53 +671,15 @@ fn apply(
     )
     .map_err(read_error)?;
 
-    let (version, kind) = match request.kind {
-        Kind::Note => (1, None),
-        kind @ (Kind::Create
-        | Kind::Update
-        | Kind::DependencyAdd
-        | Kind::DependencyRemove
-        | Kind::SetParent) => (2, Some(kind)),
-        kind @ (Kind::ArtifactCreate | Kind::ArtifactUpdate) => (3, Some(kind)),
-        kind @ (Kind::AreaCreate
-        | Kind::ProjectCreate
-        | Kind::ProjectAddIssue
-        | Kind::ProjectSetSlug
-        | Kind::BotRegister
-        | Kind::BotRetire) => (4, Some(kind)),
-        kind @ Kind::Transition(_) => (4, Some(kind)),
-    };
-    let area_scope = request.area_id.map(str::to_owned);
-    let (area_id, parent_id, issue_id, artifact_id, project_id, bot_id) = match request.kind {
-        Kind::AreaCreate => (Some(staged.record_id), area_scope, None, None, None, None),
-        Kind::ArtifactCreate | Kind::ArtifactUpdate => {
-            (area_scope, None, None, Some(staged.record_id), None, None)
-        }
-        Kind::ProjectCreate | Kind::ProjectAddIssue | Kind::ProjectSetSlug => {
-            (area_scope, None, None, None, Some(staged.record_id), None)
-        }
-        Kind::BotRegister | Kind::BotRetire => {
-            (None, None, None, None, None, Some(staged.record_id))
-        }
-        _ => (area_scope, None, Some(staged.record_id), None, None, None),
-    };
-    let marker = Pending {
-        version,
-        kind,
-        workspace_id: snapshot.workspace_id.clone(),
-        launch_nonce: runtime.launch_nonce().to_owned(),
+    let marker = Pending::from_staged_write(
+        &request,
+        staged.record_id,
+        &snapshot.workspace_id,
+        runtime.launch_nonce(),
         session_id,
-        request_id: request.request_id.to_owned(),
-        base_commit: base.to_owned(),
-        fingerprint: request.fingerprint.to_owned(),
-        area_id,
-        parent_id,
-        issue_id,
-        artifact_id,
-        project_id,
-        bot_id,
-        receipt_digest: receipt_digest(&receipt),
-    };
+        base,
+        &receipt,
+    );
     let entry = runtime
         .publish_pending(encode(&marker, request.kind)?.as_bytes())
         .map_err(|_| uncertain())?;
@@ -801,7 +774,7 @@ fn open_verified_writer(
 fn confirm(
     snapshot: &mut Snapshot,
     marker: &Pending,
-) -> Result<Option<(String, Value)>, HiveError> {
+) -> Result<Option<(String, VerifiedReceipt)>, HiveError> {
     let head = snapshot.commit.clone();
     require_clean(&mut snapshot.connection, &head)?;
     let Some(receipt) = receipt_at(snapshot, &marker.request_id, &head, None)? else {
@@ -832,6 +805,11 @@ fn confirm(
     Ok(Some((introduced, result)))
 }
 
+pub(super) struct VerifiedReceipt {
+    pub(super) result: Value,
+    pub(super) scope: Value,
+}
+
 enum ScopedReceipt {
     Note(Box<issue_note_receipt::ScopedNote>),
     Create(issue_create::CreateResult),
@@ -840,6 +818,7 @@ enum ScopedReceipt {
     ArtifactUpdate(artifact_update::ScopedUpdate),
     AreaCreate(area_create::ScopedCreate),
     Project(Box<planning::ScopedProject>),
+    ProjectAddIssue(Box<add_issue::ScopedMembership>),
     Dependency(Box<issue_dependency::ScopedDependency>),
     BotRegister(bot_register::RegisterResult),
     BotRetire(bot_retire::RetireResult),
@@ -969,12 +948,19 @@ impl ScopedReceipt {
                 area_create::check_scope(snapshot, request, area, record, actor, receipt)
                     .map(Self::AreaCreate)
             }
-            Kind::ProjectCreate | Kind::ProjectAddIssue | Kind::ProjectSetSlug => {
+            Kind::ProjectCreate | Kind::ProjectSetSlug => {
                 if receipt.kind != kind.name() {
                     return Err(conflict(kind));
                 }
                 planning::check_scope(snapshot, kind, request, area, record, actor, receipt)
                     .map(|scoped| Self::Project(Box::new(scoped)))
+            }
+            Kind::ProjectAddIssue => {
+                if receipt.kind != kind.name() {
+                    return Err(conflict(kind));
+                }
+                add_issue::check_receipt(snapshot, request, area, record, actor, receipt)
+                    .map(|scoped| Self::ProjectAddIssue(Box::new(scoped)))
             }
             Kind::BotRegister => {
                 if receipt.kind != kind.name() {
@@ -1004,26 +990,12 @@ impl ScopedReceipt {
         snapshot: &mut Snapshot,
         commit: &str,
         receipt: &HistoricalReceipt,
-    ) -> Result<Value, HiveError> {
+    ) -> Result<VerifiedReceipt, HiveError> {
         match self {
-            Self::Note(note) => {
-                if note.evidence.claim_id.is_none() || note.evidence.bot_id.is_some() {
-                    return Err(uncertain());
-                }
-                issue_note_receipt::verify_effect(
-                    snapshot,
-                    commit,
-                    receipt,
-                    &note,
-                    Some(super::issue_note::HOLDER_NOTE_KINDS),
-                )?;
-                Ok(json!(note.result))
-            }
-            Self::Update(update) => issue_update::verify_effect(snapshot, commit, receipt, &update),
+            Self::Note(note) => note.verify_write_effect(snapshot, commit, receipt),
+            Self::Update(update) => update.verify_write_effect(snapshot, commit, receipt),
             Self::Dependency(dependency) => dependency.verify_effect(snapshot, commit, receipt),
-            Self::Transition(record) => {
-                issue_transition::verify_effect(snapshot, commit, receipt, &record)
-            }
+            Self::Transition(record) => record.verify_write_effect(snapshot, commit, receipt),
             Self::Parent(parent) => parent.verify_effect(snapshot, commit, receipt),
             Self::ArtifactCreate(scoped) => {
                 artifact_create::verify_effect(snapshot, commit, receipt, &scoped)
@@ -1035,13 +1007,11 @@ impl ScopedReceipt {
                 area_create::verify_effect(snapshot, commit, receipt, &scoped)
             }
             Self::Project(scoped) => planning::verify_effect(snapshot, commit, receipt, *scoped),
+            Self::ProjectAddIssue(scoped) => scoped.verify_effect(snapshot, commit, receipt),
             Self::BotRegister(result) => {
                 bot_register::verify_effect(snapshot, commit, receipt, &result)
             }
-            Self::Create(result) => {
-                issue_create::verify_effect(snapshot, commit, receipt, &result)?;
-                Ok(json!(result))
-            }
+            Self::Create(result) => result.verify_write_effect(snapshot, commit, receipt),
             Self::BotRetire(result) => {
                 bot_retire::verify_effect(snapshot, commit, receipt, &result)
             }
@@ -1061,13 +1031,6 @@ fn conflict(kind: Kind) -> HiveError {
     HiveError::new(
         ErrorCode::RequestConflict,
         format!("The request UUID is bound to a different {}.", kind.label()),
-    )
-}
-
-pub(crate) fn uncertain() -> HiveError {
-    HiveError::new(
-        ErrorCode::CommitUncertain,
-        "The pending Dolt write outcome could not be established.",
     )
 }
 
@@ -1153,6 +1116,121 @@ pub(super) fn valid_title(title: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staged_writes_keep_pending_marker_wire_bytes() {
+        let request_id = "01900000-0000-4000-8000-000000000001";
+        let area = "01900000-0000-7000-8000-000000000002";
+        let record = "01900000-0000-7000-8000-000000000003";
+        let issue_ids = format!(r#","area_id":"{area}","issue_id":"{record}""#);
+        let artifact_id = format!(r#","artifact_id":"{record}""#);
+        let linked_artifact = format!(r#","area_id":"{area}"{artifact_id}"#);
+        let root_area = format!(r#","area_id":"{record}""#);
+        let child_area = format!(r#"{root_area},"parent_id":"{area}""#);
+        let project_id = format!(r#","project_id":"{record}""#);
+        let membership = format!(r#","area_id":"{area}"{project_id}"#);
+        let bot_id = format!(r#","bot_id":"{record}""#);
+        let base = "a".repeat(32);
+        let fingerprint = "b".repeat(64);
+
+        for (kind, name, version, scope, ids) in [
+            (Kind::Note, "issue.note", 1, Some(area), &issue_ids),
+            (Kind::Create, "issue.create", 2, Some(area), &issue_ids),
+            (Kind::Update, "issue.update", 2, Some(area), &issue_ids),
+            (
+                Kind::ArtifactCreate,
+                "artifact.create",
+                3,
+                None,
+                &artifact_id,
+            ),
+            (
+                Kind::ArtifactUpdate,
+                "artifact.update",
+                3,
+                Some(area),
+                &linked_artifact,
+            ),
+            (Kind::AreaCreate, "area.create", 4, None, &root_area),
+            (Kind::AreaCreate, "area.create", 4, Some(area), &child_area),
+            (Kind::ProjectCreate, "project.create", 4, None, &project_id),
+            (
+                Kind::ProjectSetSlug,
+                "project.set-slug",
+                4,
+                None,
+                &project_id,
+            ),
+            (
+                Kind::ProjectAddIssue,
+                "project.add-issue",
+                4,
+                Some(area),
+                &membership,
+            ),
+            (Kind::BotRegister, "bot.register", 4, None, &bot_id),
+            (Kind::BotRetire, "bot.retire", 4, None, &bot_id),
+            (
+                Kind::Transition(issue_transition::Operation::Select),
+                "issue.select",
+                4,
+                Some(area),
+                &issue_ids,
+            ),
+        ] {
+            let request = WriteIdentity {
+                kind,
+                request_id,
+                area_id: scope,
+                // The marker binds the staged record, even when the request has no record ID.
+                record_id: None,
+                actor: "actor",
+                fingerprint: &fingerprint,
+                authorization_ref: "authorization",
+            };
+            let receipt = HistoricalReceipt {
+                kind: name.to_owned(),
+                actor_ref: "actor".into(),
+                fingerprint: fingerprint.clone(),
+                authorization_ref: "authorization".into(),
+                base_commit: base.clone(),
+                created_at: "2026-01-01T00:00:00.000000Z".into(),
+                workflow_evidence: r#"{"proof":1}"#.into(),
+                result: r#"{"record":2}"#.into(),
+            };
+            let receipt_digest = digest(
+                format!(
+                    r#"["{name}","actor","{fingerprint}","authorization","{base}","2026-01-01T00:00:00.000000Z","{{\"proof\":1}}","{{\"record\":2}}"]"#
+                )
+                .as_bytes(),
+            );
+            let wire_kind = if version == 1 {
+                String::new()
+            } else {
+                format!(r#","kind":"{name}""#)
+            };
+            let expected = format!(
+                r#"{{"version":{version}{wire_kind},"workspace_id":"workspace","launch_nonce":"launch","session_id":42,"request_id":"{request_id}","base_commit":"{base}","fingerprint":"{fingerprint}"{ids},"receipt_digest":"{receipt_digest}"}}"#
+            );
+
+            let marker = Pending::from_staged_write(
+                &request,
+                record.to_owned(),
+                "workspace",
+                "launch",
+                42,
+                &base,
+                &receipt,
+            );
+            let encoded = encode(&marker, kind).unwrap();
+            assert_eq!(encoded, expected, "{name} with scope {scope:?}");
+            let decoded = Pending::read(encoded.as_bytes(), "workspace", "launch").unwrap();
+            let operation = decoded.operation().unwrap();
+            assert_eq!(operation.name(), name);
+            assert_eq!(decoded.area_scope(operation), scope);
+            assert_eq!(decoded.record_id(operation), Some(record));
+        }
+    }
 
     #[test]
     fn pending_marker_versions_keep_the_note_wire_format() {

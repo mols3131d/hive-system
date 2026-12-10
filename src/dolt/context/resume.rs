@@ -30,7 +30,7 @@ pub(super) fn read_required(
         || !scope
             .issue
             .as_ref()
-            .is_some_and(|row| row.0 == work.issue.id)
+            .is_some_and(|issue| issue.id() == work.issue.id)
     {
         return Err(HiveError::new(
             ErrorCode::StaleRevision,

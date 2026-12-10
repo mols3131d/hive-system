@@ -2,7 +2,7 @@ use std::borrow::Borrow;
 
 use mysql::{Transaction, prelude::Queryable};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use time::OffsetDateTime;
 
 use crate::{error::HiveError, workspace_config};
@@ -11,13 +11,14 @@ use super::{CommonOptions, DoltSuccess, IssueParentArgs};
 use crate::dolt::{
     DoltTarget, Snapshot, context_workflow as workflow, is_uuid, is_uuid_v7,
     issue_relation::{Endpoint, Grant, Issue, bind_revisions, stale},
-    issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, WriteIdentity, digest, invalid, new_uuid_v7,
-    },
     read_error,
     receipt_history::{HistoricalReceipt, verify_delta},
     records::{self, RecordReader},
     scope::{require_active_area, require_active_area_at},
+    writes::{
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7,
+    },
 };
 
 const KIND: Kind = Kind::SetParent;
@@ -170,7 +171,7 @@ pub(super) fn write(
 
 pub(in crate::dolt) fn write_resolved(
     workspace: &workspace_config::Candidate,
-    target: crate::workspace_status::RuntimeTarget<'_>,
+    target: crate::workspace_runtime::RuntimeTarget<'_>,
     args: &IssueParentArgs,
 ) -> Result<DoltSuccess, HiveError> {
     write_with_target(args, || Ok((workspace, target)))
@@ -178,7 +179,7 @@ pub(in crate::dolt) fn write_resolved(
 
 fn write_with_target<'a, W: Borrow<workspace_config::Candidate>>(
     args: &IssueParentArgs,
-    select_target: impl FnOnce() -> Result<(W, crate::workspace_status::RuntimeTarget<'a>), HiveError>,
+    select_target: impl FnOnce() -> Result<(W, crate::workspace_runtime::RuntimeTarget<'a>), HiveError>,
 ) -> Result<DoltSuccess, HiveError> {
     let endpoint = |issue_id: &String, area_id: &String| Endpoint {
         area_id: area_id.clone(),
@@ -231,10 +232,10 @@ fn write_with_target<'a, W: Borrow<workspace_config::Candidate>>(
     };
     let mutation = SetParent {
         fingerprint: request.fingerprint(),
-        decision: issue_writer::read_decision(&args.evidence_file)?,
+        decision: writes::read_decision(&args.evidence_file)?,
         request,
     };
-    issue_writer::execute(workspace, target, &mutation)
+    writes::execute(workspace, target, &mutation)
 }
 
 impl Mutation for SetParent<'_> {
@@ -261,7 +262,7 @@ impl Mutation for SetParent<'_> {
     }
 
     fn evidence(&self) -> Result<String, HiveError> {
-        issue_writer::encode(&self.decision.evidence, KIND)
+        writes::encode(&self.decision.evidence, KIND)
     }
 
     fn check_scope(&self, snapshot: &mut Snapshot) -> Result<(), HiveError> {
@@ -344,7 +345,7 @@ impl Mutation for SetParent<'_> {
             parent: relation.parent.map(advance).transpose()?,
         };
         Ok(StagedMutation {
-            result: issue_writer::encode(&result, KIND)?,
+            result: writes::encode(&result, KIND)?,
             record_id: result.issue.issue_id,
         })
     }
@@ -428,7 +429,7 @@ impl ScopedParent {
         snapshot: &mut Snapshot,
         introduced: &str,
         receipt: &HistoricalReceipt,
-    ) -> Result<Value, HiveError> {
+    ) -> Result<VerifiedReceipt, HiveError> {
         let base = &receipt.base_commit;
         let db = &mut snapshot.connection;
         let relation = self.evidence.relation();
@@ -465,6 +466,19 @@ impl ScopedParent {
             introduced,
             &[("issues", 0, 0, count), ("operation_receipts", 1, 0, 0)],
         )?;
-        Ok(json!(self.result))
+        let result = &self.result;
+        let old_parent = result.old_parent.as_ref();
+        let parent = result.parent.as_ref();
+        Ok(VerifiedReceipt {
+            result: json!(result),
+            scope: json!({
+                "area_id": result.issue.area_id,
+                "issue_id": result.issue.issue_id,
+                "old_parent_id": old_parent.map(|endpoint| &endpoint.issue_id),
+                "old_parent_area_id": old_parent.map(|endpoint| &endpoint.area_id),
+                "parent_id": parent.map(|endpoint| &endpoint.issue_id),
+                "parent_area_id": parent.map(|endpoint| &endpoint.area_id),
+            }),
+        })
     }
 }

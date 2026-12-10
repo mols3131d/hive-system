@@ -120,7 +120,7 @@ pub(super) fn assemble(
     }
     let work = collect_work(snapshot, scope, Some(remaining)).map_err(|error| {
         if let Some(issue) = &scope.issue {
-            error.context_limit_ref("issue", &issue.0)
+            error.context_limit_ref("issue", issue.id())
         } else {
             error
         }

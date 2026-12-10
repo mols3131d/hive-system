@@ -13,7 +13,7 @@ use crate::cli::{
 };
 use crate::error::{ErrorCode, HiveError};
 use crate::workspace_config::Candidate;
-use crate::workspace_status::RuntimeTarget;
+use crate::workspace_runtime::RuntimeTarget;
 
 mod submission_history;
 
@@ -22,14 +22,14 @@ use super::super::{
     context_evidence::read_evidence_bytes,
     context_workflow as workflow, is_commit_hash, is_uuid, is_uuid_v7,
     issue_readiness::{Blocker, NON_WHITESPACE},
-    issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, WriteIdentity, digest, invalid,
-        new_uuid_v7, valid_revision,
-    },
     read_error,
     receipt_history::{HistoricalReceipt, valid_sha256, verify_delta},
     records::{IssueStatus, is_issue_type},
     scope::{ScopeRef, require_active_area, require_active_area_at},
+    writes::{
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7, valid_revision,
+    },
 };
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
@@ -85,6 +85,43 @@ impl Operation {
             Self::Release => "issue.release",
             Self::Cancel => "issue.cancel",
             Self::Reopen => "issue.reopen",
+        }
+    }
+
+    pub(in crate::dolt) fn label(self) -> &'static str {
+        match self {
+            Self::Select => "Issue select",
+            Self::Claim => "Issue claim",
+            Self::Cancel => "Issue cancel",
+            Self::Reopen => "Issue reopen",
+            _ => self.name(),
+        }
+    }
+
+    pub(in crate::dolt) fn grants(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Claim => &[
+                ("issues", "UPDATE"),
+                ("issue_updates", "INSERT"),
+                ("issue_claims", "INSERT"),
+                ("operation_receipts", "INSERT"),
+            ],
+            Self::Release | Self::Recover | Self::Submit => &[
+                ("issues", "UPDATE"),
+                ("issue_updates", "INSERT"),
+                ("issue_claims", "DELETE"),
+                ("operation_receipts", "INSERT"),
+            ],
+            Self::Select
+            | Self::SubmitEpic
+            | Self::RequestChanges
+            | Self::Accept
+            | Self::Cancel
+            | Self::Reopen => &[
+                ("issues", "UPDATE"),
+                ("issue_updates", "INSERT"),
+                ("operation_receipts", "INSERT"),
+            ],
         }
     }
 
@@ -772,7 +809,7 @@ fn execute(
         .filter(|(issue, rev)| *issue == args.issue && valid_revision(rev))
         .map(|(_, rev)| rev)
         .ok_or_else(|| invalid("Supply one Issue revision as --if-match ISSUE=REV."))?;
-    let decision: Decision<Evidence> = issue_writer::read_decision(&args.evidence_file)?;
+    let decision: Decision<Evidence> = writes::read_decision(&args.evidence_file)?;
     let mut stopped = None;
     let mut result_evidence_ref = None;
     let mut epic = None;
@@ -847,7 +884,7 @@ fn execute(
         decision,
         body,
     };
-    issue_writer::execute(workspace, target, &transition)
+    writes::execute(workspace, target, &transition)
 }
 
 impl Transition<'_> {
@@ -887,7 +924,7 @@ impl Mutation for Transition<'_> {
     }
 
     fn evidence(&self) -> Result<String, HiveError> {
-        issue_writer::encode(&self.decision.evidence, self.identity().kind)
+        writes::encode(&self.decision.evidence, self.identity().kind)
     }
 
     fn check_scope(&self, snapshot: &mut Snapshot) -> Result<(), HiveError> {
@@ -1063,7 +1100,7 @@ impl Mutation for Transition<'_> {
             }
         }
         let kind = self.identity().kind;
-        let encoded = issue_writer::encode(&record, kind)?;
+        let encoded = writes::encode(&record, kind)?;
         db.exec_drop(
             "INSERT INTO issue_updates (id, issue_id, kind, body, author_ref, created_at, transition_json)
              VALUES (?, ?, 'transition', ?, ?, ?, ?)",
@@ -1448,6 +1485,19 @@ fn stale() -> HiveError {
 }
 
 impl Record {
+    pub(in crate::dolt) fn verify_write_effect(
+        &self,
+        snapshot: &mut Snapshot,
+        introduced: &str,
+        receipt: &HistoricalReceipt,
+    ) -> Result<VerifiedReceipt, HiveError> {
+        let result = verify_effect(snapshot, introduced, receipt, self)?;
+        Ok(VerifiedReceipt {
+            result,
+            scope: json!({"area_id": self.area_id, "issue_id": self.issue_id}),
+        })
+    }
+
     fn valid_ids(&self) -> bool {
         is_uuid_v7(&self.transition_id)
             && is_uuid_v7(&self.issue_revision)
@@ -1578,9 +1628,8 @@ pub(in crate::dolt) fn check_scope(
     let created = workflow::parse_time(&receipt.created_at).ok_or_else(workflow::unverified)?;
     binding.verify(&evidence, &receipt.fingerprint, created)?;
     if operation.is_reconciliation()
-        && (issue_writer::encode(&record, Kind::Transition(operation))? != receipt.result
-            || issue_writer::encode(&evidence, Kind::Transition(operation))?
-                != receipt.workflow_evidence)
+        && (writes::encode(&record, Kind::Transition(operation))? != receipt.result
+            || writes::encode(&evidence, Kind::Transition(operation))? != receipt.workflow_evidence)
     {
         return Err(workflow::unverified());
     }
@@ -1702,6 +1751,11 @@ fn verify_rows(
         return Err(workflow::unverified());
     }
 
+    let mut expected = vec![
+        ("issue_updates", 1, 0, 0),
+        ("issues", 0, 0, 1),
+        ("operation_receipts", 1, 0, 0),
+    ];
     if let Some((id, holder)) = record.effect.claim() {
         let claim = Claim::read(db, &record.issue_id, Some(introduced))?;
         if !matches!(claim, Some(claim)
@@ -1709,14 +1763,6 @@ fn verify_rows(
         {
             return Err(workflow::unverified());
         }
-    }
-
-    let mut expected = vec![
-        ("issue_updates", 1, 0, 0),
-        ("issues", 0, 0, 1),
-        ("operation_receipts", 1, 0, 0),
-    ];
-    if record.effect.operation() == Operation::Claim {
         expected.insert(0, ("issue_claims", 1, 0, 0));
     } else if binding.stopped.is_some() {
         expected.insert(0, ("issue_claims", 0, 1, 0));

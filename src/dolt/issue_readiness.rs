@@ -6,7 +6,6 @@ use serde::Serialize;
 use crate::cli::is_slug;
 use crate::error::{ErrorCode, HiveError};
 
-use super::issue_list::SummaryRow;
 use super::records::{IssueStatus, is_issue_type};
 use super::{MAX_ROWS_PER_TABLE, Snapshot, is_uuid_v7};
 
@@ -47,10 +46,10 @@ struct Ancestry {
 }
 
 impl Readiness {
-    pub(super) fn reasons(
+    pub(super) fn reasons<'a>(
         &mut self,
         snapshot: &mut Snapshot,
-        candidates: &[SummaryRow],
+        candidates: impl Iterator<Item = (&'a str, &'a str)> + Clone,
     ) -> Result<HashMap<String, Vec<Blocker>>, HiveError> {
         if self.areas.is_none() {
             let rows = snapshot.records::<(String, Option<String>, String, bool)>(
@@ -75,8 +74,8 @@ impl Readiness {
         }
 
         let ids: Vec<_> = candidates
-            .iter()
-            .map(|row| SqlValue::from(&row.0))
+            .clone()
+            .map(|(id, _)| SqlValue::from(id))
             .collect();
         let placeholders = vec!["?"; ids.len()].join(", ");
         let mut metadata_params = vec![SqlValue::from(NON_WHITESPACE)];
@@ -165,7 +164,7 @@ impl Readiness {
             }
         }
 
-        for (id, _, area, ..) in candidates {
+        for (id, area_id) in candidates {
             let blockers = reasons.get_mut(id).ok_or_else(|| {
                 HiveError::new(
                     ErrorCode::InvalidRecord,
@@ -178,7 +177,7 @@ impl Readiness {
             if invalid.contains(id) {
                 blockers.push(Blocker::InvalidPrerequisite);
             }
-            let ancestry = self.area_ancestry(area);
+            let ancestry = self.area_ancestry(area_id);
             if ancestry.archived {
                 blockers.push(Blocker::ArchivedArea);
             }

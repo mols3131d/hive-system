@@ -22,7 +22,7 @@ pub(crate) fn show_registered(
     common: &CommonOptions,
     args: &OperationShowArgs,
     workspace: &crate::workspace_config::Candidate,
-    target: crate::workspace_status::RuntimeTarget<'_>,
+    target: crate::workspace_runtime::RuntimeTarget<'_>,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
     show_inner(common, args, Some((workspace, target)))
 }
@@ -32,7 +32,7 @@ fn show_inner(
     args: &OperationShowArgs,
     #[cfg(target_os = "linux")] registered: Option<(
         &crate::workspace_config::Candidate,
-        crate::workspace_status::RuntimeTarget<'_>,
+        crate::workspace_runtime::RuntimeTarget<'_>,
     )>,
 ) -> Result<DoltSuccess, Box<DoltFailure>> {
     let request = exact_id(
@@ -102,7 +102,7 @@ fn show_inner(
             invocation,
             evidence: &evidence,
         };
-        crate::workspace_status::with_operation_snapshot(workspace, target, |snapshot, pending| {
+        crate::workspace_runtime::with_operation_snapshot(workspace, target, |snapshot, pending| {
             inspect(snapshot, workspace.policy_revision(), &selected, pending)
         })
         .map_err(DoltFailure::without_context)

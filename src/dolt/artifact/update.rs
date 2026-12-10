@@ -1,19 +1,19 @@
 use mysql::{Transaction, prelude::Queryable};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use time::OffsetDateTime;
 
 use crate::cli::{ArtifactUpdateArgs, CommonOptions};
 use crate::dolt::{
     DoltSuccess, DoltTarget, Snapshot, context_workflow as workflow, is_uuid, is_uuid_v7,
-    issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, WriteIdentity, digest, invalid,
-        new_uuid_v7, valid_revision, valid_title,
-    },
     read_error,
     receipt_history::{HistoricalReceipt, valid_sha256, verify_delta},
     records::is_artifact_kind,
     scope::{require_active_area, require_active_area_at},
+    writes::{
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7, valid_revision, valid_title,
+    },
 };
 use crate::error::{ErrorCode, HiveError};
 
@@ -136,7 +136,7 @@ pub(super) fn write(
 
 pub(in crate::dolt) fn write_resolved(
     workspace: &crate::workspace_config::Candidate,
-    target: crate::workspace_status::RuntimeTarget<'_>,
+    target: crate::workspace_runtime::RuntimeTarget<'_>,
     args: &ArtifactUpdateArgs,
     area: Option<&str>,
 ) -> Result<DoltSuccess, HiveError> {
@@ -168,9 +168,9 @@ pub(in crate::dolt) fn write_resolved(
         scope,
         request: &args.request_id,
         body,
-        decision: issue_writer::read_decision(&args.evidence_file)?,
+        decision: writes::read_decision(&args.evidence_file)?,
     };
-    issue_writer::execute(workspace, target, &update)
+    writes::execute(workspace, target, &update)
 }
 
 impl Mutation for Update<'_> {
@@ -204,7 +204,7 @@ impl Mutation for Update<'_> {
     }
 
     fn evidence(&self) -> Result<String, HiveError> {
-        issue_writer::encode(&self.decision.evidence, Kind::ArtifactUpdate)
+        writes::encode(&self.decision.evidence, Kind::ArtifactUpdate)
     }
 
     fn check_scope(&self, snapshot: &mut Snapshot) -> Result<(), HiveError> {
@@ -305,7 +305,7 @@ impl Mutation for Update<'_> {
         };
         Ok(StagedMutation {
             record_id: result.artifact_id.clone(),
-            result: issue_writer::encode(&result, Kind::ArtifactUpdate)?,
+            result: writes::encode(&result, Kind::ArtifactUpdate)?,
         })
     }
 }
@@ -380,7 +380,7 @@ pub(in crate::dolt) fn verify_effect(
     introduced: &str,
     receipt: &HistoricalReceipt,
     scoped: &ScopedUpdate,
-) -> Result<Value, HiveError> {
+) -> Result<VerifiedReceipt, HiveError> {
     // The shared receipt history verifies the commit hashes and direct parent.
     let base = &receipt.base_commit;
     let result = &scoped.result;
@@ -435,5 +435,8 @@ pub(in crate::dolt) fn verify_effect(
         introduced,
         &[("artifacts", 0, 0, 1), ("operation_receipts", 1, 0, 0)],
     )?;
-    Ok(json!(result))
+    Ok(VerifiedReceipt {
+        result: json!(result),
+        scope: json!({"area_id": result.area_id, "artifact_id": result.artifact_id}),
+    })
 }

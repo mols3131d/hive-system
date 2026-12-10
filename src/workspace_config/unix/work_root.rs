@@ -12,10 +12,11 @@ use serde_json::{Value, json};
 use crate::cli::{ConfigExportArgs, ConfigSetupArgs, DoltTargetArgs};
 use crate::config_file::MAX_FILE_BYTES;
 use crate::dolt::{
-    PROJECT_SLUG_SCHEMA_VERSION, Snapshot, area_slug_path, project_selection_fields,
-    resolve_area_path, resolve_project_slug, valid_project_slug, verify_scope_at,
+    PROJECT_SLUG_SCHEMA_VERSION, ProjectSelection, Snapshot, area_slug_path,
+    read_project_selection, resolve_area_path, resolve_project_slug, valid_project_slug,
+    verify_scope_at,
 };
-use crate::workspace_status::{
+use crate::workspace_runtime::{
     RuntimeTarget, with_exclusive_owned_snapshot, with_owned_snapshot, with_owned_target,
 };
 
@@ -620,6 +621,15 @@ fn output_preferences(
     Ok(user)
 }
 
+fn add_project_selection(report: &mut Value, project: Option<ProjectSelection>) {
+    if let Some(ProjectSelection { name, slug }) = project {
+        report["project_name"] = Value::String(name);
+        report["project_slug"] = slug.map_or(Value::Null, Value::String);
+        report["sources"]["project_name"] = json!("dolt-commit");
+        report["sources"]["project_slug"] = json!("dolt-commit");
+    }
+}
+
 pub(in crate::workspace_config) fn show(
     options: &CommonOptions,
     args: &ConfigShowArgs,
@@ -645,7 +655,10 @@ pub(in crate::workspace_config) fn show(
                 let mut report =
                     effective.report(&root, options, user.as_ref(), format, Some(&commit))?;
                 if let Some(project) = effective.project_ref() {
-                    project_selection_fields(snapshot, project.id, &mut report)?;
+                    add_project_selection(
+                        &mut report,
+                        read_project_selection(snapshot, project.id)?,
+                    );
                 }
                 if effective.binding.is_some() {
                     report["area_path"] = json!(area_slug_path(
@@ -670,7 +683,10 @@ pub(in crate::workspace_config) fn show(
                 let mut report =
                     effective.report(&root, options, user.as_ref(), format, Some(&commit))?;
                 if let Some(project) = effective.project_ref() {
-                    project_selection_fields(snapshot, project.id, &mut report)?;
+                    add_project_selection(
+                        &mut report,
+                        read_project_selection(snapshot, project.id)?,
+                    );
                 }
                 if effective.binding.is_some() {
                     report["area_path"] = json!(area_slug_path(
@@ -887,16 +903,15 @@ fn setup_portable(context: &SetupContext<'_>, args: &ConfigSetupArgs) -> Result<
             };
             let commit = verify_scope_at(snapshot, None, Some(area_ref), Some(project_ref))?.commit;
             let area_path = area_slug_path(snapshot, &area)?;
-            let mut project_fields = json!({});
-            project_selection_fields(snapshot, &project, &mut project_fields)?;
+            let project_selection = read_project_selection(snapshot, &project)?;
             Ok((
                 Portable::new(binding.workspace_id.clone(), area, project),
                 commit,
                 area_path,
-                project_fields,
+                project_selection,
             ))
         },
-        |(selection, commit, area_path, project_fields)| context.root.publish_unconfigured(Some(&store), |locked_root| {
+        |(selection, commit, area_path, project_selection)| context.root.publish_unconfigured(Some(&store), |locked_root| {
             let current_binding = store.binding(&binding.workspace_id, true)?;
             if current_binding != binding {
                 return Err(HiveError::new(
@@ -936,14 +951,7 @@ fn setup_portable(context: &SetupContext<'_>, args: &ConfigSetupArgs) -> Result<
             )?;
             report["area_path"] = json!(area_path);
             report["sources"]["area_path"] = json!("dolt-commit");
-            if let Some(fields) = project_fields.as_object() {
-                for key in ["project_name", "project_slug"] {
-                    if let Some(value) = fields.get(key) {
-                        report[key] = value.clone();
-                        report["sources"][key] = json!("dolt-commit");
-                    }
-                }
-            }
+            add_project_selection(&mut report, project_selection);
             store.attach(locked_root, &selection)?;
             Ok(report)
         }),

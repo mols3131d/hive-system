@@ -4,6 +4,14 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+#[cfg(target_os = "linux")]
+use std::{fs::File, io::Read};
+
+#[cfg(target_os = "linux")]
+use sha2::{Digest, Sha256};
+
+#[cfg(target_os = "linux")]
+use crate::config_file;
 use crate::error::{ErrorCode, HiveError};
 
 pub(crate) const MAX_BLOB_BYTES: usize = 128 * 1024;
@@ -297,8 +305,85 @@ impl AssetRepository {
     }
 }
 
+// Assets init fixes the Git object format to SHA-1.
 #[cfg(target_os = "linux")]
-pub(crate) const ASSET_BACKUP_REF: &str = "refs/heads/inspection";
+pub(crate) const EMPTY_GIT_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+#[cfg(target_os = "linux")]
+pub(crate) struct InitialAssetProof {
+    commit: String,
+    commit_digest: [u8; 32],
+    tree_digest: [u8; 32],
+}
+
+#[cfg(target_os = "linux")]
+impl InitialAssetProof {
+    /// Pin the loose objects after the isolated runner has verified the initial commit.
+    pub(crate) fn capture(git: &File, commit: String) -> Result<Self, HiveError> {
+        let commit_digest = git_object_digest(git, &commit)?;
+        let tree_digest = git_object_digest(git, EMPTY_GIT_TREE)?;
+        Ok(Self {
+            commit,
+            commit_digest,
+            tree_digest,
+        })
+    }
+
+    pub(crate) fn commit(&self) -> &str {
+        &self.commit
+    }
+
+    pub(crate) fn verify(&self, git: &File) -> Result<(), HiveError> {
+        // The initial commit and empty tree are loose objects. Read their
+        // recorded bytes and main reference through the pinned Git directory.
+        let refs =
+            config_file::open_scoped_directory(git, OsStr::new("refs"), &[OsStr::new("heads")])?
+                .ok_or_else(unverified_asset_commit)?;
+        if read_git_file(git, "HEAD", 128)? != b"ref: refs/heads/main\n"
+            || read_git_file(&refs, "main", 128)? != format!("{}\n", self.commit).as_bytes()
+            || git_object_digest(git, &self.commit)? != self.commit_digest
+            || git_object_digest(git, EMPTY_GIT_TREE)? != self.tree_digest
+        {
+            return Err(unverified_asset_commit());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn git_object_digest(git: &File, commit: &str) -> Result<[u8; 32], HiveError> {
+    let (fanout, object) = commit.split_at(2);
+    let objects =
+        config_file::open_scoped_directory(git, OsStr::new("objects"), &[OsStr::new(fanout)])?
+            .ok_or_else(unverified_asset_commit)?;
+    let bytes = read_git_file(&objects, object, 16 * 1024)?;
+    Ok(Sha256::digest(bytes).into())
+}
+
+#[cfg(target_os = "linux")]
+fn read_git_file(directory: &File, name: &str, limit: u64) -> Result<Vec<u8>, HiveError> {
+    let mut bytes = Vec::new();
+    config_file::open_regular_child(directory, OsStr::new(name))?
+        .ok_or_else(unverified_asset_commit)?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| unverified_asset_commit())?;
+    if bytes.is_empty() || bytes.len() as u64 > limit {
+        return Err(unverified_asset_commit());
+    }
+    Ok(bytes)
+}
+
+#[cfg(target_os = "linux")]
+fn unverified_asset_commit() -> HiveError {
+    HiveError::new(
+        ErrorCode::AuthorityUnverified,
+        "The prepared Git asset repository no longer matches its verified initial commit.",
+    )
+}
+
+#[cfg(target_os = "linux")]
+const ASSET_BACKUP_REF: &str = "refs/heads/inspection";
 
 #[cfg(target_os = "linux")]
 pub(crate) fn with_asset_bundle<T>(
@@ -383,7 +468,48 @@ pub(crate) fn with_asset_bundle<T>(
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn verify_checkout_tree(
+/// Restore the exact asset commit into private staging and return its symlink paths.
+pub(crate) fn restore_asset_bundle(
+    git: impl Fn(&[&str]) -> Result<String, HiveError>,
+    checkout_git: impl Fn() -> Command,
+    bundle: &str,
+    revision: &str,
+) -> Result<HashSet<PathBuf>, HiveError> {
+    let object_format = if revision.len() == 64 {
+        "sha256"
+    } else {
+        "sha1"
+    };
+    let unverified = |message| HiveError::new(ErrorCode::AuthorityUnverified, message);
+    git(&[
+        "init",
+        "--initial-branch=main",
+        "--template=",
+        &format!("--object-format={object_format}"),
+    ])?;
+    git(&["bundle", "verify", bundle])?;
+    if git(&["bundle", "unbundle", bundle])? != format!("{revision} {ASSET_BACKUP_REF}\n") {
+        return Err(unverified(
+            "The asset bundle revision differs from the manifest.",
+        ));
+    }
+    git(&["update-ref", "refs/heads/main", revision])?;
+    git(&["fsck", "--full", "--no-reflogs", revision])?;
+    if git(&["rev-parse", "--verify", "HEAD^{commit}"])?.trim() != revision {
+        return Err(unverified(
+            "The restored asset revision differs from the manifest.",
+        ));
+    }
+    let links = verify_checkout_tree(checkout_git, revision)?;
+    git(&["-c", "core.symlinks=true", "reset", "--hard", revision])?;
+    if !git(&["status", "--porcelain", "--untracked-files=all"])?.is_empty() {
+        return Err(unverified("The restored asset worktree is not clean."));
+    }
+    Ok(links)
+}
+
+#[cfg(target_os = "linux")]
+fn verify_checkout_tree(
     git: impl Fn() -> Command,
     revision: &str,
 ) -> Result<HashSet<PathBuf>, HiveError> {

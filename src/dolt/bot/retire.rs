@@ -1,20 +1,20 @@
 use mysql::{Transaction, prelude::Queryable};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use time::OffsetDateTime;
 
 use crate::cli::{BotRetireArgs, CommonOptions};
 use crate::dolt::{
     DoltSuccess, DoltTarget, Snapshot, context_workflow as workflow, is_commit_hash, is_uuid,
-    is_uuid_v7,
-    issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, WriteIdentity, digest, invalid, new_uuid_v7,
-    },
-    read_error,
+    is_uuid_v7, read_error,
     receipt_history::{HistoricalReceipt, verify_delta},
+    writes::{
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7,
+    },
 };
 use crate::error::{ErrorCode, HiveError};
-use crate::{workspace_config::Candidate, workspace_status::RuntimeTarget};
+use crate::{workspace_config::Candidate, workspace_runtime::RuntimeTarget};
 
 use super::{BotMetadata, BotRow, COLUMNS};
 
@@ -151,7 +151,7 @@ pub(in crate::dolt) fn write_resolved(
     if !is_uuid(&args.request_id) || !workflow::valid_ref(&args.actor) {
         return Err(invalid("Supply a request UUID and an actor reference."));
     }
-    let decision: Decision<RetireEvidence> = issue_writer::read_decision(&args.evidence_file)?;
+    let decision: Decision<RetireEvidence> = writes::read_decision(&args.evidence_file)?;
     let retire = Retire {
         args,
         workspace_id: workspace.workspace_id(),
@@ -163,7 +163,7 @@ pub(in crate::dolt) fn write_resolved(
         ),
         decision,
     };
-    issue_writer::execute(workspace, target, &retire)
+    writes::execute(workspace, target, &retire)
 }
 
 struct Retire<'a> {
@@ -207,7 +207,7 @@ impl Mutation for Retire<'_> {
     }
 
     fn evidence(&self) -> Result<String, HiveError> {
-        issue_writer::encode(&self.decision.evidence, Kind::BotRetire)
+        writes::encode(&self.decision.evidence, Kind::BotRetire)
     }
 
     fn check_scope(&self, _: &mut Snapshot) -> Result<(), HiveError> {
@@ -295,7 +295,7 @@ impl Mutation for Retire<'_> {
         }
         Ok(StagedMutation {
             record_id: result.bot_id.clone(),
-            result: issue_writer::encode(&result, Kind::BotRetire)?,
+            result: writes::encode(&result, Kind::BotRetire)?,
         })
     }
 }
@@ -341,7 +341,7 @@ pub(in crate::dolt) fn verify_effect(
     introduced: &str,
     receipt: &HistoricalReceipt,
     result: &RetireResult,
-) -> Result<Value, HiveError> {
+) -> Result<VerifiedReceipt, HiveError> {
     let evidence: RetireEvidence =
         serde_json::from_str(&receipt.workflow_evidence).map_err(|_| workflow::unverified())?;
     let base = &receipt.base_commit;
@@ -373,7 +373,10 @@ pub(in crate::dolt) fn verify_effect(
     )?;
     let mut response = json!(result);
     response["bot"] = json!(BotMetadata::try_from(retired)?);
-    Ok(response)
+    Ok(VerifiedReceipt {
+        result: response,
+        scope: json!({"bot_id": result.bot_id}),
+    })
 }
 
 fn bot_at(snapshot: &mut Snapshot, commit: &str, bot: &str) -> Result<Vec<BotRow>, HiveError> {

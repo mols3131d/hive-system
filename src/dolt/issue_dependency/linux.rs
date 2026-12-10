@@ -2,7 +2,7 @@ use std::borrow::Borrow;
 
 use mysql::{Transaction, prelude::Queryable};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use time::OffsetDateTime;
 
 use crate::error::{ErrorCode, HiveError};
@@ -12,13 +12,14 @@ use super::{CommonOptions, DoltSuccess, IssueDependencyArgs};
 use crate::dolt::{
     DoltTarget, Snapshot, context_workflow as workflow, is_uuid, is_uuid_v7,
     issue_relation::{Endpoint, Grant, Issue, as_of, bind_revisions, stale},
-    issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, WriteIdentity, digest, invalid, new_uuid_v7,
-    },
     read_error,
     receipt_history::HistoricalReceipt,
     records::{self, IssueStatus, RecordReader},
     scope::{require_active_area, require_active_area_at},
+    writes::{
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7,
+    },
 };
 
 const ARCHIVED: &str = "Dependency edits require active ancestry for both Areas.";
@@ -123,7 +124,7 @@ pub(super) fn write(
 
 pub(in crate::dolt) fn write_resolved(
     workspace: &workspace_config::Candidate,
-    target: crate::workspace_status::RuntimeTarget<'_>,
+    target: crate::workspace_runtime::RuntimeTarget<'_>,
     args: &IssueDependencyArgs,
     add: bool,
 ) -> Result<DoltSuccess, HiveError> {
@@ -133,7 +134,7 @@ pub(in crate::dolt) fn write_resolved(
 fn write_with_target<'a, W: Borrow<workspace_config::Candidate>>(
     args: &IssueDependencyArgs,
     add: bool,
-    select_target: impl FnOnce() -> Result<(W, crate::workspace_status::RuntimeTarget<'a>), HiveError>,
+    select_target: impl FnOnce() -> Result<(W, crate::workspace_runtime::RuntimeTarget<'a>), HiveError>,
 ) -> Result<DoltSuccess, HiveError> {
     if args.issue == args.prerequisite {
         return Err(invalid("Select two distinct Issue endpoints."));
@@ -171,10 +172,10 @@ fn write_with_target<'a, W: Borrow<workspace_config::Candidate>>(
     };
     let mutation = Dependency {
         fingerprint: request.fingerprint(),
-        decision: issue_writer::read_decision(&args.evidence_file)?,
+        decision: writes::read_decision(&args.evidence_file)?,
         request,
     };
-    issue_writer::execute(workspace, target, &mutation)
+    writes::execute(workspace, target, &mutation)
 }
 
 impl Mutation for Dependency<'_> {
@@ -201,7 +202,7 @@ impl Mutation for Dependency<'_> {
     }
 
     fn evidence(&self) -> Result<String, HiveError> {
-        issue_writer::encode(&self.decision.evidence, self.request.kind)
+        writes::encode(&self.decision.evidence, self.request.kind)
     }
 
     fn check_scope(&self, snapshot: &mut Snapshot) -> Result<(), HiveError> {
@@ -281,7 +282,7 @@ impl Mutation for Dependency<'_> {
             prerequisite_revision,
         };
         Ok(StagedMutation {
-            result: issue_writer::encode(&result, self.request.kind)?,
+            result: writes::encode(&result, self.request.kind)?,
             record_id: result.issue_id,
         })
     }
@@ -371,7 +372,7 @@ impl ScopedDependency {
         snapshot: &mut Snapshot,
         introduced: &str,
         receipt: &HistoricalReceipt,
-    ) -> Result<Value, HiveError> {
+    ) -> Result<VerifiedReceipt, HiveError> {
         let base = &receipt.base_commit;
         let db = &mut snapshot.connection;
         let issue = &self.evidence.issue.endpoint;
@@ -428,6 +429,14 @@ impl ScopedDependency {
                 ("operation_receipts", 1, 0, 0),
             ],
         )?;
-        Ok(json!(self.result))
+        Ok(VerifiedReceipt {
+            result: json!(self.result),
+            scope: json!({
+                "area_id": self.result.area_id,
+                "issue_id": self.result.issue_id,
+                "prerequisite_area_id": self.result.prerequisite_area_id,
+                "prerequisite_id": self.result.prerequisite_id,
+            }),
+        })
     }
 }

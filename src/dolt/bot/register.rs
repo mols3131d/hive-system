@@ -2,23 +2,23 @@ use std::path::Path;
 
 use mysql::{Transaction, prelude::Queryable};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use time::OffsetDateTime;
 
 use crate::cli::{BotRegisterArgs, CommonOptions, is_slug};
 use crate::config_git::{PinnedAssets, is_full_lowercase_oid};
 use crate::dolt::{
     DoltSuccess, DoltTarget, Snapshot, context_workflow as workflow, is_uuid, is_uuid_v7,
-    issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, WriteIdentity, digest, invalid,
-        new_uuid_v7, valid_title,
-    },
     read_error,
     receipt_history::{HistoricalReceipt, verify_delta},
+    writes::{
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7, valid_title,
+    },
 };
 use crate::error::{ErrorCode, HiveError};
 use crate::workspace_config::Candidate;
-use crate::workspace_status::RuntimeTarget;
+use crate::workspace_runtime::RuntimeTarget;
 
 use super::{BotMetadata, BotRow, COLUMNS, soul_body};
 
@@ -130,9 +130,9 @@ pub(in crate::dolt) fn write_resolved(
             &args.name,
             &args.asset_revision,
         ),
-        decision: issue_writer::read_decision(&args.evidence_file)?,
+        decision: writes::read_decision(&args.evidence_file)?,
     };
-    issue_writer::execute(workspace, target, &register)
+    writes::execute(workspace, target, &register)
 }
 
 fn valid_slug(slug: &str) -> bool {
@@ -180,7 +180,7 @@ impl<'a> Mutation for Register<'a> {
     }
 
     fn evidence(&self) -> Result<String, HiveError> {
-        issue_writer::encode(&self.decision.evidence, Kind::BotRegister)
+        writes::encode(&self.decision.evidence, Kind::BotRegister)
     }
 
     fn check_scope(&self, _: &mut Snapshot) -> Result<(), HiveError> {
@@ -239,7 +239,7 @@ impl<'a> Mutation for Register<'a> {
         };
         Ok(StagedMutation {
             record_id: bot.id,
-            result: issue_writer::encode(&result, Kind::BotRegister)?,
+            result: writes::encode(&result, Kind::BotRegister)?,
         })
     }
 }
@@ -283,7 +283,7 @@ pub(in crate::dolt) fn verify_effect(
     introduced: &str,
     receipt: &HistoricalReceipt,
     result: &RegisterResult,
-) -> Result<Value, HiveError> {
+) -> Result<VerifiedReceipt, HiveError> {
     // Receipt history validates both commit literals.
     let base = &receipt.base_commit;
     let rows: Vec<BotRow> = snapshot.exec_rows(
@@ -328,5 +328,8 @@ pub(in crate::dolt) fn verify_effect(
         revision.clone(),
         None
     ))?);
-    Ok(response)
+    Ok(VerifiedReceipt {
+        result: response,
+        scope: json!({"bot_id": result.bot_id}),
+    })
 }

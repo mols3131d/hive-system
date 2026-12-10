@@ -8,11 +8,11 @@ use crate::dolt::{
     context_workflow as workflow, is_uuid, is_uuid_v7,
     issue_note_fingerprint::{KIND, MAX_BODY_BYTES, NoteFingerprint},
     issue_note_receipt::{NoteEvidence, NoteResult},
-    issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, WriteIdentity, digest, invalid, new_uuid_v7,
-    },
     read_error,
     scope::require_active_area,
+    writes::{
+        self, Decision, Kind, Mutation, StagedMutation, WriteIdentity, digest, invalid, new_uuid_v7,
+    },
 };
 
 struct Request<'a> {
@@ -41,13 +41,13 @@ pub(super) fn write(
 
 pub(in crate::dolt) fn write_resolved(
     workspace: &crate::workspace_config::Candidate,
-    target: crate::workspace_status::RuntimeTarget<'_>,
+    target: crate::workspace_runtime::RuntimeTarget<'_>,
     args: &IssueNoteArgs,
     area: &str,
 ) -> Result<DoltSuccess, HiveError> {
     let request = Request::read(args, workspace.workspace_id(), area)?;
-    let decision: Decision<NoteEvidence> = issue_writer::read_decision(&args.evidence_file)?;
-    issue_writer::execute(workspace, target, &Note { request, decision })
+    let decision: Decision<NoteEvidence> = writes::read_decision(&args.evidence_file)?;
+    writes::execute(workspace, target, &Note { request, decision })
 }
 
 impl<'a> Request<'a> {
@@ -236,7 +236,7 @@ impl Mutation for Note<'_> {
     }
 
     fn evidence(&self) -> Result<String, HiveError> {
-        issue_writer::encode(&self.decision.evidence, Kind::Note)
+        writes::encode(&self.decision.evidence, Kind::Note)
     }
 
     fn check_scope(&self, snapshot: &mut Snapshot) -> Result<(), HiveError> {
@@ -298,7 +298,7 @@ impl Mutation for Note<'_> {
 
         Ok(StagedMutation {
             record_id: args.issue.clone(),
-            result: issue_writer::encode(&result, Kind::Note)?,
+            result: writes::encode(&result, Kind::Note)?,
         })
     }
 }

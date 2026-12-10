@@ -280,6 +280,7 @@ fn bot_retire_preserves_both_conversations_and_the_queen_asset() {
 
         let retired = retire(&request, &revision, &before.0, "", 0);
         assert_eq!(retired["data"]["outcome"], "confirmed");
+        assert_eq!(retired["context"]["scope"], json!({"bot_id": bot}));
         assert_eq!(retired["data"]["base_commit"], before.0);
         let result = &retired["data"]["result"];
         assert_eq!(result["bot"]["id"], bot);
@@ -295,6 +296,7 @@ fn bot_retire_preserves_both_conversations_and_the_queen_asset() {
         );
         let replay = retire(&request, &revision, &before.0, "", 0);
         assert_eq!(replay["data"]["outcome"], "replayed");
+        assert_eq!(replay["context"]["scope"], retired["context"]["scope"]);
         assert_eq!(replay["data"]["result"], *result);
         assert_eq!(
             replay["data"]["confirmed_commit"],

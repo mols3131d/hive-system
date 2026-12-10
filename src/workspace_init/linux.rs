@@ -1,4 +1,4 @@
-use std::ffi::{CString, OsStr};
+use std::ffi::CString;
 use std::fs::{self, DirBuilder, File, Metadata, OpenOptions};
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::AsRawFd;
@@ -6,8 +6,8 @@ use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, Per
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
+use crate::config_git::{EMPTY_GIT_TREE, InitialAssetProof};
 use crate::dolt::{DOLT_VERSION, STORAGE_SCHEMA_VERSION};
 use crate::error::{ErrorCode, HiveError};
 use crate::local_path::{current_dir, json_path};
@@ -18,8 +18,6 @@ mod tools;
 pub(crate) use tools::{Installed, restrict_db_modes};
 
 const POLICY_REVISION: &str = "c66b3c50150e18426485d134de92c6b311dac125";
-// Assets init fixes the Git object format to SHA-1.
-const EMPTY_GIT_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const PAYLOAD_ENTRIES: [&str; 3] = ["db", "assets", "conversations"];
 
 struct Prepared {
@@ -28,9 +26,7 @@ struct Prepared {
     assets: File,
     git: File,
     conversations: File,
-    asset_commit: String,
-    asset_object_digest: [u8; 32],
-    asset_tree_digest: [u8; 32],
+    asset_proof: InitialAssetProof,
     registration: Option<registration::FreshRegistration>,
 }
 
@@ -50,12 +46,7 @@ impl Prepared {
         verify_entry(&self.db, ".dolt", &self.dolt)?;
         verify_entry(&self.assets, ".git", &self.git)?;
         workspace_config::verify_bootstrap_layout(target)?;
-        verify_git_revision(
-            &self.git,
-            &self.asset_commit,
-            &self.asset_object_digest,
-            &self.asset_tree_digest,
-        )
+        self.asset_proof.verify(&self.git)
     }
 }
 
@@ -198,17 +189,14 @@ pub(super) fn run(target: &Path, register_runtime: bool) -> Result<Value, HiveEr
         let conversations = open_directory(&payload.join("conversations"))?;
         let (db_commit, dolt) = tools.initialize_db(&fd_path(&db), &workspace_id)?;
         let (asset_commit, git) = tools.initialize_assets(&fd_path(&assets))?;
-        let asset_object_digest = git_object_digest(&git, &asset_commit)?;
-        let asset_tree_digest = git_object_digest(&git, EMPTY_GIT_TREE)?;
+        let asset_proof = InitialAssetProof::capture(&git, asset_commit)?;
         let prepared = Prepared {
             db,
             dolt,
             assets,
             git,
             conversations,
-            asset_commit,
-            asset_object_digest,
-            asset_tree_digest,
+            asset_proof,
             registration,
         };
         let descriptor = workspace_config::bootstrap_descriptor(
@@ -261,7 +249,7 @@ pub(super) fn run(target: &Path, register_runtime: bool) -> Result<Value, HiveEr
             "storage_schema_version": STORAGE_SCHEMA_VERSION,
             "dolt_version": DOLT_VERSION,
             "db_commit": db_commit,
-            "asset_commit": prepared.asset_commit,
+            "asset_commit": prepared.asset_proof.commit(),
         });
         if register_runtime {
             output["active_root"] = json!("matched");
@@ -495,55 +483,6 @@ pub(crate) fn sync_tree_with_links(
         }
     }
     sync_directory(directory)
-}
-
-fn verify_git_revision(
-    git: &File,
-    commit: &str,
-    digest: &[u8; 32],
-    tree_digest: &[u8; 32],
-) -> Result<(), HiveError> {
-    // The initial commit and empty tree are loose objects. Read their
-    // recorded bytes and main reference through the pinned Git directory.
-    let refs = config_file::open_scoped_directory(git, OsStr::new("refs"), &[OsStr::new("heads")])?
-        .ok_or_else(unverified_asset_commit)?;
-    if read_git_file(git, "HEAD", 128)? != b"ref: refs/heads/main\n"
-        || read_git_file(&refs, "main", 128)? != format!("{commit}\n").as_bytes()
-        || git_object_digest(git, commit)? != *digest
-        || git_object_digest(git, EMPTY_GIT_TREE)? != *tree_digest
-    {
-        return Err(unverified_asset_commit());
-    }
-    Ok(())
-}
-
-fn git_object_digest(git: &File, commit: &str) -> Result<[u8; 32], HiveError> {
-    let (fanout, object) = commit.split_at(2);
-    let objects =
-        config_file::open_scoped_directory(git, OsStr::new("objects"), &[OsStr::new(fanout)])?
-            .ok_or_else(unverified_asset_commit)?;
-    let bytes = read_git_file(&objects, object, 16 * 1024)?;
-    Ok(Sha256::digest(bytes).into())
-}
-
-fn read_git_file(directory: &File, name: &str, limit: u64) -> Result<Vec<u8>, HiveError> {
-    let mut bytes = Vec::new();
-    config_file::open_regular_child(directory, OsStr::new(name))?
-        .ok_or_else(unverified_asset_commit)?
-        .take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| unverified_asset_commit())?;
-    if bytes.is_empty() || bytes.len() as u64 > limit {
-        return Err(unverified_asset_commit());
-    }
-    Ok(bytes)
-}
-
-fn unverified_asset_commit() -> HiveError {
-    HiveError::new(
-        ErrorCode::AuthorityUnverified,
-        "The prepared Git asset repository no longer matches its verified initial commit.",
-    )
 }
 
 fn verify_descriptor_bytes(descriptor: &File, expected: &[u8]) -> Result<(), HiveError> {
@@ -972,15 +911,19 @@ mod tests {
             .write(true)
             .open(source.join(workspace_config::MARKER))
             .unwrap();
+        let db = open_directory(&source.join("db"))?;
+        let dolt = open_directory(&source.join("db/.dolt"))?;
+        let assets = open_directory(&source.join("assets"))?;
+        let git = open_directory(&source.join("assets/.git"))?;
+        let conversations = open_directory(&source.join("conversations"))?;
+        let asset_proof = InitialAssetProof::capture(&git, FIXTURE_COMMIT.to_owned())?;
         let prepared = Prepared {
-            db: open_directory(&source.join("db"))?,
-            dolt: open_directory(&source.join("db/.dolt"))?,
-            assets: open_directory(&source.join("assets"))?,
-            git: open_directory(&source.join("assets/.git"))?,
-            conversations: open_directory(&source.join("conversations"))?,
-            asset_commit: FIXTURE_COMMIT.to_owned(),
-            asset_object_digest: Sha256::digest(b"fixture object").into(),
-            asset_tree_digest: Sha256::digest(b"fixture empty tree").into(),
+            db,
+            dolt,
+            assets,
+            git,
+            conversations,
+            asset_proof,
             registration: state
                 .map(|state| registration::FreshRegistration::new(state, path, FIXTURE_ID))
                 .transpose()?,

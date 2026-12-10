@@ -16,6 +16,8 @@ use clap::{
 };
 
 pub(crate) use conversation::{ConversationImportArgs, ConversationListArgs};
+#[cfg(target_os = "linux")]
+pub(crate) use project::ProjectAddIssueArgs;
 pub(crate) use project::{ProjectRead, ProjectWrite};
 pub(crate) use role::AgentRole;
 

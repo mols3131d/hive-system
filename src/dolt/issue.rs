@@ -1,7 +1,3 @@
-#[cfg(any(test, target_os = "linux"))]
-#[path = "context.rs"]
-pub(super) mod context;
-
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -11,7 +7,7 @@ use super::records::{Diagnostics, IssueStatus, is_issue_type};
 use super::{DoltFailure, DoltSuccess, IssueShowArgs, ReadSource, Snapshot, is_uuid_v7};
 
 const RELATION_REF_LIMIT: usize = 25;
-const MAX_INLINE_BYTES: usize = 65_536;
+pub(super) const MAX_INLINE_BYTES: usize = 65_536;
 const MAX_RESPONSE_BYTES: usize = 524_288;
 
 #[derive(Debug, Eq, PartialEq)]
@@ -45,12 +41,12 @@ type IssueTextRow = (
 );
 
 #[derive(Serialize)]
-struct IssueDetail {
-    id: String,
+pub(super) struct IssueDetail {
+    pub(super) id: String,
     number: u64,
-    area_id: String,
+    pub(super) area_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    parent_id: Option<String>,
+    pub(super) parent_id: Option<String>,
     title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     body: Option<String>,
@@ -62,7 +58,7 @@ struct IssueDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     priority: Option<i8>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    hold_reason: Option<String>,
+    pub(super) hold_reason: Option<String>,
     revision: String,
     created_at: String,
     updated_at: String,
@@ -75,7 +71,7 @@ struct IssueDetail {
 }
 
 impl IssueDetail {
-    fn inline_bytes(&self) -> usize {
+    pub(super) fn inline_bytes(&self) -> usize {
         [
             Some(self.title.as_str()),
             self.body.as_deref(),
@@ -87,6 +83,58 @@ impl IssueDetail {
         .flatten()
         .map(str::len)
         .sum()
+    }
+
+    #[cfg(any(test, target_os = "linux"))]
+    pub(super) fn omit_closure_author(&mut self) {
+        self.closed_by_ref = None;
+    }
+}
+
+/// An Issue selected at the caller's committed snapshot, before its body is read.
+#[cfg(any(test, target_os = "linux"))]
+#[derive(Debug)]
+pub(super) struct SelectedIssue {
+    meta: IssueMetaRow,
+}
+
+#[cfg(any(test, target_os = "linux"))]
+impl SelectedIssue {
+    pub(super) fn read(snapshot: &mut Snapshot, selector: &str) -> Result<Self, HiveError> {
+        let meta = load_issue_meta(snapshot, &parse_selector(selector)?)?;
+        if !is_uuid_v7(&meta.0) || !is_uuid_v7(&meta.2) {
+            return Err(HiveError::new(
+                ErrorCode::InvalidRecord,
+                "The selected Issue has an invalid ID or owning Area.",
+            ));
+        }
+        Ok(Self { meta })
+    }
+
+    pub(super) fn id(&self) -> &str {
+        &self.meta.0
+    }
+
+    pub(super) fn area_id(&self) -> &str {
+        &self.meta.2
+    }
+
+    pub(super) fn read_context_detail(
+        &self,
+        snapshot: &mut Snapshot,
+        byte_limit: usize,
+    ) -> Result<(IssueDetail, bool), HiveError> {
+        let issue = load_issue_detail(snapshot, self.meta.clone(), byte_limit)?;
+        let mut diagnostics = Diagnostics::default();
+        validate_issue(&issue, &mut diagnostics);
+        let claimed = load_claim_id(snapshot, &issue, &mut diagnostics)?.is_some();
+        if !diagnostics.items.is_empty() || issue.revision.trim().is_empty() {
+            return Err(HiveError::new(
+                ErrorCode::InvalidRecord,
+                "The selected Issue or its current Claim is invalid.",
+            ));
+        }
+        Ok((issue, claimed))
     }
 }
 
@@ -571,7 +619,32 @@ fn collect_bounded_ids(
 
 #[cfg(test)]
 mod tests {
-    use super::{IssueSelector, parse_selector};
+    use super::{IssueDetail, IssueSelector, parse_selector};
+
+    #[test]
+    fn measures_whole_utf8_issue_fields() {
+        let at = "2026-01-01 00:00:00";
+        let issue = IssueDetail {
+            id: "01900000-0000-7000-8000-00000000001a".to_owned(),
+            number: 1,
+            area_id: "01900000-0000-7000-8000-000000000003".to_owned(),
+            parent_id: None,
+            title: "Task".to_owned(),
+            body: Some("é".to_owned()),
+            acceptance_criteria: Some("OK".to_owned()),
+            kind: "task".to_owned(),
+            status: "todo".to_owned(),
+            priority: None,
+            hold_reason: None,
+            revision: "r1".to_owned(),
+            created_at: at.to_owned(),
+            updated_at: at.to_owned(),
+            closed_at: None,
+            closed_by_ref: None,
+            resolution_note: None,
+        };
+        assert_eq!(issue.inline_bytes(), 8);
+    }
 
     #[test]
     fn parses_canonical_uuidv7_and_positive_decimal_issue_selectors() {

@@ -4,13 +4,16 @@
 //! Historical workflow evidence records the declaration at that boundary.
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use super::{
     Snapshot, context_workflow as workflow, is_uuid_v7,
+    issue_note::HOLDER_NOTE_KINDS,
     issue_note_fingerprint::{KIND, MAX_BODY_BYTES, NoteFingerprint},
     receipt_history::{HistoricalReceipt, valid_sha256},
+    writes::VerifiedReceipt,
 };
-use crate::error::HiveError;
+use crate::error::{HiveError, pending_commit_uncertain};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -49,6 +52,24 @@ pub(super) struct NoteEvidence {
 pub(super) struct ScopedNote {
     pub(super) result: NoteResult,
     pub(super) evidence: NoteEvidence,
+}
+
+impl ScopedNote {
+    pub(super) fn verify_write_effect(
+        &self,
+        snapshot: &mut Snapshot,
+        introduced: &str,
+        receipt: &HistoricalReceipt,
+    ) -> Result<VerifiedReceipt, HiveError> {
+        if self.evidence.claim_id.is_none() || self.evidence.bot_id.is_some() {
+            return Err(pending_commit_uncertain());
+        }
+        verify_effect(snapshot, introduced, receipt, self, Some(HOLDER_NOTE_KINDS))?;
+        Ok(VerifiedReceipt {
+            result: json!(self.result),
+            scope: json!({"area_id": self.result.area_id, "issue_id": self.result.issue_id}),
+        })
+    }
 }
 
 pub(super) fn check_scope(

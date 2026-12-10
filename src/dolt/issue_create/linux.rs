@@ -7,15 +7,14 @@ use super::{CommonOptions, DoltSuccess, ErrorCode, HiveError, IssueCreateArgs};
 use crate::dolt::{
     DoltTarget, Snapshot,
     context_evidence::read_evidence_bytes,
-    context_workflow as workflow, is_uuid, is_uuid_v7,
-    issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, WriteIdentity, digest, invalid,
-        new_uuid_v7, valid_title,
-    },
-    read_error,
+    context_workflow as workflow, is_uuid, is_uuid_v7, read_error,
     receipt_history::{HistoricalReceipt, valid_sha256},
     records::is_issue_type,
     scope::require_active_area,
+    writes::{
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7, valid_title,
+    },
 };
 
 pub(in crate::dolt) const KIND: &str = "issue.create";
@@ -26,9 +25,43 @@ const MAX_BODY_BYTES: usize = 256 * 1024;
 pub(in crate::dolt) struct CreateResult {
     version: u8,
     area_id: String,
-    pub(in crate::dolt) issue_id: String,
+    issue_id: String,
     number: u64,
     issue_revision: String,
+}
+
+impl CreateResult {
+    pub(in crate::dolt) fn check_current_scope(
+        &self,
+        snapshot: &mut Snapshot,
+    ) -> Result<(), HiveError> {
+        let owners: Vec<String> = snapshot.exec_rows(
+            |commit| {
+                format!(
+                    "SELECT area_id FROM issues AS OF '{commit}' WHERE CAST(id AS BINARY) = ? LIMIT 2"
+                )
+            },
+            (&self.issue_id,),
+        )?;
+        if matches!(owners.as_slice(), [owner] if owner == &self.area_id) {
+            Ok(())
+        } else {
+            Err(workflow::unverified())
+        }
+    }
+
+    pub(in crate::dolt) fn verify_write_effect(
+        &self,
+        snapshot: &mut Snapshot,
+        introduced: &str,
+        receipt: &HistoricalReceipt,
+    ) -> Result<VerifiedReceipt, HiveError> {
+        verify_effect(snapshot, introduced, receipt, self)?;
+        Ok(VerifiedReceipt {
+            result: json!(self),
+            scope: json!({"area_id": self.area_id, "issue_id": self.issue_id}),
+        })
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -111,7 +144,7 @@ pub(super) fn write(
 
 pub(in crate::dolt) fn write_resolved(
     workspace: &crate::workspace_config::Candidate,
-    target: crate::workspace_status::RuntimeTarget<'_>,
+    target: crate::workspace_runtime::RuntimeTarget<'_>,
     args: &IssueCreateArgs,
     area: &str,
 ) -> Result<DoltSuccess, HiveError> {
@@ -150,7 +183,7 @@ pub(in crate::dolt) fn write_resolved(
             .map(|text| digest(text.as_bytes()))
             .as_deref(),
     );
-    let decision = issue_writer::read_decision(&args.evidence_file)?;
+    let decision = writes::read_decision(&args.evidence_file)?;
     let create = Create {
         args,
         area,
@@ -159,7 +192,7 @@ pub(in crate::dolt) fn write_resolved(
         fingerprint,
         decision,
     };
-    issue_writer::execute(workspace, target, &create)
+    writes::execute(workspace, target, &create)
 }
 
 fn fingerprint(
@@ -211,7 +244,7 @@ impl Mutation for Create<'_> {
     }
 
     fn evidence(&self) -> Result<String, HiveError> {
-        issue_writer::encode(&self.decision.evidence, Kind::Create)
+        writes::encode(&self.decision.evidence, Kind::Create)
     }
 
     fn check_scope(&self, snapshot: &mut Snapshot) -> Result<(), HiveError> {
@@ -316,7 +349,7 @@ impl Mutation for Create<'_> {
              VALUES (?, ?, ?, ?, ?, ?, 'backlog', ?, ?, ?)",
             (&result.issue_id, number, self.area, &args.title, &self.body, &args.kind, &result.issue_revision, sql_time, sql_time),
         ).map_err(read_error)?;
-        let encoded = issue_writer::encode(&result, Kind::Create)?;
+        let encoded = writes::encode(&result, Kind::Create)?;
         Ok(StagedMutation {
             record_id: result.issue_id,
             result: encoded,

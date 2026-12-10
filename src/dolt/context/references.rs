@@ -107,7 +107,7 @@ fn linked_page(
     use artifact::ScopeKind;
 
     let area = scope.ancestry.first().map(|area| area.id.as_str());
-    let issue = scope.issue.as_ref().map(|issue| issue.0.as_str());
+    let issue = scope.issue.as_ref().map(|issue| issue.id());
     let project = scope.project.as_ref().map(|project| project.id.as_str());
     let (table, alias, columns, id_column) = if artifact {
         ("artifacts", "a", artifact::SUMMARY_COLUMNS, "artifact_id")

@@ -333,13 +333,12 @@ fn committed_scope_and_resume() {
         thread::sleep(Duration::from_millis(50));
     }
 
+    // libtest names omit the crate prefix included by module_path!.
+    let (_, child_test) = concat!(module_path!(), "::read_synthetic_snapshot")
+        .split_once("::")
+        .unwrap();
     let output = Command::new(env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "dolt::issue::context::tests::read_synthetic_snapshot",
-            "--ignored",
-            "--nocapture",
-        ])
+        .args(["--exact", child_test, "--ignored", "--nocapture"])
         .env_clear()
         .env("HIVE_CONTEXT_FIXTURE_PORT", address.port().to_string())
         .env("HIVE_DOLT_USER", "fixture_reader")
@@ -352,7 +351,13 @@ fn committed_scope_and_resume() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.starts_with("test result: ok. 1 passed; 0 failed;")),
+        "Expected one passing synthetic snapshot reader test.\n{stdout}"
+    );
 }
 
 #[test]
@@ -415,8 +420,9 @@ fn read_synthetic_snapshot() {
         .unwrap()
         .unwrap();
     assert_eq!(work.inline_bytes, 8);
-    assert_eq!(work.issue.body.as_deref(), Some("é"));
-    assert_eq!(work.issue.acceptance_criteria.as_deref(), Some("OK"));
+    let record = json!(work.issue);
+    assert_eq!(record["body"], "é");
+    assert_eq!(record["acceptance_criteria"], "OK");
     assert!(work.issue.parent_id.is_none());
     assert!(work.prerequisites.is_empty());
     assert!(work.prerequisite_blocked);
@@ -642,30 +648,6 @@ fn read_synthetic_snapshot() {
     let again = collect_work(&mut snapshot, &scope, None).unwrap().unwrap();
     assert_eq!(again.handoff, work.handoff);
     assert_required_assembly(&mut snapshot, &scope);
-}
-
-#[test]
-fn measures_whole_utf8_issue_fields() {
-    let issue = IssueDetail {
-        id: ISSUE.to_owned(),
-        number: 1,
-        area_id: AREA.to_owned(),
-        parent_id: None,
-        title: "Task".to_owned(),
-        body: Some("é".to_owned()),
-        acceptance_criteria: Some("OK".to_owned()),
-        kind: "task".to_owned(),
-        status: "todo".to_owned(),
-        priority: None,
-        hold_reason: None,
-        revision: "r1".to_owned(),
-        created_at: AT.to_owned(),
-        updated_at: AT.to_owned(),
-        closed_at: None,
-        closed_by_ref: None,
-        resolution_note: None,
-    };
-    assert_eq!(issue.inline_bytes(), 8);
 }
 
 #[test]

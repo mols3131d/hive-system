@@ -26,7 +26,6 @@ pub(crate) fn run(
 #[cfg(target_os = "linux")]
 mod linux {
     use std::collections::BTreeMap;
-    use std::collections::HashSet;
     use std::ffi::OsStr;
     use std::fs::{self, File, OpenOptions};
     use std::io::{self, Read, Write};
@@ -39,23 +38,23 @@ mod linux {
     use serde_json::{Value, json, value::RawValue};
 
     use crate::config_file::ScopedDirectory;
-    use crate::config_git::{ASSET_BACKUP_REF, is_full_lowercase_oid, verify_checkout_tree};
+    use crate::config_git::{is_full_lowercase_oid, restore_asset_bundle};
     use crate::dolt::{
-        DOLT_VERSION, conversation_archive, is_commit_hash, is_uuid, supported_storage_schema,
-        validate_restored_records,
+        DOLT_VERSION, conversation_archive, is_commit_hash, is_uuid,
+        offline_maintenance::verify_db, supported_storage_schema, validate_restored_records,
     };
     use crate::error::{ErrorCode, HiveError};
     use crate::local_path::json_path;
     use crate::workspace_backup::{
-        DigestEntry, MAX_FILES, MAX_MANIFEST_BYTES, MAX_PAYLOAD_BYTES, digest_file, verify_db,
-        visit_payload,
+        DigestEntry, MAX_FILES, MAX_MANIFEST_BYTES, MAX_PAYLOAD_BYTES, digest_file, visit_payload,
     };
     use crate::workspace_config::{MARKER, bootstrap_descriptor, verify_bootstrap_layout};
     use crate::workspace_init::{
         Installed, fd_path, inspect_target_parent, lock_target, require_entries, restrict_db_modes,
         same_directory, sync_tree_with_links, verify_target_directory,
     };
-    use crate::workspace_status::{require_inactive_target, require_local_filesystem};
+    use crate::workspace_runtime::require_local_filesystem;
+    use crate::workspace_state::{Registration, find_state, read_json};
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -151,12 +150,15 @@ mod linux {
             manifest.storage_schema_version,
         )?;
 
-        let links = restore_assets(
-            &installed,
-            &assets,
+        let links = restore_asset_bundle(
+            |args| installed.git(&assets, args),
+            || installed.git_command(&assets),
             &format!("{snapshot_path}/assets.bundle"),
             &manifest.asset_git_commit,
-        )?;
+        )?
+        .into_iter()
+        .map(|link| Path::new("assets").join(link))
+        .collect();
         let queens = validate_restored_records(
             &installed,
             &db,
@@ -230,7 +232,26 @@ mod linux {
         }
 
         fn verify_inactive(&self, workspace_id: &str) -> Result<(), HiveError> {
-            require_inactive_target(workspace_id, &self.path)
+            let Some(state) = find_state(workspace_id, &self.path)? else {
+                return Ok(());
+            };
+            if self.path.starts_with(&state.path) {
+                return Err(HiveError::new(
+                    ErrorCode::InvalidConfig,
+                    "The restore target must be outside workspace runtime state.",
+                ));
+            }
+            // A stale registration can still match an absent or empty path.
+            // Runtime compares the exact canonical path from the descriptor.
+            let path = json_path(&self.path)?;
+            if read_json::<Registration>(Some(&state), "active-root.json")?
+                .is_some_and(|record| record.workspace_root == path)
+            {
+                return Err(unverified(
+                    "The restore target is the registered active root.",
+                ));
+            }
+            Ok(())
         }
 
         fn stage(&self, workspace_id: &str) -> Result<(tempfile::TempDir, File), HiveError> {
@@ -474,48 +495,6 @@ mod linux {
             return Err(rejected());
         }
         Ok(())
-    }
-
-    fn restore_assets(
-        installed: &Installed<'_>,
-        assets: &Path,
-        bundle: &str,
-        revision: &str,
-    ) -> Result<HashSet<PathBuf>, HiveError> {
-        let object_format = if revision.len() == 64 {
-            "sha256"
-        } else {
-            "sha1"
-        };
-        let git = |args: &[&str]| installed.git(assets, args);
-        git(&[
-            "init",
-            "--initial-branch=main",
-            "--template=",
-            &format!("--object-format={object_format}"),
-        ])?;
-        git(&["bundle", "verify", bundle])?;
-        if git(&["bundle", "unbundle", bundle])? != format!("{revision} {ASSET_BACKUP_REF}\n") {
-            return Err(unverified(
-                "The asset bundle revision differs from the manifest.",
-            ));
-        }
-        git(&["update-ref", "refs/heads/main", revision])?;
-        git(&["fsck", "--full", "--no-reflogs", revision])?;
-        if git(&["rev-parse", "--verify", "HEAD^{commit}"])?.trim() != revision {
-            return Err(unverified(
-                "The restored asset revision differs from the manifest.",
-            ));
-        }
-        let links = verify_checkout_tree(|| installed.git_command(assets), revision)?;
-        git(&["-c", "core.symlinks=true", "reset", "--hard", revision])?;
-        if !git(&["status", "--porcelain", "--untracked-files=all"])?.is_empty() {
-            return Err(unverified("The restored asset worktree is not clean."));
-        }
-        Ok(links
-            .into_iter()
-            .map(|link| Path::new("assets").join(link))
-            .collect())
     }
 
     fn changed_target() -> HiveError {

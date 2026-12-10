@@ -154,6 +154,12 @@ pub(super) fn exercise(
         (id(3), issue.clone(), revision(&mut reader, &issue)),
         (id(2), prereq.clone(), revision(&mut reader, &prereq)),
     ];
+    let expected_scope = json!({
+        "area_id": endpoints[0].0,
+        "issue_id": issue,
+        "prerequisite_area_id": endpoints[1].0,
+        "prerequisite_id": prereq,
+    });
     let mut writer = connect("writer");
     let grants: Vec<String> = writer
         .query(
@@ -201,6 +207,9 @@ pub(super) fn exercise(
     assert_eq!(storage_state(&mut reader), initial);
 
     let removed = edit(&remove, 0);
+    assert_eq!(removed["data"]["outcome"], "confirmed");
+    assert_eq!(removed["data"]["kind"], "issue.remove-dependency");
+    assert_eq!(removed["context"]["scope"], expected_scope);
     let result = &removed["data"]["result"];
     assert_eq!(result["issue_id"], issue);
     assert_eq!(result["prerequisite_id"], prereq);
@@ -246,10 +255,15 @@ pub(super) fn exercise(
     );
     assert!(!marker.exists());
     let added = edit(&add, 0);
+    assert_eq!(added["data"]["outcome"], "confirmed");
+    assert_eq!(added["data"]["kind"], "issue.add-dependency");
+    assert_eq!(added["context"]["scope"], expected_scope);
     assert_eq!(present(&mut reader), 1);
     let added_state = storage_state(&mut reader);
     let replay = edit(&remove, 0);
     assert_eq!(replay["data"]["outcome"], "replayed");
+    assert_eq!(replay["data"]["kind"], "issue.remove-dependency");
+    assert_eq!(replay["context"]["scope"], expected_scope);
     assert_eq!(replay["data"]["result"], *result);
     assert_eq!(replay["data"]["confirmed_commit"], removed_state.0);
     assert_eq!(
@@ -284,7 +298,11 @@ pub(super) fn exercise(
         ],
         0,
     );
-    assert_eq!(edit(&add, 0)["data"]["result"], added["data"]["result"]);
+    let replay = edit(&add, 0);
+    assert_eq!(replay["data"]["outcome"], "replayed");
+    assert_eq!(replay["data"]["kind"], "issue.add-dependency");
+    assert_eq!(replay["context"]["scope"], expected_scope);
+    assert_eq!(replay["data"]["result"], added["data"]["result"]);
 
     // An uncommitted deletion disappears on verified stop. The fresh marker
     // keeps the workspace blocked until recovery checks its recorded base.

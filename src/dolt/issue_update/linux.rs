@@ -9,14 +9,13 @@ use super::{CommonOptions, DoltSuccess, IssueUpdateArgs, MAX_TEXT_BYTES, valid_t
 use crate::dolt::{
     DoltTarget, Snapshot,
     context_evidence::read_evidence_bytes,
-    context_workflow as workflow, is_commit_hash, is_uuid, is_uuid_v7,
-    issue_writer::{
-        self, Decision, Kind, Mutation, StagedMutation, WriteIdentity, digest, invalid,
-        new_uuid_v7, valid_revision, valid_title,
-    },
-    read_error,
+    context_workflow as workflow, is_commit_hash, is_uuid, is_uuid_v7, read_error,
     receipt_history::{HistoricalReceipt, valid_sha256},
     scope::{require_active_area, require_active_area_at},
+    writes::{
+        self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
+        invalid, new_uuid_v7, valid_revision, valid_title,
+    },
 };
 use crate::error::{ErrorCode, HiveError};
 
@@ -170,7 +169,7 @@ pub(super) fn write(
 
 pub(in crate::dolt) fn write_resolved(
     workspace: &crate::workspace_config::Candidate,
-    target: crate::workspace_status::RuntimeTarget<'_>,
+    target: crate::workspace_runtime::RuntimeTarget<'_>,
     args: &IssueUpdateArgs,
     area: &str,
 ) -> Result<DoltSuccess, HiveError> {
@@ -244,7 +243,7 @@ pub(in crate::dolt) fn write_resolved(
         return Err(invalid("Supply at least one Issue edit."));
     }
     let fingerprint = scope.fingerprint(expected, &values);
-    let decision = issue_writer::read_decision(&args.evidence_file)?;
+    let decision = writes::read_decision(&args.evidence_file)?;
     let update = Update {
         scope,
         expected,
@@ -255,7 +254,7 @@ pub(in crate::dolt) fn write_resolved(
         fingerprint,
         decision,
     };
-    issue_writer::execute(workspace, target, &update)
+    writes::execute(workspace, target, &update)
 }
 
 fn read_file(path: Option<&Path>, limit: usize) -> Result<Option<String>, HiveError> {
@@ -310,7 +309,7 @@ impl Mutation for Update<'_> {
     }
 
     fn evidence(&self) -> Result<String, HiveError> {
-        issue_writer::encode(&self.decision.evidence, Kind::Update)
+        writes::encode(&self.decision.evidence, Kind::Update)
     }
 
     fn check_scope(&self, snapshot: &mut Snapshot) -> Result<(), HiveError> {
@@ -384,7 +383,7 @@ impl Mutation for Update<'_> {
         if db.affected_rows() != 1 {
             return Err(stale());
         }
-        let encoded = issue_writer::encode(&result, Kind::Update)?;
+        let encoded = writes::encode(&result, Kind::Update)?;
         Ok(StagedMutation {
             record_id: result.issue_id,
             result: encoded,
@@ -522,6 +521,21 @@ impl Issue {
 pub(in crate::dolt) struct ScopedUpdate {
     result: UpdateResult,
     expected: String,
+}
+
+impl ScopedUpdate {
+    pub(in crate::dolt) fn verify_write_effect(
+        &self,
+        snapshot: &mut Snapshot,
+        introduced: &str,
+        receipt: &HistoricalReceipt,
+    ) -> Result<VerifiedReceipt, HiveError> {
+        let result = verify_effect(snapshot, introduced, receipt, self)?;
+        Ok(VerifiedReceipt {
+            result,
+            scope: json!({"area_id": self.result.area_id, "issue_id": self.result.issue_id}),
+        })
+    }
 }
 
 pub(in crate::dolt) fn check_scope(

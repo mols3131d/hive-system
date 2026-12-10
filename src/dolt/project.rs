@@ -81,13 +81,19 @@ pub(crate) fn resolve_project_slug(
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn project_selection_fields(
+pub(crate) struct ProjectSelection {
+    pub(crate) name: String,
+    pub(crate) slug: Option<String>,
+}
+
+/// Legacy storage supplies no Project selection metadata.
+#[cfg(target_os = "linux")]
+pub(crate) fn read_project_selection(
     snapshot: &mut Snapshot,
     id: &str,
-    report: &mut Value,
-) -> Result<(), HiveError> {
+) -> Result<Option<ProjectSelection>, HiveError> {
     if snapshot.storage_schema_version != PROJECT_SLUG_SCHEMA_VERSION {
-        return Ok(());
+        return Ok(None);
     }
     let rows: Vec<(String, Option<String>)> = snapshot.exec_rows(
         |commit| format!(
@@ -95,18 +101,14 @@ pub(crate) fn project_selection_fields(
         ),
         (id,),
     )?;
-    let [(name, slug)] = rows.as_slice() else {
+    let Ok([(name, slug)]) = <[_; 1]>::try_from(rows) else {
         return Err(HiveError::new(
             ErrorCode::NotFound,
             "The selected Project does not exist at the verified Dolt commit.",
         ));
     };
     validate_slug(slug.as_deref())?;
-    report["project_name"] = json!(name);
-    report["project_slug"] = json!(slug);
-    report["sources"]["project_name"] = json!("dolt-commit");
-    report["sources"]["project_slug"] = json!("dolt-commit");
-    Ok(())
+    Ok(Some(ProjectSelection { name, slug }))
 }
 
 enum Query<'a> {

@@ -138,7 +138,10 @@ fn area_create_guards_root_and_child_and_recovers() {
         assert_eq!(root["data"]["base_commit"], before.0);
         assert_eq!(root["data"]["result"]["parent_id"], Value::Null);
         assert_eq!(root["data"]["result"]["parent_revision"], Value::Null);
-        assert_eq!(root["context"]["scope"]["area_id"], root_id);
+        assert_eq!(
+            root["context"]["scope"],
+            json!({"area_id": root_id, "parent_id": null})
+        );
         let root_commit = storage_state(&mut reader);
         assert_eq!(root_commit.0, root["data"]["confirmed_commit"]);
 
@@ -253,6 +256,7 @@ fn area_create_guards_root_and_child_and_recovers() {
         let assert_replay = |report: Value, original: &Value, head: &str| {
             assert_eq!(report["data"]["outcome"], "replayed");
             assert_eq!(report["context"]["db_commit"], head);
+            assert_eq!(report["context"]["scope"], original["context"]["scope"]);
             for field in ["base_commit", "confirmed_commit", "result"] {
                 assert_eq!(report["data"][field], original["data"][field]);
             }
