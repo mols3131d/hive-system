@@ -135,18 +135,20 @@ pub(super) fn sample(number: usize) -> Value {
         assert_eq!(first["data"]["outcome"], "confirmed");
         assert_eq!(first["data"]["result"]["project_id"], project);
         assert_eq!(first["data"]["result"]["membership"]["issue_id"], issue);
-        assert!(first["data"]["confirmed_commit"].is_string());
         let (second, replay_us) = measure(add());
         assert_eq!(second["data"]["outcome"], "replayed");
         for key in ["confirmed_commit", "result"] {
             assert_eq!(first["data"][key], second["data"][key]);
         }
-        json!({
-            "sample": number,
-            "workspace_status_us": status_us,
-            "project_add_issue_us": write_us,
-            "project_add_issue_replay_us": replay_us
-        })
+        (
+            json!({
+                "sample": number,
+                "workspace_status_us": status_us,
+                "project_add_issue_us": write_us,
+                "project_add_issue_replay_us": replay_us
+            }),
+            first,
+        )
     });
     if state.join("server.json").exists()
         && !hive(&["workspace", "stop"])
@@ -160,5 +162,27 @@ pub(super) fn sample(number: usize) -> Value {
             root.display()
         );
     }
-    result.unwrap_or_else(|error| std::panic::resume_unwind(error))
+    let (sample, first) = result.unwrap_or_else(|error| std::panic::resume_unwind(error));
+    let result = &first["data"]["result"];
+    assert_eq!(result["membership"]["area_id"], area);
+    for (name, value) in [
+        ("Project", &result["project_revision"]),
+        ("Issue", &result["membership"]["issue_revision"]),
+    ] {
+        assert!(
+            value
+                .as_str()
+                .is_some_and(|value| !value.is_empty() && value != revision),
+            "{name} revision did not advance from {revision}: {value}"
+        );
+    }
+    // Read the store after replay and shutdown to leave the timed calls undisturbed.
+    let head = fixture.local_at(
+        &workspace.join("db"),
+        &["sql", "-r", "csv", "-q", "SELECT DOLT_HASHOF('main')"],
+        None,
+    );
+    let head = head.lines().nth(1).expect("Dolt main commit");
+    assert_eq!(first["data"]["confirmed_commit"].as_str(), Some(head));
+    sample
 }
