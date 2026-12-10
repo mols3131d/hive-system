@@ -34,6 +34,8 @@ mod issue_relation;
 pub(crate) mod issue_transition;
 pub(crate) mod issue_update;
 pub(crate) mod label;
+#[cfg(target_os = "linux")]
+pub(crate) mod offline_maintenance;
 pub(crate) mod operation;
 mod project;
 #[cfg(any(test, target_os = "linux"))]

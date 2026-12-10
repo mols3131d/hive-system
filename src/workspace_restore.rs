@@ -41,14 +41,13 @@ mod linux {
     use crate::config_file::ScopedDirectory;
     use crate::config_git::{ASSET_BACKUP_REF, is_full_lowercase_oid, verify_checkout_tree};
     use crate::dolt::{
-        DOLT_VERSION, conversation_archive, is_commit_hash, is_uuid, supported_storage_schema,
-        validate_restored_records,
+        DOLT_VERSION, conversation_archive, is_commit_hash, is_uuid,
+        offline_maintenance::verify_db, supported_storage_schema, validate_restored_records,
     };
     use crate::error::{ErrorCode, HiveError};
     use crate::local_path::json_path;
     use crate::workspace_backup::{
-        DigestEntry, MAX_FILES, MAX_MANIFEST_BYTES, MAX_PAYLOAD_BYTES, digest_file, verify_db,
-        visit_payload,
+        DigestEntry, MAX_FILES, MAX_MANIFEST_BYTES, MAX_PAYLOAD_BYTES, digest_file, visit_payload,
     };
     use crate::workspace_config::{MARKER, bootstrap_descriptor, verify_bootstrap_layout};
     use crate::workspace_init::{

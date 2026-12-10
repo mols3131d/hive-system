@@ -3,10 +3,9 @@
 use super::*;
 use crate::dolt::{
     PROJECT_SLUG_MIGRATION, PROJECT_SLUG_SCHEMA_VERSION as V2, STORAGE_SCHEMA_VERSION as V1,
-    is_commit_hash, schema_ledger, schema_tables,
-};
-use crate::workspace_backup::{
-    store_revisions, verify_db, verify_db_schema_at, verify_maintenance_db,
+    is_commit_hash,
+    offline_maintenance::{store_revisions, verify_db, verify_db_schema_at, verify_maintenance_db},
+    schema_ledger, schema_tables,
 };
 use crate::workspace_config::MARKER;
 use crate::workspace_init::{Installed, fd_path, sync_tree};
