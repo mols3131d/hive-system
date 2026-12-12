@@ -299,6 +299,12 @@ pub(crate) enum ConfigCommand {
     /// Show configuration and its provenance.
     Show(ConfigShowArgs),
     /// Validate and save the first scope for a work root.
+    ///
+    /// Start the registered workspace first. Find existing IDs with area list
+    /// and project list. For an empty workspace, review area create and project
+    /// create separately with --preview. Setup never replaces a saved selection.
+    /// Verify it with config show --scope work-root --verify-runtime.
+    /// See docs/guides/getting-started.md#first-ready-issue.
     Setup(ConfigSetupArgs),
     /// Export the current verified work-root selection to a new file.
     Export(ConfigExportArgs),
@@ -806,6 +812,11 @@ pub(crate) enum IssueCommand {
     /// List committed Issue summaries.
     List(IssueListArgs),
     /// List committed executable todo Issues that are ready.
+    ///
+    /// The configured default requires both the owning Area and direct Project
+    /// membership. Check issue list for backlog and issue blocked for reasons.
+    /// After project add-issue, use the new Issue revision for issue select.
+    /// See docs/guides/getting-started.md#first-ready-issue.
     Ready(IssueListArgs),
     /// List committed executable todo Issues with readiness blockers.
     Blocked(IssueListArgs),
