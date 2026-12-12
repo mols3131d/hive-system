@@ -15,6 +15,7 @@ use crate::error::{ErrorCode, HiveError};
 use crate::workspace_config::Candidate;
 use crate::workspace_runtime::RuntimeTarget;
 
+mod claim_request;
 mod submission_history;
 
 use super::super::{

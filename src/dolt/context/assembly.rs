@@ -50,6 +50,8 @@ pub(super) struct Inputs<'a> {
     pub(super) activation_receipts: &'a BTreeMap<&'a str, &'a str>,
     pub(super) artifacts: &'a [SelectedArtifact<'a>],
     pub(super) budget: Option<usize>,
+    #[cfg(target_os = "linux")]
+    pub(super) list_handoffs: bool,
     pub(super) cursor: Option<&'a str>,
     pub(super) evidence_fingerprint: &'a str,
 }
@@ -125,6 +127,41 @@ pub(super) fn assemble(
             error
         }
     })?;
+    let observed_at = workflow::format_observed_at(inputs.request.observed_at);
+    let context = json!({
+        "workspace_id": snapshot.workspace_id, "db_commit": snapshot.commit,
+        "asset_commit": inputs.asset_commit, "policy_revision": inputs.policy_revision, "observed_at": observed_at,
+        "scope": {
+            "area_id": scope.ancestry.first().map(|area| &area.id),
+            "issue_id": work.as_ref().map(|work| &work.issue.id),
+            "project_id": scope.project.as_ref().map(|project| &project.id)
+        }
+    });
+    #[cfg(target_os = "linux")]
+    if inputs.list_handoffs {
+        let work = work.as_ref().ok_or_else(workflow::unverified)?;
+        let binding = json!([
+            "context-handoffs-v1",
+            snapshot.workspace_id,
+            snapshot.commit,
+            inputs.asset_commit,
+            inputs.policy_revision,
+            context["scope"],
+            inputs.request.actor_ref,
+            inputs.request.bot_id,
+            inputs.role.policy_name(),
+            max,
+            inputs.evidence_fingerprint,
+        ]);
+        let data = resume::list_handoffs(
+            snapshot,
+            work,
+            inputs.request.actor_ref,
+            inputs.cursor,
+            &binding,
+        )?;
+        return Ok(DoltSuccess { context, data });
+    }
     let mut data = json!({"identity": identity, "directives": directions});
     if let Some(work) = &work {
         let handoff = resume::read_required(snapshot, scope, work, remaining, &inputs.request)
@@ -201,16 +238,6 @@ pub(super) fn assemble(
     })
     .collect();
     let data = json!({"inline_bytes": max - remaining, "sections": sections});
-    let observed_at = workflow::format_observed_at(inputs.request.observed_at);
-    let context = json!({
-        "workspace_id": snapshot.workspace_id, "db_commit": snapshot.commit,
-        "asset_commit": inputs.asset_commit, "policy_revision": inputs.policy_revision, "observed_at": observed_at,
-        "scope": {
-            "area_id": scope.ancestry.first().map(|area| &area.id),
-            "issue_id": work.as_ref().map(|work| &work.issue.id),
-            "project_id": scope.project.as_ref().map(|project| &project.id)
-        }
-    });
     if crate::output::context_json_bytes(&context, &data)? > MAX_JSON_BYTES {
         return Err(serialized_limit(inputs.role));
     }

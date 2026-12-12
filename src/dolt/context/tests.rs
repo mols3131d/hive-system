@@ -932,6 +932,8 @@ fn assert_required_assembly(snapshot: &mut Snapshot, scope: &Scope) {
         },
         activation_receipts: &approvals,
         artifacts: &artifacts,
+        #[cfg(target_os = "linux")]
+        list_handoffs: false,
         budget: Some(4 + 4 + 4 * 7 + 8 + 15 + 15),
         cursor: None,
         evidence_fingerprint: "fixture-evidence",
@@ -1018,4 +1020,25 @@ fn assert_required_assembly(snapshot: &mut Snapshot, scope: &Scope) {
     assert!(
         matches!(assemble(snapshot, scope, &inputs), Err(e) if matches!(e.code, ErrorCode::AuthorityUnverified))
     );
+    #[cfg(target_os = "linux")]
+    {
+        inputs.list_handoffs = true;
+        inputs.artifacts = &[];
+        inputs.request.invocation_id = "";
+        inputs.activation_receipts = &wrong;
+        assert!(
+            matches!(assemble(snapshot, scope, &inputs), Err(e) if matches!(e.code, ErrorCode::AuthorityUnverified))
+        );
+        inputs.activation_receipts = &approvals;
+        let listed = assemble(snapshot, scope, &inputs).unwrap();
+        assert_eq!(listed.context, result.context);
+        assert_eq!(
+            listed.data,
+            json!({
+                "note": {"kind":"issue_update", "id":HANDOFF, "revision":commit},
+                "artifacts":[], "ambiguous":false, "omitted":0, "next_cursor":null,
+                "claimed":false, "claim_request_id":null,
+            })
+        );
+    }
 }
