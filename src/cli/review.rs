@@ -40,6 +40,10 @@ pub(crate) struct WriteReview {
     /// Inspect this exact request without granting, writing or recovering.
     #[arg(long, conflicts_with = "inline_decision")]
     pub(crate) preview: bool,
+    // Directory status already holds one verified snapshot for the whole set.
+    #[cfg(target_os = "linux")]
+    #[arg(skip)]
+    pub(crate) draft_preview: bool,
     #[command(flatten)]
     pub(crate) inline: InlineDecision,
 }

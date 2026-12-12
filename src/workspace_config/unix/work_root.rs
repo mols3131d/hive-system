@@ -1223,3 +1223,46 @@ pub(crate) fn resolve_records(
     let root = WorkRoot::discover(options.work_root.as_deref(), home.as_deref())?;
     Effective::select(&root, options, area, needs)
 }
+
+/// Drafts always require a connected work root, including when every selector
+/// is explicit. Keep the discovered directory open across the operation.
+pub(crate) fn resolve_drafts(
+    options: &CommonOptions,
+    area: Option<&str>,
+) -> Result<(ScopedDirectory, Effective), HiveError> {
+    let root = WorkRoot::discover(
+        options.work_root.as_deref(),
+        absolute_env("HOME").as_deref(),
+    )?;
+    let selected = Effective::select(
+        &root,
+        options,
+        area,
+        ScopeNeeds {
+            area: Some("--area"),
+            project: Some("--project"),
+        },
+    )?;
+    Ok((root.directory, selected))
+}
+
+pub(crate) fn publish_draft(
+    root: &ScopedDirectory,
+    folder: &str,
+    name: &str,
+    data: &[u8],
+) -> Result<(), HiveError> {
+    let local = ensure_directory(root, OsStr::new(".local"))?;
+    let hive = ensure_directory(&local, OsStr::new("hive"))?;
+    let directory = ensure_directory(&hive, OsStr::new(folder))?;
+    publish_file(&directory, OsStr::new(name), data)?;
+    for parent in [&hive, &local, root] {
+        parent.directory_file().sync_all().map_err(|_| {
+            HiveError::new(
+                ErrorCode::UnknownWriteOutcome,
+                "The draft may have been saved. Inspect draft status before retrying.",
+            )
+        })?;
+    }
+    Ok(())
+}

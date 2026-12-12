@@ -17,7 +17,7 @@ use crate::dolt::{
         invalid, new_uuid_v7, valid_revision, valid_title,
     },
 };
-use crate::error::{ErrorCode, HiveError};
+use crate::error::{ErrorCode, HiveError, pending_commit_uncertain};
 
 pub(in crate::dolt) const KIND: &str = "issue.update";
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
@@ -173,6 +173,20 @@ pub(in crate::dolt) fn write_resolved(
     args: &IssueUpdateArgs,
     area: &str,
 ) -> Result<DoltSuccess, HiveError> {
+    write_content(workspace, target, args, area, || {
+        let body = read_file(args.file.as_deref(), MAX_REQUEST_BYTES)?;
+        let acceptance = read_file(args.acceptance_file.as_deref(), MAX_TEXT_BYTES)?;
+        Ok((body, acceptance))
+    })
+}
+
+pub(in crate::dolt) fn write_content(
+    workspace: &crate::workspace_config::Candidate,
+    target: crate::workspace_runtime::RuntimeTarget<'_>,
+    args: &IssueUpdateArgs,
+    area: &str,
+    read: impl FnOnce() -> Result<(Option<String>, Option<String>), HiveError>,
+) -> Result<DoltSuccess, HiveError> {
     if !is_uuid_v7(area)
         || !is_uuid_v7(&args.issue)
         || !is_uuid(&args.request_id)
@@ -209,8 +223,7 @@ pub(in crate::dolt) fn write_resolved(
             "Supply a nonblank Issue hold reason without control characters, within the supported byte limit.",
         ));
     }
-    let body = read_file(args.file.as_deref(), MAX_REQUEST_BYTES)?;
-    let acceptance = read_file(args.acceptance_file.as_deref(), MAX_TEXT_BYTES)?;
+    let (body, acceptance) = read()?;
     if acceptance.as_deref().is_some_and(|text| !valid_text(text)) {
         return Err(invalid(
             "An explicit Issue acceptance file must contain nonblank criteria.",
@@ -550,21 +563,28 @@ pub(in crate::dolt) fn check_scope(
     actor: &str,
     receipt: &HistoricalReceipt,
 ) -> Result<ScopedUpdate, HiveError> {
-    let result: UpdateResult =
-        serde_json::from_str(&receipt.result).map_err(|_| workflow::unverified())?;
-    let evidence: UpdateEvidence =
-        serde_json::from_str(&receipt.workflow_evidence).map_err(|_| workflow::unverified())?;
+    if receipt.kind != KIND || receipt.actor_ref != actor {
+        return Err(workflow::unverified());
+    }
+    let result = receipt.decode_result::<UpdateResult>();
+    let evidence = receipt.decode_evidence::<UpdateEvidence>();
+    if result
+        .as_ref()
+        .is_ok_and(|r| r.area_id != area || r.issue_id != issue)
+        || evidence
+            .as_ref()
+            .is_ok_and(|e| e.area_id != area || e.issue_id != issue)
+    {
+        return Err(workflow::unverified());
+    }
+    let (result, evidence) = (result?, evidence?);
     let scope = Scope {
         workspace: &snapshot.workspace_id,
         actor,
         area,
         issue,
     };
-    if receipt.kind != KIND
-        || receipt.actor_ref != actor
-        || result.version != 1
-        || result.area_id != area
-        || result.issue_id != issue
+    if result.version != 1
         || !is_uuid_v7(&result.issue_revision)
         || result.fields.is_empty()
         || !result
@@ -573,16 +593,18 @@ pub(in crate::dolt) fn check_scope(
             .all(|pair| (pair[0] as usize) < pair[1] as usize)
         || evidence.authorization_ref != receipt.authorization_ref
     {
-        return Err(workflow::unverified());
+        return Err(pending_commit_uncertain());
     }
-    let created = workflow::parse_time(&receipt.created_at).ok_or_else(workflow::unverified)?;
-    scope.verify(
-        &evidence,
-        request,
-        &receipt.fingerprint,
-        &evidence.expected_issue_revision,
-        created,
-    )?;
+    let created = workflow::parse_time(&receipt.created_at).ok_or_else(pending_commit_uncertain)?;
+    scope
+        .verify(
+            &evidence,
+            request,
+            &receipt.fingerprint,
+            &evidence.expected_issue_revision,
+            created,
+        )
+        .map_err(|_| pending_commit_uncertain())?;
     Ok(ScopedUpdate {
         result,
         expected: evidence.expected_issue_revision,

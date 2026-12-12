@@ -55,7 +55,10 @@ pub(super) fn resolve(root: &ArgMatches) -> Result<Option<AgentRole>, &'static s
 impl AgentRole {
     pub(crate) fn permits(self, command: &Command) -> bool {
         match command {
-            Command::ProjectRead(_)
+            // Local files confer no write authority. A mixed batch is checked
+            // at each typed request before its preview or execution.
+            Command::Draft(_)
+            | Command::ProjectRead(_)
             | Command::Issue(
                 IssueCommand::List(_)
                 | IssueCommand::Show(_)
@@ -114,7 +117,7 @@ impl AgentRole {
         self == Self::Queen
     }
 
-    fn issue_write(self) -> bool {
+    pub(crate) fn issue_write(self) -> bool {
         self != Self::Drone
     }
 }

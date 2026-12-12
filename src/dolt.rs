@@ -17,6 +17,8 @@ pub(crate) use conversation::archive as conversation_archive;
 pub(crate) mod directive;
 #[cfg(any(test, target_os = "linux"))]
 mod directive_receipt;
+#[cfg(target_os = "linux")]
+pub(crate) mod draft;
 mod graph;
 mod issue;
 pub(crate) mod issue_create;

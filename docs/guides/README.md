@@ -6,6 +6,7 @@ description: "Choose Hive installation, workspace workflows, product-specific ve
 
 - [Install the CLI](install-cli.md) on Ubuntu WSL2.
 - [Get started with Hive](getting-started.md) in an explicitly selected workspace.
+- [Worktree drafts](worktree-drafts.md) for local Issue and Artifact editing, review and retries.
 - [WSL2 runbook](wsl2.md) for installed runtime verification and restore.
 - [Trial readiness](trial-readiness.md) for a read-only assessment before setup or work.
 - [CLI verification](cli-verification.md) for product-specific checks against isolated synthetic workspaces.

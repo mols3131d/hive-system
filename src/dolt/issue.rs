@@ -48,19 +48,19 @@ pub(super) struct IssueDetail {
     pub(super) area_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) parent_id: Option<String>,
-    title: String,
+    pub(super) title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    body: Option<String>,
+    pub(super) body: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    acceptance_criteria: Option<String>,
+    pub(super) acceptance_criteria: Option<String>,
     #[serde(rename = "type")]
-    kind: String,
-    status: String,
+    pub(super) kind: String,
+    pub(super) status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     priority: Option<i8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) hold_reason: Option<String>,
-    revision: String,
+    pub(super) revision: String,
     created_at: String,
     updated_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
