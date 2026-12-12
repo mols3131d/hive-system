@@ -1,0 +1,455 @@
+//! The fixture prepares and removes the runtime. Only the observation under
+//! test must be read-only. All invocations use a fresh process and isolated XDG.
+use super::*;
+
+const CHECKS: [&str; 8] = [
+    "selection",
+    "runtime",
+    "pending",
+    "working_set",
+    "validation",
+    "context",
+    "issue_ready",
+    "stability",
+];
+const ACTOR: &str = "private-actor-canary";
+
+fn args<'a>(
+    device: &'a Device,
+    root: &'a Path,
+    id: &'a str,
+    policy: &'a Path,
+    assets: &'a str,
+) -> Vec<&'a str> {
+    vec![
+        "workspace",
+        "readiness",
+        "--work-root",
+        path(&device.repo),
+        "--workspace",
+        path(root),
+        "--workspace-id",
+        id,
+        "--area",
+        AREA,
+        "--project",
+        PROJECT,
+        "--issue",
+        ISSUE,
+        "--policy-root",
+        path(policy),
+        "--asset-commit",
+        assets,
+        "--actor",
+        ACTOR,
+        "--role",
+        "overlord",
+    ]
+}
+
+fn replace<'a>(args: &[&'a str], flag: &str, value: &'a str) -> Vec<&'a str> {
+    let mut copy = args.to_vec();
+    let position = copy.iter().position(|arg| *arg == flag).unwrap();
+    copy[position + 1] = value;
+    copy
+}
+
+fn check(report: &Value, status: &str, stopped: Option<&str>) {
+    assert_eq!(report["phase"], "before_work");
+    assert_eq!(report["local_only"], true);
+    assert_eq!(report["status"], status, "{report}");
+    assert!(report["observed_at"].as_str().unwrap().ends_with('Z'));
+    let checks = report["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), CHECKS.len());
+    let mut reached = true;
+    for (row, name) in checks.iter().zip(CHECKS) {
+        assert_eq!(row["check"], name);
+        let expected = if stopped == Some(name) {
+            reached = false;
+            status
+        } else if reached {
+            "pass"
+        } else {
+            "unverified"
+        };
+        assert_eq!(row["status"], expected, "{report}");
+        for field in ["expected", "observed", "source", "next_action"] {
+            assert!(!row[field].as_str().unwrap().is_empty());
+        }
+    }
+    assert_eq!(reached, status == "pass");
+}
+
+#[test]
+fn readiness_rejects_missing_assertions_and_agent_roles_before_selection() {
+    let fixture = Fixture::new();
+    let root = fixture.dir("private-root-canary");
+    let mut values = vec![
+        "workspace",
+        "readiness",
+        "--workspace",
+        path(&root),
+        "--workspace-id",
+        REQUEST,
+        "--project",
+        PROJECT,
+        "--area",
+        AREA,
+        "--actor",
+        ACTOR,
+        "--role",
+        "drone",
+        "--issue",
+        ISSUE,
+        "--policy-root",
+        path(&root),
+        "--asset-commit",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    ];
+    let command = || {
+        let mut command = Command::new(
+            std::env::var_os("HIVE_RUNTIME_TEST_BIN")
+                .unwrap_or_else(|| env!("CARGO_BIN_EXE_hive").into()),
+        );
+        command
+            .env_clear()
+            .current_dir(&fixture.0)
+            .env("HOME", &fixture.0)
+            .env("XDG_CONFIG_HOME", &fixture.0);
+        command
+    };
+    let verify = |extra: &[&str], args: &[&str], exit, code| {
+        let output = command()
+            .arg("--json")
+            .args(extra)
+            .args(args)
+            .output()
+            .unwrap();
+        let result = response(output, exit);
+        assert_eq!(result["error"]["code"], code);
+        assert!(!result.to_string().contains("canary"));
+    };
+    verify(&[], &values, 2, "INVALID_ARGUMENT");
+    values.extend(["--work-root", path(&fixture.0)]);
+    let output = command().arg("--json").args(&values).output().unwrap();
+    let missing = response(output, 2);
+    check(&missing["context"], "blocked", Some("selection"));
+    assert!(!missing.to_string().contains("canary"));
+    for role in [
+        &["--agent"][..],
+        &["--agent", "--agent-role", "queen"],
+        &["--agent", "--agent-role", "overlord"],
+    ] {
+        verify(role, &values, 6, "UNAUTHORIZED");
+    }
+    for extra in [
+        &["--invocation-id", REQUEST],
+        &["--include-artifact", ISSUE],
+        &["--report", "old.json"],
+    ] {
+        verify(&[], &[&values[..], extra].concat(), 2, "INVALID_ARGUMENT");
+    }
+    assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, the policy commit, Git, local TCP and Linux pidfds"]
+fn readiness_checks_each_launch_and_only_the_intended_work() {
+    let seed = format!(
+        "INSERT INTO project_issues VALUES ('{PROJECT}', '{ISSUE}');
+         UPDATE issues SET title='Private canary {ABSENT}', body='private-body-canary';
+         INSERT INTO issues (id, number, area_id, title, type, status, revision, hold_reason, created_at, updated_at)
+         VALUES ('{OTHER_AREA}', 2, '{AREA}', 'Held', 'task', 'todo', '{REV}', 'private-hold-canary', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6)),
+                ('{PARENT}', 3, '{AREA}', 'Outside Project', 'task', 'todo', '{REV}', NULL, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6));
+         INSERT INTO project_issues VALUES ('{PROJECT}', '{OTHER_AREA}');
+         UPDATE workspace_counters SET next_value=4 WHERE name='issue_number';"
+    );
+    record_handoff::fixture(&seed, |device, root, policy, port| {
+        let config = || {
+            device.hive(
+                &device.repo,
+                &["config", "show", "--scope", "work-root", "--verify-runtime"],
+                0,
+            )
+        };
+        let before = config();
+        let id = before["data"]["workspace_id"].as_str().unwrap();
+        let assets = String::from_utf8(checked(
+            device
+                .command(&device.git, &root.join("assets"))
+                .args(["rev-parse", "HEAD"]),
+        ))
+        .unwrap();
+        let args = args(device, root, id, policy, assets.trim());
+        let state = device.fixture.0.join("state/hive/v2/workspaces").join(id);
+        let guard = state.join("lock");
+        let pending = state.join("pending-request.json");
+        let contents = || {
+            (
+                tree(&device.repo),
+                tree(&device.fixture.0.join("config")),
+                ["active-root.json", "server.json", "lock"].map(|name| {
+                    let metadata = fs::metadata(state.join(name)).unwrap();
+                    (metadata.ino(), metadata.len(), metadata.modified().unwrap())
+                }),
+                tree(&root.join("assets")),
+            )
+        };
+        let private = |text: &str| {
+            for value in [
+                "canary",
+                AREA,
+                PROJECT,
+                ISSUE,
+                ABSENT,
+                id,
+                assets.trim(),
+                path(&device.fixture.0),
+                path(policy),
+                before["data"]["dolt_commit"].as_str().unwrap(),
+            ] {
+                assert!(!text.contains(value), "Private output");
+            }
+        };
+        let observe = |request: &[&str], exit, status: &str, stopped: Option<&str>| {
+            let result = device.hive(&device.repo, request, exit);
+            assert_eq!(result["command"], "workspace readiness");
+            private(&result.to_string());
+            check(
+                &result[if exit == 0 { "data" } else { "context" }],
+                status,
+                stopped,
+            );
+            result
+        };
+        let start = contents();
+        let first = observe(&args, 0, "pass", None);
+        let text = device
+            .command(&device.binary, &device.repo)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(text.status.success() && text.stderr.is_empty());
+        let text = String::from_utf8(text.stdout).unwrap();
+        private(&text);
+        assert!(text.contains("local_only") && text.contains("issue_ready"));
+        let failed = replace(&args, "--project", ABSENT);
+        let text = device
+            .command(&device.binary, &device.repo)
+            .args(&failed)
+            .output()
+            .unwrap();
+        assert!(!text.status.success() && text.stdout.is_empty());
+        let text = String::from_utf8(text.stderr).unwrap();
+        private(&text);
+        assert!(text.contains("fail at selection") && text.contains("unverified"));
+        for (flag, value) in [
+            ("--workspace-id", ABSENT),
+            ("--workspace", path(&device.repo)),
+            ("--area", ABSENT),
+            ("--project", ABSENT),
+            ("--issue", "#1"),
+        ] {
+            observe(&replace(&args, flag, value), 2, "fail", Some("selection"));
+        }
+        observe(
+            &replace(&args, "--issue", ABSENT),
+            3,
+            "fail",
+            Some("context"),
+        );
+        observe(
+            &replace(&args, "--issue", PARENT),
+            2,
+            "fail",
+            Some("context"),
+        );
+        observe(
+            &replace(&args, "--issue", OTHER_AREA),
+            4,
+            "blocked",
+            Some("issue_ready"),
+        );
+        observe(
+            &replace(&args, "--policy-root", path(&device.repo)),
+            4,
+            "fail",
+            Some("context"),
+        );
+        observe(
+            &[&args[..], &["--port", "1"]].concat(),
+            7,
+            "unverified",
+            Some("runtime"),
+        );
+        let evidence = device.fixture.0.join("receipt.json");
+        fs::write(
+            &evidence,
+            r#"{"version":1,"handoff":{"id":"private-body-canary"}}"#,
+        )
+        .unwrap();
+        observe(
+            &[&args[..], &["--evidence-file", path(&evidence)]].concat(),
+            7,
+            "unverified",
+            Some("context"),
+        );
+        let untracked = root.join("assets/private-asset-canary");
+        fs::write(&untracked, "private-asset-canary").unwrap();
+        observe(&args, 5, "fail", Some("context"));
+        fs::remove_file(untracked).unwrap();
+        let lock = fs::File::open(&guard).unwrap();
+        // SAFETY: The descriptor remains open during this contention test.
+        assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+        observe(&args, 5, "unverified", Some("runtime"));
+        drop(lock);
+        assert_eq!(start, contents());
+        fs::write(&pending, "private-pending-canary").unwrap();
+        let blocked = device.hive(&device.repo, &args, 4);
+        assert_eq!(
+            fs::read_to_string(&pending).unwrap(),
+            "private-pending-canary"
+        );
+        fs::remove_file(&pending).unwrap();
+        private(&blocked.to_string());
+        check(&blocked["context"], "blocked", Some("pending"));
+        interrupt_observation(device, &args, &state);
+        assert_eq!(before, config());
+        assert_eq!(start, contents());
+
+        device.hive(
+            &device.repo,
+            &["workspace", "stop", "--workspace", path(root)],
+            0,
+        );
+        observe(&args, 7, "unverified", Some("runtime"));
+        device.hive(
+            &device.repo,
+            &[
+                "workspace",
+                "start",
+                "--workspace",
+                path(root),
+                "--dolt-bin",
+                path(&device.dolt),
+                "--port",
+                port,
+            ],
+            0,
+        );
+        assert_eq!(before, config());
+        let current = observe(&args, 0, "pass", None);
+        assert_ne!(first["data"]["observed_at"], current["data"]["observed_at"]);
+        assert_eq!(first["data"]["checks"], current["data"]["checks"]);
+        assert!(!pending.exists());
+
+        // A separate offline fixture operation leaves both staged and
+        // unstaged changes. The observation must refuse and preserve them.
+        device.hive(
+            &device.repo,
+            &["workspace", "stop", "--workspace", path(root)],
+            0,
+        );
+        device.sql(
+            root,
+            "UPDATE issues SET title='Staged canary' WHERE number=1;
+            CALL DOLT_ADD('issues'); UPDATE issues SET title='Working canary' WHERE number=1;",
+        );
+        device.hive(
+            &device.repo,
+            &[
+                "workspace",
+                "start",
+                "--workspace",
+                path(root),
+                "--dolt-bin",
+                path(&device.dolt),
+                "--port",
+                port,
+            ],
+            0,
+        );
+        for _ in 0..2 {
+            observe(&args, 5, "fail", Some("working_set"));
+        }
+        assert_eq!(before, config());
+    });
+}
+
+// Pause the test process during policy verification and change only the
+// disposable fixture. A missing launch record must discard provisional passes.
+fn interrupt_observation(device: &Device, args: &[&str], state: &Path) {
+    let barrier = device.fixture.dir("barrier");
+    let wrapper = barrier.join("git");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+if [ ! -e "$GATE/release" ]; then
+  : > "$GATE/entered"
+  n=0
+  while [ ! -e "$GATE/release" ]; do
+    n=$((n + 1))
+    [ "$n" -lt 1500 ] || exit 1
+    /bin/sleep 0.02
+  done
+fi
+exec "$REAL_GIT" "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut child = device
+        .command(&device.binary, &device.repo)
+        .env("PATH", &barrier)
+        .env("GATE", &barrier)
+        .env("REAL_GIT", &device.git)
+        .arg("--json")
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !barrier.join("entered").exists() {
+        assert!(child.try_wait().unwrap().is_none() && Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    let lock = fs::File::open(state.join("lock")).unwrap();
+    // SAFETY: The descriptor is live. The shared guard must reject exclusive access.
+    assert_ne!(
+        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    let record = state.join("server.json");
+    let saved = barrier.join("saved");
+    fs::rename(&record, &saved).unwrap();
+    fs::write(barrier.join("release"), "").unwrap();
+    let output = child.wait_with_output().unwrap();
+    fs::rename(&saved, &record).unwrap();
+    let result = response(output, 7);
+    check(&result["context"], "unverified", Some("runtime"));
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, the policy commit, Git, local TCP and Linux pidfds"]
+fn readiness_fails_closed_on_committed_validation_errors() {
+    record_handoff::fixture(
+        "UPDATE workspace_counters SET next_value=1 WHERE name='issue_number';",
+        |device, root, policy, _| {
+            let configured =
+                device.hive(&device.repo, &["config", "show", "--scope", "work-root"], 0);
+            let id = configured["data"]["workspace_id"].as_str().unwrap();
+            let request = args(
+                device,
+                root,
+                id,
+                policy,
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            );
+            let result = device.hive(&device.repo, &request, 4);
+            check(&result["context"], "fail", Some("validation"));
+            assert!(result["error"]["details"].is_null());
+        },
+    );
+}

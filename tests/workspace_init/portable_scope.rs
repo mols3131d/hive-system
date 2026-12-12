@@ -945,5 +945,7 @@ fn portable_scope_installed_worktree_and_inactive_restore() {
 
 #[path = "project_slug.rs"]
 mod project_slug;
+#[path = "readiness.rs"]
+mod readiness;
 #[path = "record_handoff.rs"]
 mod record_handoff;

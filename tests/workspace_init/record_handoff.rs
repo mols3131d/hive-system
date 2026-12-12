@@ -525,7 +525,7 @@ fn resume(session: Session<'_>) -> Value {
     latest
 }
 
-fn fixture(extra: &str, exercise: impl FnOnce(&Device, &Path, &Path, &str)) {
+pub(super) fn fixture(extra: &str, exercise: impl FnOnce(&Device, &Path, &Path, &str)) {
     let device = Device::new("work");
     let root = device.fixture.dir("workspace");
     let workspace = init(&device, &root);
