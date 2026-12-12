@@ -58,7 +58,7 @@ If interrupted, preview refuses a pending writer and never runs recovery. Retry 
 
 ### Carry a review through an Issue
 
-Repeat the preview and explicit decision separately for each row below. Use a fresh request ID for each change. Use either the same registered workspace and explicit selectors or a [saved work root](#select-a-work-root). Read each input file locally before deciding. Preview identifies exact bytes with SHA-256 and omits the body. A line-ending change requires a new review. Treat content digests as private too.
+Repeat the preview and explicit decision separately for each row below. Use a fresh request ID for each change. Use either the same registered workspace and explicit selectors or a [saved work root](#select-a-work-root). Run configured calls inside that work root, even when passing `--work-root`. Read each input file locally before deciding. Preview identifies exact bytes with SHA-256 and omits the body. A line-ending change requires a new review. Treat content digests as private too.
 
 | Command | Inputs to verify |
 | --- | --- |
@@ -66,11 +66,15 @@ Repeat the preview and explicit decision separately for each row below. Use a fr
 | `issue update` | Exact Issue revision and edits, including `--acceptance-file` before selection. |
 | `issue select` | Backlog Issue with criteria and the revision returned by the update. |
 | `project add-issue` | Project, Issue, owning Area and both `--if-match ID=REV` pairs. Keep the new Issue revision from `data.result.membership.issue_revision`. |
+| `artifact create` | Kind, title and Markdown file. To share a brief or result, use the direct Area and its latest revision. Retain the returned Artifact ID, Artifact revision and new Area revision. |
+| `artifact update` | Artifact ID and revision, matching direct Area if linked, and replacement file. Links remain unchanged. |
 | `issue claim` | Exact todo Issue revision and execution holder. Retain the returned Claim ID. |
 | `issue note` | Active Claim, holder as actor, kind and file. Record progress and handoff separately, advancing the Issue revision each time. |
 | `issue release` | Stopped Claim, holder as actor, stop proof and reason. Replacement execution needs a fresh Claim. |
 | `issue submit` | Stopped Claim, holder as actor, stop proof, result file and distinct result evidence reference. Retain the submission transition ID. |
 | `issue accept` | Submission ID, current review revision, independent outcome file and any cancelled child acknowledgements. |
+
+Each Artifact publication needs its own decision. For delegated creation, continue to supply the saved reference via `--evidence-file` and current `--delegation-source` separately. Inline decisions cannot use a delegation source.
 
 Use `data.result.issue_revision` after each Issue write. For example, preview a handoff after progress with the latest revision.
 

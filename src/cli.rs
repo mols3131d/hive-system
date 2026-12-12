@@ -386,11 +386,10 @@ pub(crate) struct ArtifactCreateArgs {
     pub(crate) actor: String,
     #[arg(long)]
     pub(crate) request_id: String,
-    /// Request-bound operator decision, or a saved reference with --delegation-source.
-    #[arg(long)]
-    pub(crate) evidence_file: PathBuf,
-    /// Operator-selected local file holding the current direct-Area delegation.
-    #[arg(long)]
+    #[command(flatten)]
+    pub(crate) review: Box<WriteReview>,
+    /// Current direct-Area delegation. Requires its saved --evidence-file reference.
+    #[arg(long, requires = "evidence_file", conflicts_with_all = ["preview", "decision"])]
     pub(crate) delegation_source: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) target: DoltTargetArgs,
@@ -414,9 +413,8 @@ pub(crate) struct ArtifactUpdateArgs {
     pub(crate) actor: String,
     #[arg(long)]
     pub(crate) request_id: String,
-    /// Current request-bound operator decision.
-    #[arg(long)]
-    pub(crate) evidence_file: PathBuf,
+    #[command(flatten)]
+    pub(crate) review: Box<WriteReview>,
     #[command(flatten)]
     pub(crate) target: DoltTargetArgs,
 }

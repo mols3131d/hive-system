@@ -62,12 +62,15 @@ impl AgentRole {
                 | IssueCommand::Ready(_)
                 | IssueCommand::Blocked(_),
             )
-            | Command::DoltArtifact(
-                DoltArtifactCommand::List(_)
-                | DoltArtifactCommand::Show(_)
-                | DoltArtifactCommand::Create(_)
-                | DoltArtifactCommand::Update(_),
-            ) => true,
+            | Command::DoltArtifact(DoltArtifactCommand::List(_) | DoltArtifactCommand::Show(_)) => {
+                true
+            }
+            Command::DoltArtifact(DoltArtifactCommand::Create(args)) => {
+                args.review.decision.is_none()
+            }
+            Command::DoltArtifact(DoltArtifactCommand::Update(args)) => {
+                args.review.decision.is_none()
+            }
             Command::ProjectWrite(ProjectWrite::Create(args)) => {
                 self.project_write() && args.review.decision.is_none()
             }

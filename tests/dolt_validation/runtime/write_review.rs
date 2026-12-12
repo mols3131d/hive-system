@@ -511,6 +511,30 @@ fn installed_write_review_follows_trial_from_backlog_through_independent_accepta
     changed[5] = &other;
     trial.allow(&changed, &preview, "operator", 7);
     let joined = trial.allow(&valid, &preview, "operator", 0);
+    let brief = trial.publish_artifact(&area, 113, "planner", "Work brief", "Synthetic brief");
+    let brief_id = brief["artifact_id"].as_str().unwrap();
+    fs::write(&file, "Revised brief").unwrap();
+    let update = trial.confirm(&[
+        "artifact",
+        "update",
+        brief_id,
+        "--area",
+        area_id,
+        "--if-match",
+        &format!(
+            "{brief_id}={}",
+            brief["artifact_revision"].as_str().unwrap()
+        ),
+        "--actor",
+        "planner",
+        "--request-id",
+        &id(114),
+        "--file",
+        "input.md",
+    ]);
+    assert_ne!(update["artifact_revision"], brief["artifact_revision"]);
+    trial.read_artifact(brief_id, area_id, "Revised brief");
+
     let first = trial.confirm(&[
         "issue",
         "claim",
@@ -605,7 +629,8 @@ fn installed_write_review_follows_trial_from_backlog_through_independent_accepta
         &expected(issue_id, &released),
     ]);
     assert_ne!(second["claim_id"], claim);
-    fs::write(&file, "Private result body").unwrap();
+    let result = trial.publish_artifact(&brief, 115, "second", "Report", "Private result body");
+    let result_id = result["artifact_id"].as_str().unwrap();
     let submitted = trial.confirm(&[
         "issue",
         "submit",
@@ -625,7 +650,7 @@ fn installed_write_review_follows_trial_from_backlog_through_independent_accepta
         "--stopped-at",
         &observed_now(),
         "--evidence",
-        "result",
+        result_id,
         "--file",
         "input.md",
         "--request-id",
@@ -690,6 +715,88 @@ fn installed_write_review_follows_trial_from_backlog_through_independent_accepta
     ).unwrap().unwrap();
     assert_eq!(
         result,
-        ("done".into(), "reviewer".into(), criteria.into(), 0, 2, 13)
+        ("done".into(), "reviewer".into(), criteria.into(), 0, 2, 16)
     );
+}
+
+impl Trial {
+    fn publish_artifact(
+        &self,
+        area: &Value,
+        number: u32,
+        actor: &str,
+        title: &str,
+        body: &str,
+    ) -> Value {
+        let area_id = area["area_id"].as_str().unwrap();
+        let expected = format!("{area_id}={}", area["area_revision"].as_str().unwrap());
+        let path = self.fixture.root.join("work/input.md");
+        fs::write(&path, body).unwrap();
+        let request = id(number);
+        let args = [
+            "artifact",
+            "create",
+            "--work-root",
+            ".",
+            "--kind",
+            "report",
+            "--title",
+            title,
+            "--if-match",
+            &expected,
+            "--file",
+            "input.md",
+            "--actor",
+            actor,
+            "--request-id",
+            &request,
+        ];
+        let preview = self.preview(&args);
+        assert_eq!(preview["request"]["binding"]["area_id"], area_id);
+        assert!(!preview.to_string().contains(body));
+        self.run(
+            &[
+                &args[..],
+                &["--preview", "--delegation-source", "unavailable"],
+            ]
+            .concat(),
+            2,
+        );
+        self.run(
+            &[
+                &["--agent"][..],
+                &args,
+                &[
+                    "--decision",
+                    "allow",
+                    "--review-id",
+                    preview["review_id"].as_str().unwrap(),
+                ],
+            ]
+            .concat(),
+            6,
+        );
+        fs::write(&path, format!("{body} ")).unwrap();
+        self.allow(&args, &preview, "operator", 7);
+        fs::write(&path, body).unwrap();
+        let result = self.allow(&args, &preview, "operator", 0);
+        assert_ne!(result["area_revision"], area["area_revision"]);
+        self.read_artifact(result["artifact_id"].as_str().unwrap(), area_id, body);
+        result
+    }
+
+    fn read_artifact(&self, artifact: &str, area: &str, body: &str) {
+        let result = self.run(
+            &[
+                "--agent",
+                "artifact",
+                "show",
+                artifact,
+                "--scope",
+                &format!("area:{area}"),
+            ],
+            0,
+        );
+        assert_eq!(result["data"]["artifact"]["body"], body);
+    }
 }
