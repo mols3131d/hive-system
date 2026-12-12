@@ -29,7 +29,7 @@ The orchestrator and agent development environment (ADE) coordinate execution an
 - Keep Hive records and harness assets outside external projects by default. Using Hive to manage personal work must not require a project to adopt Hive, install its tooling, or change its repository.
 - Use one authoritative local Dolt database per workspace for structured collaboration records and their revision history, with Git-tracked Markdown for `SOUL.md`. Give each Issue one owning Area in a recursive hierarchy, allow purpose-based Projects across Areas, and confirm Issue number allocation and exclusive Claims against the selected workspace authority.
 - Minimize repeated parameters through explicit configuration and optional local bindings. Reuse existing per-repository Git identity and authentication for Git assets.
-- Deliver an independent Rust CLI and Hive Skill for repeatable, safe workspace operations, using host-native orchestration rather than a competing orchestration engine.
+- Provide an independent Rust CLI that people and agents can use directly for repeatable, safe workspace operations with host-native orchestration.
 - Separate reusable system software and policies from user collaboration data. Use synthetic fixtures; no private workspace contents or history belong in the public system.
 
 ## Non-goals

@@ -4,7 +4,7 @@ description: "Follow to create, resume, review or deliver a Hive work bundle and
 
 # Get started with Hive
 
-Choose the Hive data workspace and its reviewed policy revision independently of the project you are editing. Keep the CLI, data and optional agent assets in explicitly authorized local destinations outside external projects.
+Choose the Hive data workspace and its reviewed policy revision independently of the project you are editing. Keep the CLI and data in explicitly authorized local destinations outside external projects.
 
 ## Install the CLI
 
@@ -20,9 +20,9 @@ cargo install --locked --path . --root /absolute/path/to/hive-install
 /absolute/path/to/hive-install/bin/hive workspace doctor --help
 ```
 
-Record the reviewed source revision with the binary version. Use the installed executable by absolute path or through a user-selected `PATH`. Installation and workspace initialization, registration and runtime start are separate actions. Use the [bootstrap procedure](cli-verification.md#dolt-workspace-initialization) only for an explicitly authorized new workspace. The [v2 Skill](../../agents-configs/README.md#install-the-skill) is optional and uses the same CLI.
+Record the reviewed source revision with the binary version. Use the installed executable by absolute path or through a user-selected `PATH`. Installation and workspace initialization, registration and runtime start are separate actions. Use the [bootstrap procedure](cli-verification.md#dolt-workspace-initialization) only for an explicitly authorized new workspace.
 
-For Codex sessions, follow the [consumer setup and native discovery steps](codex-cli.md), including the optional Bash reader helper for repeated scoped reads.
+People and agents can use the installed CLI directly. See [Using Hive with Codex](codex-cli.md) for a scoped agent handoff. Existing users can [remove a previously installed Hive workflow Skill](../../agents-configs/README.md).
 
 ## Review one write as an operator
 
