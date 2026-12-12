@@ -313,9 +313,12 @@ Supply nonsecret references. Hive checks current declarations, applicable Direct
 
 ### Resume from the work root and Issue
 
-Start a fresh process with the installed CLI, the selected `work_root` and an authorized `issue` (UUID or quoted `'#42'`). Obtain current authority separately. The operator runs Context and receipt inspection. Agent calls remain restricted, including calls marked Queen or Overlord. Check every exit status and JSON result before continuing.
+Start a fresh process with the installed CLI, the absolute `work_root` and an authorized `issue` (UUID or quoted `'#42'`). Run inside that root. Even with `--work-root`, invoking from outside it returns `INVALID_CONFIG`. Check every exit status and JSON result before continuing.
+
+Ask the workspace owner through a trusted channel to identify the approved operator or host source for this Issue. Confirm the current actor, role and permitted scope there. Request a fresh declaration and its local file path from that source for each exact read below using the IDs discovered in this process. Hive has no default declaration registry. If the source or its current authority cannot be verified, stop. Never reuse a previous session's files, IDs or receipts as authority. Only the operator runs Context and receipt inspection, even for Queen or Overlord work.
 
 ```sh
+cd "$work_root" || exit 1
 hive --json --work-root "$work_root" config show --scope work-root --verify-runtime
 hive --json --work-root "$work_root" issue show "$issue"
 ```
