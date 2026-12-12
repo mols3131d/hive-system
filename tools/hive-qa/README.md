@@ -25,6 +25,9 @@ node --experimental-ffi tools/hive-qa/hive-wsl-qa.ts --help
 npm run test:hive-qa
 ```
 
+Follow the [handoff rehearsal](HANDOFF.md) for a CLI-only exercise and the
+separate Codex observations.
+
 ## Start a change
 
 Read the [WSL2 QA contract](../../docs/guides/wsl2.md#run-independent-local-cli-qa)

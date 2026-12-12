@@ -196,3 +196,115 @@ test("only the opted-in manual Hive process receives diagnostics", async () => {
     reader,
   ]);
 });
+
+test("handoff proof rejects body fragments in both streams and ambiguous order", async (t) => {
+  const { checkedOutput, requireOrder } = await import("./handoff-evidence.ts");
+  const dir = fs.mkdtempSync(join(tmpdir(), "handoff-evidence-"));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  const write = (suffix: string, body: string) =>
+    fs.writeFileSync(join(dir, `01-probe.${suffix}`), body);
+  const check = () =>
+    checkedOutput(dir, "probe", ["batch-canary", "sample-canary"]);
+  write("command.json", "{}");
+  write("exit", "6\n");
+  write("stderr", "");
+  write(
+    "stdout",
+    JSON.stringify({ error: { code: "UNAUTHORIZED", message: "denied" } }),
+  );
+  assert.equal(check().exit, "6\n");
+  write("stderr", "sample-canary");
+  assert.throws(check, /Unexpected body disclosure/);
+  write("stderr", "");
+  write(
+    "stdout",
+    JSON.stringify({
+      error: { code: "UNAUTHORIZED", message: "denied batch-canary" },
+    }),
+  );
+  assert.throws(check, /Unexpected body disclosure/);
+  requireOrder(1n, 2n, 3n);
+  assert.throws(() => requireOrder(1n, 3n, 2n), /order/);
+  assert.throws(() => requireOrder(1n, 2n, 2n), /order/);
+});
+
+test("handoff summaries require the complete original phase and exits", async (t) => {
+  const { phaseEvidence, readPhase } = await import("./handoff-evidence.ts");
+  const root = fs.mkdtempSync(join(tmpdir(), "handoff-phases-"));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  for (const [phase, step] of [
+    ["start", "assigned"],
+    ["record", "claim"],
+    ["resume", "context"],
+  ]) {
+    const dir = join(root, phase);
+    fs.mkdirSync(dir);
+    const write = (file: string, value: string) =>
+      fs.writeFileSync(join(dir, file), value);
+    const steps = phase === "resume" ? ["missing-declaration", step] : [step];
+    for (const [index, name] of steps.entries()) {
+      const prefix = `0${index + 1}-${name}.`;
+      write(`${prefix}command.json`, '{"argv":["hive"]}');
+      write(`${prefix}stdout`, "{}");
+      write(`${prefix}stderr`, "");
+      write(`${prefix}exit`, name === "missing-declaration" ? "7\n" : "0\n");
+    }
+    const { proof } = phaseEvidence(dir, phase, steps.length);
+    write("result.json", JSON.stringify({ host: "unverified", proof }));
+    const check = () => readPhase(dir, phase);
+    assert.equal(check().result.proof.phase, phase);
+    assert.throws(() => readPhase(dir, "other"));
+    if (phase === "resume") {
+      write("01-missing-declaration.exit", "0\n");
+      assert.throws(check);
+      write("01-missing-declaration.exit", "7\n");
+      fs.unlinkSync(join(dir, "02-context.stdout"));
+    } else {
+      write(`01-${step}.command.json`, '{"argv":["other"]}');
+      assert.throws(check);
+      for (const file of fs.readdirSync(dir))
+        if (file !== "result.json") fs.unlinkSync(join(dir, file));
+    }
+    assert.throws(check);
+  }
+});
+
+test("handoff Issue reads require exact membership, scope and current state", async () => {
+  const { checkIssue } = await import("./handoff-evidence.ts");
+  const brief = {
+    workspace_id: "workspace",
+    db_commit: "current",
+    area_id: "area",
+    project_id: "project",
+    issue_id: "issue",
+    revision: "revision",
+  };
+  const context = {
+    workspace_id: "workspace",
+    db_commit: "current",
+    scope: "issue",
+  };
+  const issue = {
+    id: "issue",
+    area_id: "area",
+    revision: "revision",
+    status: "todo",
+  };
+  const projects = { items: ["project"], truncated: false };
+  const data = { issue, projects };
+  checkIssue({ context, data }, brief);
+  for (const change of [
+    { projects: { ...projects, items: ["other"] } },
+    { projects: { ...projects, items: ["project", "other"] } },
+    { projects: { ...projects, truncated: true } },
+    { issue: { ...issue, status: "closed" } },
+    { issue: { ...issue, revision: "stale" } },
+    { claim_id: "occupied" },
+  ])
+    assert.throws(() =>
+      checkIssue({ context, data: { ...data, ...change } }, brief),
+    );
+  assert.throws(() =>
+    checkIssue({ context: { ...context, scope: "project" }, data }, brief),
+  );
+});

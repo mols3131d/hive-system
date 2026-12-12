@@ -268,7 +268,7 @@ node --experimental-ffi "$qa" --workspaces-root "$base" --sandbox first-brief hi
   artifact show "$artifact_id" --scope "area:$area_id"
 ```
 
-The bridge supplies the fixture connection and invokes the selected Hive agent role. It cannot authorize a write. Follow [the Artifact brief procedure](getting-started.md#publish-a-work-brief-and-assign-the-drone) to get approval for the Overlord's exact Markdown bytes and request. An ordinary WSL run alone cannot verify the Orca session's PID and socket access.
+The bridge supplies the fixture connection and invokes the selected Hive agent role. It cannot authorize a write. Follow [the Artifact brief procedure](getting-started.md#publish-a-work-brief-and-assign-the-drone) to get approval for the Overlord's exact Markdown bytes and request. Omit the bridge role for the default Drone. Verify the assigned agent session's PID and socket access separately. The [handoff rehearsal](../../tools/hive-qa/HANDOFF.md) distinguishes CLI evidence from observed host behavior.
 
 `run` leaves a started fixture available. `stop` requires Hive's PID-verified exit. Each command writes private evidence under `evidence/`, with original CLI stdout, stderr and exit status and the nonsecret invocation details. Keep this directory private and inspect or redact the files before sharing them. After a verified stop, `clean` removes the selected sandbox's generated work and runtime data and retains its executables, `.env` and evidence. Incomplete initialization, boot changes with an active launch, unverifiable runtimes and pending writes preserve local state for inspection. Rerun with a new name if the previous fixture needs investigation.
 

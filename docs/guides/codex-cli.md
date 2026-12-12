@@ -41,6 +41,8 @@ For a Drone, use the following reads through the approved host binding inside th
 
 Compare the actual workspace, scope, Issue revision, Claim state and next action with the assignment. Stop at inspection. Continuing execution requires the [ownership checks](cli-verification.md#verify-execution-ownership) and a fresh Claim for a replacement execution. A saved host session cannot demonstrate recovery from Hive records. Record the host version, loaded sources, actual invocation and observed behavior separately from the CLI checks. [Harness verification](../DEVELOPMENT.md#agent-assets)
 
+For a disposable trial, follow the [handoff rehearsal](../../tools/hive-qa/HANDOFF.md#observe-two-codex-sessions). It compares the installed CLI calls with the approved Context and leaves the host verdict to the observer.
+
 ## Reuse one reader binding
 
 The optional [Bash reader helper](../../scripts/consumers/codex/reader.bash) is selected by the Codex operator. From the same reviewed source as the installed CLI, copy it to a new path in the Codex consumer. Keep this operator helper out of automatic agent startup.
