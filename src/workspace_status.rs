@@ -51,8 +51,7 @@ mod unix {
     use crate::local_path::json_path;
     use crate::workspace_config::select_workspace;
     use crate::workspace_state::{
-        Registration, Server, check_identity, check_server, find_state, process_evidence,
-        read_json, read_state,
+        Server, check_server, find_state, process_evidence, read_json, read_state,
     };
 
     pub(super) fn observe(
@@ -75,21 +74,28 @@ mod unix {
         workspace.root.open_child_directory(OsStr::new("db"))?;
         let state = find_state(workspace_id, &workspace.root.path)?;
         let state = state.as_ref();
-        let registration: Option<Registration> = read_json(state, "active-root.json")?;
-        if let Some(registration) = &registration {
-            check_identity(
-                registration.version,
-                &registration.workspace_id,
-                &registration.workspace_root,
-                workspace_id,
-                root,
-            )?;
-        }
+        #[cfg(target_os = "linux")]
+        let registered = crate::workspace_runtime::transfer::has_active(state, workspace)?;
+        #[cfg(not(target_os = "linux"))]
+        let registered = {
+            use crate::workspace_state::{Registration, check_identity};
+            let registration: Option<Registration> = read_json(state, "active-root.json")?;
+            if let Some(registration) = &registration {
+                check_identity(
+                    registration.version,
+                    &registration.workspace_id,
+                    &registration.workspace_root,
+                    workspace_id,
+                    root,
+                )?;
+            }
+            registration.is_some()
+        };
 
         let server: Option<Server> = read_json(state, "server.json")?;
         let process = if let Some(server) = &server {
             check_server(server, workspace_id, root)?;
-            if registration.is_none() {
+            if !registered {
                 return Err(unverified(
                     "The recorded server requires an active-root registration.",
                 ));
@@ -155,7 +161,7 @@ mod unix {
             "workspace_source": selection.workspace_source,
             "policy_revision": workspace.policy_revision(),
             "storage_schema_version": workspace.storage_schema_version(),
-            "active_root": if registration.is_some() { "matched" } else { "unregistered" },
+            "active_root": if registered { "matched" } else { "unregistered" },
             "state": if migration { "schema_migration_required" } else if pending { "recovery_required" } else { "unknown" },
             "pending_request": if pending { "recorded" } else { "unrecorded" },
             "runtime": {

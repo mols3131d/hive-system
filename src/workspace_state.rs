@@ -11,7 +11,7 @@ use crate::error::{ErrorCode, HiveError};
 use crate::local_path::absolute_env;
 use crate::workspace_config::xdg_root;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Registration {
     pub(crate) version: u32,
@@ -43,6 +43,16 @@ pub(crate) fn find_state(
     workspace_id: &str,
     root: &std::path::Path,
 ) -> Result<Option<ScopedDirectory>, HiveError> {
+    lookup_state(workspace_id, Some(root))
+}
+
+pub(crate) fn lookup_state(
+    workspace_id: &str,
+    root: Option<&std::path::Path>,
+) -> Result<Option<ScopedDirectory>, HiveError> {
+    if !is_uuid(workspace_id) {
+        return Err(invalid("Expected a canonical workspace UUID."));
+    }
     let state_path = xdg_root(
         "XDG_STATE_HOME",
         absolute_env("HOME").as_deref(),
@@ -53,14 +63,13 @@ pub(crate) fn find_state(
         Err(error) if matches!(error.code, ErrorCode::NotFound) => return Ok(None),
         Err(error) => return Err(error),
     };
-    // The XDG base can be an ancestor of the selected workspace while
-    // the directory that holds this UUID's lock is inside the workspace.
-    if state
-        .path
-        .join("workspaces")
-        .join(workspace_id)
-        .starts_with(root)
-    {
+    if root.is_some_and(|root| {
+        state
+            .path
+            .join("workspaces")
+            .join(workspace_id)
+            .starts_with(root)
+    }) {
         return Err(invalid(
             "The runtime state directory must be outside the selected workspace.",
         ));

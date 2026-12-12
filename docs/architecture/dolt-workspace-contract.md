@@ -292,7 +292,7 @@ $XDG_STATE_HOME/hive/v2/
 ├── workspaces/
 │   └── <workspace_id>/
 │       ├── lock                  # OS-held exclusive advisory lock (stable inode; never unlink/steal)
-│       ├── active-root.json      # Canonical registered active workspace_root and DB identity
+│       ├── active-root.json      # Local write authority and, after enrollment, the transfer journal
 │       ├── pending-request.json  # Durable pending-commit marker (no payload body or credentials)
 │       ├── stopped-request.json  # Verified exit evidence bound to a pending marker
 │       └── server.json           # Owned Dolt SQL Server PID, start identity, nonce, endpoint ref
@@ -312,7 +312,7 @@ $XDG_RUNTIME_DIR/hive/v2/         # Used only when XDG_RUNTIME_DIR is absolute a
 
 `hive --json workspace status [--workspace PATH]` uses the descriptor selector with explicit workspace, applicable local binding, user configuration, and XDG candidate precedence. It opens the versioned state directory and selected UUID directory without following symlinks. Missing state is valid. Status reports the descriptor UUID, canonical root, selection source, policy pin, and storage schema version. It makes no network connection by default.
 
-Status and the lifecycle commands consume two strict UTF-8 JSON records, each bounded to 64 KiB, with integer `version: 2` and no extra or duplicate fields.
+Status and the lifecycle commands consume strict UTF-8 JSON records, each bounded to 64 KiB, with no extra or duplicate fields. The following version 2 records apply to ordinary local installations. Linux [transfer enrollment](#enrolled-workspace-authority) replaces only the registration with version 3.
 
 | Record | Required fields in addition to `version` |
 | --- | --- |
@@ -324,6 +324,27 @@ The server record requires a matching registration. Its endpoint denotes TCP on 
 Supply all of `--workspace-id UUID --database NAME --port PORT` to inspect committed identity using the existing SELECT-only reader and `HIVE_DOLT_USER` and `HIVE_DOLT_PASSWORD`. The expected UUID must match the descriptor, and the target must match the recorded endpoint when one exists. A successful read verifies the selected database, Dolt version, committed main snapshot, supported schema, and workspace UUID. With a server record it upgrades the endpoint observation to `committed_identity_verified`. This verifies the SQL identity returned through the endpoint. Binding that endpoint to the recorded process and on-disk root requires further evidence. Status reports endpoint ownership as `unverified` and operational state as `unknown`.
 
 A safely readable `pending-request.json` is enough to report `recovery_required`, even if its contents are incomplete. Status does not interpret its payload. Status observes files without taking the writer lock, so lifecycle commands must reverify under that lock. These observations grant no mutation authority and provide no evidence about worker execution, claims or stop.
+
+#### Enrolled workspace authority
+
+Enrollment keeps the same workspace UUID, state directory layout and lifecycle lock. The stopped source replaces its existing registration. The receiver reserves a fresh UUID directory containing the lock and blocked registration together. Existing or incomplete receiver state prevents enrollment. Older clients reject the new registration even when the enrolled installation is active. Do not copy, edit, downgrade or delete runtime state to regain access.
+
+The private `active-root.json` record contains integer `version: 3`, `workspace_id`, `access`, the serialized `journal` and a SHA-256 `checksum` over the UUID, access and journal. The checksum detects accidental changes. The protocol separately authenticates remote decisions. The journal binds the pair, installation, trusted control history, local root and phase, including the generation and transaction ID during a move. A registered copy records its canonical root, directory inode, policy revision, Dolt and asset Git commits, Project IDs and slugs, and an optional conversation manifest digest.
+
+| Local access | Permitted behavior |
+| --- | --- |
+| `reserved` | The receiver has no local root yet. It can receive a verified offer. |
+| `active` | Only the matching root can start, recover or write. Local work can proceed offline. The recorded commits anchor history for the next move. |
+| `frozen` | The source is blocked before the internal verified backup. Only explicit cancellation with proof that publication was impossible or that abort or cancellation won can reopen the unchanged source. |
+| `incoming` | The restored target stays inactive through approval and acceptance. Only the verified winning acceptance can activate that exact copy. |
+
+Each transition compares the complete expected journal under the exclusive workspace lock. Hive syncs a private replacement file, renames it over the registration and syncs the directory. The access change and journal become visible together. The lock covers the stopped-store checks and frozen backup. Hive releases it before network requests, records possible publication or acceptance before sending, and rechecks local state under lock before applying a response. Uncertain outcomes keep writes blocked.
+
+Before enrollment, transfer or activation, Hive checks that retained history preserves issued Issue numbers and confirmed receipts. When receipts exist, a temporary read-only Dolt server on loopback inspects a private copy of the stopped store. Hive checks each supported operation’s evidence and original effects at the commit that introduced the receipt. Unknown operations, missing proof or an unconfirmed server shutdown block the move. Historical approval grants no current permissions.
+
+`backup restore` creates an inactive copy. Every move, including a return, uses a fresh target and preserves previous roots. Hive checks the previous local copy against its recorded revisions and requires both histories to continue from those commits. It rechecks the target's clean revisions and opted-in conversation digest before activation. A former root stays blocked even when its data matches the new root. Start the new root explicitly after activation and update local bindings separately.
+
+`workspace status` reports `unregistered` when no registration exists. A blocked registration or a different registered root returns `AUTHORITY_UNVERIFIED`. Use `hive sync status --workspace-id UUID` for the local phase and recovery action. Neither an inactive copy nor a stopped or unavailable peer grants write authority.
 
 #### Workspace start, stop and recovery
 

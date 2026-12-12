@@ -399,14 +399,40 @@ fn copy_file(mut file: File, target: &Path) -> Result<(), HiveError> {
     Ok(())
 }
 
-fn inspect_copy(
+// A transfer has no pending marker. Keep the original store locked while
+// the existing read-only recovery reader verifies its private copy.
+pub(super) fn inspect_transfer(
+    scratch: &ScopedDirectory,
+    store: &Store,
+    workspace: &Candidate,
+    executable: &Path,
+    verify: impl FnOnce(&mut Snapshot) -> Result<(), HiveError>,
+) -> Result<(), HiveError> {
+    let lock = regular(&store.noms, "LOCK")?;
+    store.lock(&lock)?;
+    let before = store.identity(&lock)?;
+    inspect_copy(
+        scratch,
+        store,
+        workspace.workspace_id(),
+        workspace.storage_schema_version(),
+        executable,
+        verify,
+    )?;
+    if store.identity(&lock)? != before {
+        return Err(uncertain());
+    }
+    Ok(())
+}
+
+fn inspect_copy<T>(
     state: &ScopedDirectory,
     store: &Store,
     id: &str,
     storage_schema_version: u32,
     executable: &Path,
-    resolve_pending: impl FnOnce(&mut Snapshot) -> Result<&'static str, HiveError>,
-) -> Result<&'static str, HiveError> {
+    inspect_snapshot: impl FnOnce(&mut Snapshot) -> Result<T, HiveError>,
+) -> Result<T, HiveError> {
     let scratch = tempfile::Builder::new()
         .prefix(".recovery-")
         .permissions(fs::Permissions::from_mode(0o700))
@@ -487,7 +513,7 @@ fn inspect_copy(
                 return Err(schema_mismatch());
             }
             diagnostics::stage(Stage::Recovery);
-            let outcome = resolve_pending(&mut snapshot)?;
+            let outcome = inspect_snapshot(&mut snapshot)?;
             check()?;
             Ok(outcome)
         };

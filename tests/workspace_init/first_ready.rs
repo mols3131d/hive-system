@@ -10,14 +10,14 @@ fn text(value: &Value) -> &str {
 }
 
 // Keep the exact preview inputs and review ID across process and runtime restarts.
-struct Request {
+pub(super) struct Request {
     args: Vec<String>,
     review_id: String,
     request_id: String,
 }
 
 impl Request {
-    fn preview(device: &Device, workspace: &Path, change: &[&str]) -> Self {
+    pub(super) fn preview(device: &Device, workspace: &Path, change: &[&str]) -> Self {
         let request_id = fs::read_to_string("/proc/sys/kernel/random/uuid")
             .unwrap()
             .trim()
@@ -63,7 +63,7 @@ impl Request {
         device.hive(&device.repo, &args, exit)
     }
 
-    fn confirm(&self, device: &Device) -> Value {
+    pub(super) fn confirm(&self, device: &Device) -> Value {
         let response = self.decide(device, "allow", 0);
         assert_eq!(response["data"]["outcome"], "confirmed");
         response["data"].clone()

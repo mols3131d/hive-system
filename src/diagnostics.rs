@@ -222,12 +222,21 @@ fn summary(
         event["error_code"] = serde_json::json!(code);
         // Draft apply keeps the first failure even when a later request
         // reaches a different stage. Uncertain writes still stop the batch.
-        let hint = if has_receipts
+        let hint = if command.is_some_and(|name| name.starts_with("sync "))
+            && matches!(
+                code,
+                ErrorCode::AuthorityUnverified
+                    | ErrorCode::UnknownWriteOutcome
+                    | ErrorCode::ConcurrentChange
+            ) {
+            "Inspect hive sync status and verify the paired destination before retrying. Preserve the registration and all copies."
+        } else if has_receipts
             && command == Some("draft apply")
             && !matches!(
                 code,
                 ErrorCode::CommitUncertain | ErrorCode::UnknownWriteOutcome
-            ) {
+            )
+        {
             "Compare the selected requests in context.items (JSON) or stderr (text) with hive draft status --actor REF."
         } else {
             next_step(code, trace.stage)

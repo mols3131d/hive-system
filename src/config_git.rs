@@ -386,10 +386,38 @@ fn unverified_asset_commit() -> HiveError {
 const ASSET_BACKUP_REF: &str = "refs/heads/inspection";
 
 #[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AssetCheckout {
+    Local,
+    Handoff,
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn with_asset_bundle<T>(
     root: &crate::config_file::ScopedDirectory,
     scratch: &Path,
     bundle: &Path,
+    complete: impl FnOnce(&str, &Path, &dyn Fn() -> Result<(), HiveError>) -> Result<T, HiveError>,
+) -> Result<T, HiveError> {
+    write_asset_bundle(root, scratch, bundle, AssetCheckout::Local, complete)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn with_handoff_asset_bundle<T>(
+    root: &crate::config_file::ScopedDirectory,
+    scratch: &Path,
+    bundle: &Path,
+    complete: impl FnOnce(&str, &Path, &dyn Fn() -> Result<(), HiveError>) -> Result<T, HiveError>,
+) -> Result<T, HiveError> {
+    write_asset_bundle(root, scratch, bundle, AssetCheckout::Handoff, complete)
+}
+
+#[cfg(target_os = "linux")]
+fn write_asset_bundle<T>(
+    root: &crate::config_file::ScopedDirectory,
+    scratch: &Path,
+    bundle: &Path,
+    checkout: AssetCheckout,
     complete: impl FnOnce(&str, &Path, &dyn Fn() -> Result<(), HiveError>) -> Result<T, HiveError>,
 ) -> Result<T, HiveError> {
     let repository = AssetRepository::open(root)?;
@@ -461,7 +489,7 @@ pub(crate) fn with_asset_bundle<T>(
     }
     check(command().args(["update-ref", head_ref, revision]))?;
     check(command().args(["fsck", "--full", "--no-reflogs", revision]))?;
-    verify_checkout_tree(command, revision)?;
+    verify_checkout_tree(command, revision, checkout)?;
     // The artifact contains only the verified bundle; Git's local metadata
     // lives in scratch and will be removed with it.
     complete(revision, &verify, &recheck)
@@ -474,6 +502,7 @@ pub(crate) fn restore_asset_bundle(
     checkout_git: impl Fn() -> Command,
     bundle: &str,
     revision: &str,
+    checkout: AssetCheckout,
 ) -> Result<HashSet<PathBuf>, HiveError> {
     let object_format = if revision.len() == 64 {
         "sha256"
@@ -500,7 +529,7 @@ pub(crate) fn restore_asset_bundle(
             "The restored asset revision differs from the manifest.",
         ));
     }
-    let links = verify_checkout_tree(checkout_git, revision)?;
+    let links = verify_checkout_tree(checkout_git, revision, checkout)?;
     git(&["-c", "core.symlinks=true", "reset", "--hard", revision])?;
     if !git(&["status", "--porcelain", "--untracked-files=all"])?.is_empty() {
         return Err(unverified("The restored asset worktree is not clean."));
@@ -509,9 +538,78 @@ pub(crate) fn restore_asset_bundle(
 }
 
 #[cfg(target_os = "linux")]
+const MAX_HANDOFF_PATHS: usize = 2048;
+#[cfg(target_os = "linux")]
+const MAX_HANDOFF_BYTES: u64 = 128 * 1024 * 1024;
+
+#[cfg(target_os = "linux")]
+fn handoff_limit() -> HiveError {
+    HiveError::new(
+        ErrorCode::ContextLimit,
+        "The asset checkout exceeds the handoff path or byte limit.",
+    )
+}
+
+// The blob sum only bounds checkout when Git cannot expand content. Resolve
+// attributes from the pinned tree, including nested rules, before reset.
+#[cfg(target_os = "linux")]
+fn check_handoff_attributes(
+    git: &impl Fn() -> Command,
+    revision: &str,
+    files: &HashSet<&[u8]>,
+) -> Result<(), HiveError> {
+    use std::io::{Seek, Write};
+
+    if files.is_empty() {
+        return Ok(());
+    }
+    let invalid = || {
+        HiveError::new(
+            ErrorCode::AuthorityUnverified,
+            "Could not verify a handoff asset checkout without content expansion.",
+        )
+    };
+    // An anonymous input file keeps private names out of argv and avoids
+    // blocking on a full output pipe while writing a large tree to stdin.
+    let mut input = tempfile::tempfile().map_err(|_| invalid())?;
+    for name in files {
+        input
+            .write_all(name)
+            .and_then(|_| input.write_all(&[0]))
+            .map_err(|_| invalid())?;
+    }
+    input.rewind().map_err(|_| invalid())?;
+    let output = execute_asset(
+        git()
+            .args(["check-attr", "--source", revision, "-z", "--all", "--stdin"])
+            .stdin(input),
+        16 * 1024 * 1024,
+        None,
+    )?;
+    if !output.status.success() {
+        return Err(invalid());
+    }
+    let mut fields = output.stdout.split(|b| *b == 0);
+    if fields.next_back() != Some(&[][..]) {
+        return Err(invalid());
+    }
+    while fields.next().is_some() {
+        let attribute = fields.next().ok_or_else(invalid)?;
+        let value = fields.next().ok_or_else(invalid)?;
+        if matches!((attribute, value), (b"ident", b"set") | (b"eol", b"crlf"))
+            || (attribute == b"working-tree-encoding" && value != b"unset")
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 fn verify_checkout_tree(
     git: impl Fn() -> Command,
     revision: &str,
+    checkout: AssetCheckout,
 ) -> Result<HashSet<PathBuf>, HiveError> {
     use std::collections::{HashMap, VecDeque};
     use std::os::unix::ffi::OsStrExt;
@@ -531,7 +629,14 @@ fn verify_checkout_tree(
     };
     // These are verified Git objects. Use raw path bytes and resolve every link
     // against the tree before checkout, without traversing host paths.
-    let listing = read(&["ls-tree", "-r", "-z", revision], 64 * 1024 * 1024)?;
+    let listing = match checkout {
+        AssetCheckout::Local => read(&["ls-tree", "-r", "-z", revision], 64 * 1024 * 1024)?,
+        AssetCheckout::Handoff => read(
+            &["ls-tree", "-r", "-z", "-l", revision],
+            MAX_HANDOFF_PATHS * (4096 + 128),
+        )?,
+    };
+    let mut remaining = MAX_HANDOFF_BYTES;
     let mut files = HashSet::new();
     let mut directories = HashSet::new();
     let mut links = HashMap::new();
@@ -540,12 +645,28 @@ fn verify_checkout_tree(
     if entries.next_back() != Some(&[][..]) {
         return Err(invalid());
     }
-    for entry in entries {
+    for (index, entry) in entries.enumerate() {
         let tab = entry
             .iter()
             .position(|byte| *byte == b'\t')
             .ok_or_else(invalid)?;
         let (metadata, name) = (&entry[..tab], &entry[tab + 1..]);
+        // Count every checkout path, even when Git stores the blob only once.
+        // The long listing pads the decimal size with spaces after the OID.
+        let metadata = if checkout == AssetCheckout::Handoff {
+            if index >= MAX_HANDOFF_PATHS || name.len() >= 4096 {
+                return Err(handoff_limit());
+            }
+            let (header, size) = std::str::from_utf8(metadata)
+                .ok()
+                .and_then(|line| line.rsplit_once(' '))
+                .ok_or_else(invalid)?;
+            let bytes = size.parse::<u64>().map_err(|_| invalid())?;
+            remaining = remaining.checked_sub(bytes).ok_or_else(handoff_limit)?;
+            header.trim_end().as_bytes()
+        } else {
+            metadata
+        };
         if let Some(oid) = metadata.strip_prefix(b"120000 blob ") {
             let oid = std::str::from_utf8(oid)
                 .ok()
@@ -571,7 +692,13 @@ fn verify_checkout_tree(
             if !directories.insert(parent) {
                 break;
             }
+            if checkout == AssetCheckout::Handoff && directories.len() > MAX_HANDOFF_PATHS {
+                return Err(handoff_limit());
+            }
         }
+    }
+    if checkout == AssetCheckout::Handoff {
+        check_handoff_attributes(&git, revision, &files)?;
     }
 
     let mut validated = HashSet::new();
@@ -1369,6 +1496,91 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    // Build the tree directly so the over-budget test never materializes it.
+    fn repeated_blob(fixture: &Fixture, bytes: usize, count: usize) -> String {
+        let git = |args: &[&str], input: &[u8]| {
+            let output = execute_asset(
+                isolated_git_command(&fixture.assets()).args(args),
+                65,
+                Some(input),
+            )
+            .unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        let blob = git(&["hash-object", "-w", "--stdin"], &vec![0; bytes]);
+        let entries: String = (0..count)
+            .map(|n| format!("100644 blob {blob}\tfile-{n}\n"))
+            .collect();
+        let tree = git(&["mktree"], entries.as_bytes());
+        fixture.git(&["commit-tree", &tree, "-m", "Repeated blob"])
+    }
+
+    #[test]
+    fn handoff_checks_each_path_and_rejects_expansion_before_reset() {
+        let fixture = Fixture::new();
+        let git = || isolated_git_command(&fixture.assets());
+        let mib = 1024 * 1024;
+        let boundary = repeated_blob(&fixture, mib, 128);
+        verify_checkout_tree(git, &boundary, AssetCheckout::Handoff).unwrap();
+
+        let oversized = repeated_blob(&fixture, mib, 130);
+        verify_checkout_tree(git, &oversized, AssetCheckout::Local).unwrap();
+        fixture.git(&["update-ref", ASSET_BACKUP_REF, &oversized]);
+        fixture.git(&["bundle", "create", "../assets.bundle", ASSET_BACKUP_REF]);
+        let bundle = fixture.0.join("assets.bundle");
+        assert!(fs::metadata(&bundle).unwrap().len() < 64 * 1024);
+        let target = tempfile::tempdir_in(&fixture.0).unwrap();
+        let command = || isolated_git_command(target.path());
+        let err = restore_asset_bundle(
+            |args| {
+                assert!(!args.contains(&"reset"), "must reject before checkout");
+                let out = execute_asset(command().args(args), 64 * 1024, None).unwrap();
+                assert!(out.status.success(), "{args:?}");
+                Ok(String::from_utf8(out.stdout).unwrap())
+            },
+            command,
+            bundle.to_str().unwrap(),
+            &oversized,
+            AssetCheckout::Handoff,
+        )
+        .unwrap_err();
+        assert!(matches!(err.code, ErrorCode::ContextLimit));
+        assert!(!target.path().join("file-0").exists());
+    }
+
+    #[test]
+    fn handoff_limits_even_empty_blob_paths_and_supports_sha256() {
+        let fixture = Fixture::with_object_format("sha256");
+        let git = || isolated_git_command(&fixture.assets());
+        let boundary = repeated_blob(&fixture, 0, 2048);
+        verify_checkout_tree(git, &boundary, AssetCheckout::Handoff).unwrap();
+        let oversized = repeated_blob(&fixture, 0, 2049);
+        let err = verify_checkout_tree(git, &oversized, AssetCheckout::Handoff).unwrap_err();
+        assert!(matches!(err.code, ErrorCode::ContextLimit));
+        verify_checkout_tree(git, &oversized, AssetCheckout::Local).unwrap();
+    }
+
+    #[test]
+    fn handoff_checks_checkout_conversions_in_the_pinned_tree() {
+        let fixture = Fixture::new();
+        let assets = fixture.assets();
+        let git = || isolated_git_command(&assets);
+        fs::create_dir(assets.join("nested")).unwrap();
+        fs::write(assets.join("nested/data.txt"), "line\n").unwrap();
+        fs::write(
+            assets.join("nested/.gitattributes"),
+            "*.txt text eol=crlf\n",
+        )
+        .unwrap();
+        fixture.git(&["add", "--all"]);
+        fixture.git(&["commit", "-m", "Expand newlines"]);
+        let revision = fixture.git(&["rev-parse", "HEAD"]);
+        fs::remove_file(assets.join("nested/.gitattributes")).unwrap();
+        verify_checkout_tree(git, &revision, AssetCheckout::Local).unwrap();
+        assert!(verify_checkout_tree(git, &revision, AssetCheckout::Handoff).is_err());
     }
 
     #[test]

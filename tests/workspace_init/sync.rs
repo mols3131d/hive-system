@@ -1,0 +1,478 @@
+//! Installed Linux CLI, two independent state directories, real GnuPG and
+//! Dolt. Only the synthetic gh fixture has access to the shared host state.
+use super::*;
+use first_ready::Request;
+use project_slug::{init, with_running};
+
+fn text(value: &Value) -> &str {
+    value.as_str().unwrap()
+}
+
+struct Installation {
+    device: Device,
+    host: PathBuf,
+    fingerprint: String,
+}
+
+impl Installation {
+    fn new(name: &str, host: &Path) -> Self {
+        let device = Device::new(name);
+        let bin = device.fixture.0.join("bin");
+        symlink("/usr/bin/gpg", bin.join("gpg")).unwrap();
+        let gh = bin.join("gh");
+        fs::write(&gh, include_bytes!("../../src/sync/github/fake_gh.py")).unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut installation = Self {
+            device,
+            host: host.to_owned(),
+            fingerprint: String::new(),
+        };
+        installation.gpg(&["--quick-gen-key", name, "ed25519", "sign", "0"]);
+        let listing =
+            String::from_utf8(installation.gpg(&["--with-colons", "--list-secret-keys"])).unwrap();
+        let fingerprint = listing
+            .lines()
+            .find(|line| line.starts_with("fpr:"))
+            .unwrap()
+            .split(':')
+            .nth(9)
+            .unwrap();
+        installation.gpg(&["--quick-add-key", fingerprint, "cv25519", "encrypt", "0"]);
+        installation.fingerprint = fingerprint.to_owned();
+        installation
+    }
+
+    fn command(&self, program: &Path) -> Command {
+        let d = &self.device;
+        let mut command = d.command(program, &d.repo);
+        command
+            .env("GNUPGHOME", d.fixture.0.join("home"))
+            .env("FAKE_GH_DIR", &self.host);
+        command
+    }
+
+    fn gpg(&self, args: &[&str]) -> Vec<u8> {
+        checked(
+            self.command(Path::new("/usr/bin/gpg"))
+                .args(["--batch", "--pinentry-mode", "loopback", "--passphrase", ""])
+                .args(args),
+        )
+    }
+
+    fn sync(&self, id: &str, op: &str, args: &[&str], exit: i32) -> Value {
+        let result = self
+            .command(&self.device.binary)
+            .args(["--json", "sync", op, "--workspace-id", id])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(exit), "{op}: {result:?}");
+        response(result, exit)["data"].clone()
+    }
+
+    fn enroll(&self, peer: &Self, id: &str, source: Option<&Path>) {
+        let public = self.device.fixture.0.join("public");
+        fs::write(&public, peer.gpg(&["--export", &peer.fingerprint])).unwrap();
+        self.gpg(&["--import", path(&public)]);
+        let (role, a, b) = if source.is_some() {
+            ("source", self, peer)
+        } else {
+            ("receiver", peer, self)
+        };
+        let mut args = vec![
+            "--device",
+            role,
+            "--repo",
+            "example/transfer",
+            "--repo-id",
+            "101",
+            "--node-id",
+            "R_example",
+            "--account",
+            "example",
+            "--release-id",
+            "77",
+            "--control-branch",
+            "hive-control-test",
+            "--seed",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "--source-key",
+            &a.fingerprint,
+            "--receiver-key",
+            &b.fingerprint,
+            "--approve-pair",
+        ];
+        if let Some(root) = source {
+            args.extend(["--workspace", path(root)]);
+        }
+        assert_eq!(
+            self.sync(id, "enroll", &args, 0)["active"],
+            source.is_some()
+        );
+    }
+
+    fn offer(&self, id: &str) -> (String, Value) {
+        let scope = ["--stop-evidence", "synthetic-stop"];
+        let preview = self.sync(id, "preview", &scope, 0);
+        let offer = self.sync(
+            id,
+            "offer",
+            &[&scope[..], &["--approve", text(&preview["approval"])]].concat(),
+            0,
+        );
+        assert_eq!(offer["phase"], "offered");
+        (
+            text(&offer["transfer_id"]).to_owned(),
+            preview["snapshot"].clone(),
+        )
+    }
+
+    fn receive(&self, id: &str, tx: &str, root: &Path, lose_reply: bool) -> Value {
+        let args = ["--transfer-id", tx, "--target", path(root)];
+        self.sync(
+            id,
+            "receive",
+            &[&args[..], &["--include-conversations"]].concat(),
+            7,
+        );
+        if lose_reply {
+            // Force a real output failure after the restore and registration.
+            let full = fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap();
+            let status = self
+                .command(&self.device.binary)
+                .args(["--json", "sync", "receive", "--workspace-id", id])
+                .args(args)
+                .stdout(full)
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(1));
+        } else {
+            let received = self.sync(id, "receive", &args, 0);
+            assert_eq!(self.sync(id, "status", &[], 0), received);
+        }
+        let copy = self.sync(id, "status", &["--remote"], 0);
+        assert_eq!(copy["phase"], "received");
+        assert_eq!(copy["root"], path(root));
+        assert_eq!(copy["remote"]["transfer_id"], tx);
+        assert_eq!(copy["active"], false);
+        assert!(text(&copy["next"]).contains("sync activate"));
+        self.blocked(root);
+        self.sync(
+            id,
+            "activate",
+            &["--target", path(root), "--approve", "stale"],
+            5,
+        );
+        copy
+    }
+
+    fn blocked(&self, root: &Path) {
+        let d = &self.device;
+        d.error(
+            &d.repo,
+            &[
+                "workspace",
+                "start",
+                "--workspace",
+                path(root),
+                "--port",
+                "17431",
+                "--dolt-bin",
+                path(&d.dolt),
+            ],
+            7,
+            "AUTHORITY_UNVERIFIED",
+        );
+    }
+}
+
+impl Drop for Installation {
+    fn drop(&mut self) {
+        let _ = self
+            .command(Path::new("/usr/bin/gpgconf"))
+            .args(["--kill", "gpg-agent"])
+            .output();
+    }
+}
+
+fn edit(device: &Device, root: &Path, area: &str, issue: &Value, title: &str) -> Value {
+    let id = text(&issue["issue_id"]);
+    let expected = format!("{id}={}", text(&issue["issue_revision"]));
+    Request::preview(
+        device,
+        root,
+        &[
+            "issue",
+            "update",
+            id,
+            "--area",
+            area,
+            "--if-match",
+            &expected,
+            "--title",
+            title,
+        ],
+    )
+    .confirm(device)
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, Git, GnuPG, Python 3, loopback and Linux pidfds"]
+fn installed_sync_round_trip_preserves_issue_and_excludes_old_writers() {
+    let host = Fixture::new();
+    let a = Installation::new("source", &host.0);
+    let b = Installation::new("peer", &host.0);
+    let source = a.device.fixture.dir("initial");
+    let laptop = b.device.fixture.dir("other-path");
+    let returned = a.device.fixture.dir("returned");
+    let id = init(&a.device, &source);
+    let (area, issue) = with_running(&a.device, &source, |_| {
+        let write =
+            |change: &[&str]| Request::preview(&a.device, &source, change).confirm(&a.device);
+        let area = write(&["area", "create", "--slug", "trial", "--name", "Trial"]);
+        let area_id = text(&area["result"]["area_id"]);
+        let issue = write(&[
+            "issue",
+            "create",
+            "--area",
+            area_id,
+            "--type",
+            "task",
+            "--title",
+            "Initial title",
+        ]);
+        (area_id.to_owned(), issue)
+    });
+    a.enroll(&b, &id, Some(&source));
+    b.enroll(&a, &id, None);
+    fs::write(host.0.join("lost"), "").unwrap();
+    a.sync(&id, "catch-up", &[], 7);
+    let (first, expected) = a.offer(&id);
+    b.sync(&id, "catch-up", &[], 7);
+    a.blocked(&source);
+    let incoming = b.receive(&id, &first, &laptop, true);
+    assert_eq!(incoming["snapshot"], expected);
+    assert_eq!(
+        incoming["snapshot"]["dolt_commit"],
+        issue["confirmed_commit"]
+    );
+    let approve = [
+        "--target",
+        path(&laptop),
+        "--approve",
+        text(&incoming["approval"]),
+    ];
+    fs::write(host.0.join("stale"), "").unwrap();
+    b.sync(&id, "activate", &approve, 8);
+    let retry = b.sync(&id, "status", &["--remote"], 0);
+    assert_eq!(retry["phase"], "accepting");
+    assert_eq!(retry["active"], false);
+    assert_eq!(retry["snapshot"], expected);
+    assert_eq!(retry["approval"], incoming["approval"]);
+    b.blocked(&laptop);
+    b.sync(&id, "catch-up", &[], 7);
+    fs::remove_file(host.0.join("stale")).unwrap();
+
+    // The fake host now commits acceptance but loses its response. Simulate
+    // a simultaneous outage so that the CLI cannot verify it on this attempt.
+    let gh = b.device.fixture.0.join("bin/gh");
+    let original = gh.with_file_name("gh-fixture");
+    fs::rename(&gh, &original).unwrap();
+    fs::write(
+        &gh,
+        r#"#!/bin/sh
+test ! -e "$FAKE_GH_DIR/offline" || exit 1
+"$0-fixture" "$@"
+code=$?
+if test "$2" = graphql; then : > "$FAKE_GH_DIR/offline"; fi
+exit "$code"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
+    b.sync(&id, "activate", &approve, 8);
+    let local = b.sync(&id, "status", &[], 0);
+    assert_eq!(local["phase"], "accepting");
+    assert_eq!(local["active"], false);
+    assert_eq!(local["snapshot"], expected);
+    assert_eq!(local["approval"], incoming["approval"]);
+    b.blocked(&laptop);
+    fs::rename(original, gh).unwrap();
+    let acknowledged = b.sync(&id, "status", &["--remote"], 0);
+    assert_eq!(acknowledged["remote"]["decision"], "accepted");
+    assert_eq!(acknowledged["remote"]["transfer_id"], first);
+    assert_eq!(acknowledged["snapshot"], expected);
+    assert_eq!(acknowledged["approval"], incoming["approval"]);
+    assert!(text(&acknowledged["next"]).contains("sync activate"));
+    let sender = a.sync(&id, "status", &["--remote"], 0);
+    assert_eq!(sender["remote"]["decision"], "accepted");
+    assert!(!text(&sender["next"]).contains("cancel"));
+    assert!(text(&sender["next"]).contains("wait"));
+    b.sync(&id, "catch-up", &[], 7);
+    b.sync(&id, "activate", &approve, 0);
+    a.sync(&id, "cancel", &["--transfer-id", &first], 7);
+    let waiting = a.sync(&id, "catch-up", &[], 0);
+    assert_eq!(waiting["active"], false);
+    assert_eq!(waiting["phase"], "waiting");
+    assert_eq!(waiting["generation"], 1);
+    a.blocked(&source);
+    let updated = with_running(&b.device, &laptop, |_| {
+        let updated = edit(&b.device, &laptop, &area, &issue["result"], "Second title");
+        let args = [
+            "--issue",
+            "#1",
+            "--timestamp",
+            "2026-12-01T00:00:00Z",
+            "--progress",
+            "Checked",
+            "--result",
+            "Ready",
+            "--handoff",
+            "Continue",
+            "--verification",
+            "Passed",
+        ];
+        let preview = b.sync(&id, "view", &args, 0);
+        assert!(!text(&preview["readme"]).contains("Second title"));
+        let published = b.sync(
+            &id,
+            "view",
+            &[&args[..], &["--approve", text(&preview["approval"])]].concat(),
+            0,
+        );
+        assert_eq!(published["published"], true);
+        updated
+    });
+    let (second, expected) = b.offer(&id);
+    b.blocked(&laptop);
+    let incoming = a.receive(&id, &second, &returned, false);
+    assert_eq!(incoming["snapshot"], expected);
+    assert_eq!(
+        incoming["snapshot"]["dolt_commit"],
+        updated["confirmed_commit"]
+    );
+    a.sync(
+        &id,
+        "activate",
+        &[
+            "--target",
+            path(&returned),
+            "--approve",
+            text(&incoming["approval"]),
+        ],
+        0,
+    );
+    a.blocked(&source);
+    b.blocked(&laptop);
+    with_running(&a.device, &returned, |_| {
+        let last = edit(
+            &a.device,
+            &returned,
+            &area,
+            &updated["result"],
+            "Third title",
+        );
+        assert_eq!(last["result"]["issue_id"], issue["result"]["issue_id"]);
+    });
+    let history = a.device.sql(
+        &returned,
+        "SELECT COUNT(*) AS total FROM operation_receipts",
+    );
+    assert_eq!(history["rows"][0]["total"], 4);
+    let (third, _) = a.offer(&id);
+    a.sync(&id, "cancel", &["--transfer-id", &first], 7);
+    let cancel = a.sync(&id, "cancel", &["--transfer-id", &third], 0);
+    assert_eq!(cancel["active"], true);
+    assert_eq!(cancel["generation"], 3);
+    b.blocked(&laptop);
+    with_running(&a.device, &returned, |_| {});
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, Git, GnuPG and Python 3"]
+fn remote_status_retires_activation_advice_after_cancellation() {
+    let host = Fixture::new();
+    let a = Installation::new("source", &host.0);
+    let b = Installation::new("peer", &host.0);
+    let source = a.device.fixture.dir("workspace");
+    let id = init(&a.device, &source);
+    a.enroll(&b, &id, Some(&source));
+    b.enroll(&a, &id, None);
+    let (mut tx, _) = a.offer(&id);
+    for phase in ["received", "accepting"] {
+        let target = b.device.fixture.dir(phase);
+        let incoming = b.receive(&id, &tx, &target, false);
+        let args = [
+            "--target",
+            path(&target),
+            "--approve",
+            text(&incoming["approval"]),
+        ];
+        if phase == "accepting" {
+            fs::write(host.0.join("stale"), "").unwrap();
+            b.sync(&id, "activate", &args, 8);
+            fs::remove_file(host.0.join("stale")).unwrap();
+        }
+        a.sync(&id, "cancel", &["--transfer-id", &tx], 0);
+        let check = |decision: &str, remote_id: &str, next: &str| {
+            let status = b.sync(&id, "status", &["--remote"], 0);
+            assert_eq!(status["phase"], phase);
+            assert_eq!(status["transfer_id"], tx);
+            assert_eq!(status["snapshot"], incoming["snapshot"]);
+            assert_eq!(status["active"], false);
+            assert_eq!(status["remote"]["decision"], decision);
+            assert_eq!(status["remote"]["transfer_id"], remote_id);
+            assert!(status.get("approval").is_none());
+            assert!(!text(&status["next"]).contains("activate"));
+            assert!(text(&status["next"]).contains(next));
+            b.sync(&id, "activate", &args, 7);
+        };
+        check("cancelled", &tx, "wait");
+        let (replacement, _) = a.offer(&id);
+        check("offered", &replacement, "sync receive");
+        b.blocked(&target);
+        tx = replacement;
+    }
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, Git, GnuPG and Python 3"]
+fn uncertain_offer_requires_remote_abort_before_reopening() {
+    let host = Fixture::new();
+    let a = Installation::new("source", &host.0);
+    let b = Installation::new("peer", &host.0);
+    let source = a.device.fixture.dir("workspace");
+    let id = init(&a.device, &source);
+    a.enroll(&b, &id, Some(&source));
+    b.enroll(&a, &id, None);
+    let scope = [
+        "--stop-evidence",
+        "synthetic-stop",
+        "--include-conversations",
+    ];
+    let preview = a.sync(&id, "preview", &scope, 0);
+    let args = [&scope[..], &["--approve", text(&preview["approval"])]].concat();
+    fs::write(host.0.join("stale"), "").unwrap();
+    a.sync(&id, "offer", &args, 8);
+    let local = a.sync(&id, "status", &[], 0);
+    assert_eq!(local["phase"], "publishing");
+    let id_args = ["--transfer-id", text(&local["transfer_id"])];
+    a.sync(&id, "cancel", &id_args, 8);
+    a.blocked(&source);
+    fs::remove_file(host.0.join("stale")).unwrap();
+    let resumed = a.sync(&id, "cancel", &id_args, 0);
+    assert_eq!(resumed["generation"], 1);
+    assert_eq!(resumed["active"], true);
+    let remote = b.sync(&id, "status", &["--remote"], 0);
+    assert_eq!(remote["remote"]["decision"], "aborted");
+    assert_eq!(remote["remote"]["transfer_id"], local["transfer_id"]);
+    let advanced = b.sync(&id, "catch-up", &[], 0);
+    assert_eq!(advanced["active"], false);
+    assert_eq!(advanced["generation"], 1);
+    b.sync(&id, "catch-up", &[], 7);
+    a.sync(&id, "offer", &args, 5);
+    assert!(host.0.join("asset-1").exists());
+}

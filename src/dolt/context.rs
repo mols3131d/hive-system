@@ -8,6 +8,8 @@ mod directives;
 mod references;
 mod resume;
 use crate::dolt::context_workflow as workflow;
+#[cfg(target_os = "linux")]
+pub(super) use directives::verify_activation_history;
 
 use std::collections::HashSet;
 

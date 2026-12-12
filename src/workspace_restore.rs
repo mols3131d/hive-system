@@ -11,7 +11,12 @@ pub(crate) fn run(
 ) -> Result<Value, HiveError> {
     #[cfg(target_os = "linux")]
     {
-        linux::restore(source, target, include_conversations)
+        linux::restore(
+            source,
+            target,
+            include_conversations,
+            crate::config_git::AssetCheckout::Local,
+        )
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -21,6 +26,20 @@ pub(crate) fn run(
             "Backup restoration is supported only on Linux.",
         ))
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn handoff(
+    source: &Path,
+    target: &Path,
+    include_conversations: bool,
+) -> Result<Value, HiveError> {
+    linux::restore(
+        source,
+        target,
+        include_conversations,
+        crate::config_git::AssetCheckout::Handoff,
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -54,7 +73,7 @@ mod linux {
         same_directory, sync_tree_with_links, verify_target_directory,
     };
     use crate::workspace_runtime::require_local_filesystem;
-    use crate::workspace_state::{Registration, find_state, read_json};
+    use crate::workspace_state::find_state;
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -79,6 +98,7 @@ mod linux {
         source: &Path,
         target: &Path,
         include_conversations: bool,
+        checkout: crate::config_git::AssetCheckout,
     ) -> Result<Value, HiveError> {
         let source = ScopedDirectory::open_absolute(&absolute_path(source)?)?;
         require_local_filesystem(&source)?;
@@ -155,6 +175,7 @@ mod linux {
             || installed.git_command(&assets),
             &format!("{snapshot_path}/assets.bundle"),
             &manifest.asset_git_commit,
+            checkout,
         )?
         .into_iter()
         .map(|link| Path::new("assets").join(link))
@@ -244,9 +265,7 @@ mod linux {
             // A stale registration can still match an absent or empty path.
             // Runtime compares the exact canonical path from the descriptor.
             let path = json_path(&self.path)?;
-            if read_json::<Registration>(Some(&state), "active-root.json")?
-                .is_some_and(|record| record.workspace_root == path)
-            {
+            if crate::workspace_runtime::transfer::registered_root(&state, workspace_id, path)? {
                 return Err(unverified(
                     "The restore target is the registered active root.",
                 ));
