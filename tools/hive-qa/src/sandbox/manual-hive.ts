@@ -19,6 +19,7 @@ export async function manualHive(
   sandbox: ManualFixture,
   role: string,
   argv: string[],
+  diagnostics = false,
 ): Promise<CommandResult> {
   const flags: Record<string, string[]> = {
     "area show": [],
@@ -89,6 +90,6 @@ export async function manualHive(
       ...sandbox.target(),
     ],
     sandbox.work,
-    credentials,
+    diagnostics ? { ...credentials, HIVE_DIAGNOSTICS: "1" } : credentials,
   );
 }

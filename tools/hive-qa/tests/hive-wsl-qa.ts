@@ -8,7 +8,11 @@ import { info } from "../src/platform/files.ts";
 import { platform } from "../src/sandbox/sandbox.ts";
 
 const { values } = parseArgs({
-  options: { base: { type: "string" }, config: { type: "string" } },
+  options: {
+    base: { type: "string" },
+    config: { type: "string" },
+    "expect-diagnostics": { type: "boolean" },
+  },
 });
 const base = values.base ?? assert.fail("Pass --base for a fresh WSL fixture.");
 const configPath =
@@ -109,6 +113,61 @@ try {
       second.project_id,
     ]).ok,
   );
+  for (const [label, args, exit] of [
+    ["read", ["project", "show"], 0],
+    ["denial", ["area", "show", first.area_id], 6],
+  ] as const) {
+    const evidence = join(sandboxes, "alpha/evidence");
+    const call = (enabled: boolean) => {
+      const name = `${label}-diagnostics-${enabled ? "on" : "off"}`;
+      const previous = new Set(fs.readdirSync(evidence));
+      invoke(
+        name,
+        "alpha",
+        [
+          "hive",
+          ...(enabled ? ["--diagnostics"] : []),
+          "--role",
+          "queen",
+          ...args,
+        ],
+        exit,
+      );
+      const created = fs
+        .readdirSync(evidence)
+        .filter((dir) => !previous.has(dir));
+      assert.equal(created.length, 1);
+      const log = join(evidence, created[0]);
+      const raw = (file: string) => fs.readFileSync(join(log, file), "utf8");
+      const target = fs
+        .readdirSync(log)
+        .find((file) => file.endsWith("-agent-hive.stderr"));
+      assert.ok(target);
+      const out = raw(target.replace(/stderr$/, "stdout"));
+      assert.equal(out, fs.readFileSync(join(proof, `${name}.stdout`), "utf8"));
+      assert.equal(raw(target.replace(/stderr$/, "exit")), `${exit}\n`);
+      const summary = "diagnostics.json";
+      assert.equal(fs.existsSync(join(log, summary)), enabled);
+      if (enabled) {
+        const { stderr, events } = JSON.parse(raw(summary));
+        assert.equal(stderr, target);
+        if (values["expect-diagnostics"]) assert.ok(events.length > 0);
+        else if (!events.length)
+          console.log("No Hive diagnostics observed. Producer unverified.");
+        for (const event of events) {
+          const line = JSON.parse(raw(target).split("\n")[event.line - 1]);
+          assert.equal(line.event, "hive.diagnostic");
+          assert.equal(line.invocation_id, event.invocation_id);
+          assert.equal(event.role, "queen");
+          assert.equal(event.response_written, true);
+          assert.equal(event.outcome, exit ? "failure" : "success");
+          assert.equal(event.error_code, exit ? "UNAUTHORIZED" : undefined);
+        }
+      } else assert.doesNotMatch(raw(target), /hive\.diagnostic/);
+      return out;
+    };
+    assert.equal(call(false), call(true));
+  }
   for (const sandbox of ["port-conflict", "invalid-env"])
     fs.mkdirSync(join(sandboxes, sandbox), { mode: 0o700 });
   fs.writeFileSync(

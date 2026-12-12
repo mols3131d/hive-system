@@ -83,3 +83,28 @@ cleanup or proven non-execution. Preserve the original evidence and reservation
 when the owner, receipt, inode, or generation cannot be verified. The
 [WSL2 QA contract](../../docs/guides/wsl2.md#run-independent-local-cli-qa)
 defines the user-visible results and retention behavior.
+
+## Inspect a named invocation
+
+To request Hive diagnostics for one manual call, put `--diagnostics` immediately
+after `hive`. For example, an assigned Overlord may run the following read
+with the [named sandbox](../../docs/guides/wsl2.md#run-a-named-qa-sandbox).
+
+```sh
+node --experimental-ffi "$qa" --workspaces-root "$base" --sandbox first-brief \
+  hive --diagnostics --role overlord project show
+```
+
+Only that agent process receives `HIVE_DIAGNOSTICS=1`. Its private evidence
+directory keeps the original stdout, stderr and exit status. Inspect
+`diagnostics.json` for up to 32 recognized v1 events and their one-based
+stderr line numbers. The summary omits free text, unknown categories and
+lines over 4096 bytes. An older binary or an interrupted process can leave
+no recognized events. Always check the original exit and response. A response
+write failure can mask the command outcome. Reconcile uncertain writes
+before retrying. The managed runner and other named commands are unchanged.
+
+Add `--expect-diagnostics` to the [named acceptance test](tests/hive-wsl-qa.ts)
+when verifying a diagnostic-capable installation. It compares a successful
+read and a denied call in both modes and requires recognized events in the
+enabled runs. Omit the flag for compatibility testing with older binaries.

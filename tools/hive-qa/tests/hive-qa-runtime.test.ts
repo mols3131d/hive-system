@@ -92,3 +92,108 @@ for (const cli of ["hive-qa.ts", "hive-wsl-qa.ts"]) {
     });
   }
 }
+
+test("named diagnostics retain only bounded event fields and original stderr line numbers", async () => {
+  const { diagnosticSummary } = await import("../src/platform/diagnostics.ts");
+  const base = {
+    version: 1,
+    event: "hive.diagnostic",
+    invocation_id: "0123456789abcdef",
+    role: "drone",
+    stage: "operation",
+    outcome: "success",
+    elapsed_us: 0,
+    response_written: true,
+  };
+  const entry = (fields: object) => JSON.stringify({ ...base, ...fields });
+  const stderr = Buffer.from(
+    [
+      "ordinary canary",
+      entry({ detail: "canary" }),
+      entry({
+        stage: "parse",
+        role: undefined,
+        outcome: "failure",
+        error_code: "INVALID_ARGUMENT",
+      }),
+      entry({
+        stage: "commit",
+        outcome: "uncertain",
+        error_code: "COMMIT_UNCERTAIN",
+        response_written: false,
+      }),
+      entry({ stage: "canary" }),
+      entry({ version: 2 }),
+      entry({ role: "canary" }),
+      entry({ invocation_id: "canary" }),
+      entry({ elapsed_us: -1 }),
+      entry({ response_written: "true" }),
+      entry({ outcome: "failure", error_code: "canary" }),
+      entry({ outcome: "failure", error_code: "UNKNOWN_WRITE_OUTCOME" }),
+      entry({ outcome: "uncertain", error_code: "UNAUTHORIZED" }),
+      entry({ error_code: "INVALID_CONFIG" }),
+      entry({ padding: "a".repeat(4096) }),
+      "{",
+    ].join("\n"),
+  );
+  const original = Buffer.from(stderr);
+  const summary = diagnosticSummary(stderr);
+  assert.deepEqual(stderr, original);
+  assert.deepEqual(
+    summary.events.map((e) => [
+      e.line,
+      e.outcome,
+      e.error_code,
+      e.response_written,
+    ]),
+    [
+      [2, "success", undefined, true],
+      [3, "failure", "INVALID_ARGUMENT", true],
+      [4, "uncertain", "COMMIT_UNCERTAIN", false],
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(summary), /canary/);
+  assert.deepEqual(diagnosticSummary(Buffer.from("other")), {
+    events: [],
+    truncated: false,
+  });
+  const many = diagnosticSummary(Buffer.from(`${entry({})}\n`.repeat(33)));
+  assert.equal(many.events.length, 32);
+  assert.equal(many.truncated, true);
+});
+
+test("only the opted-in manual Hive process receives diagnostics", async () => {
+  const { manualHive } = await import("../src/sandbox/manual-hive.ts");
+  const envs: (NodeJS.ProcessEnv | undefined)[] = [];
+  const reader = { HIVE_DOLT_USER: "fixture" };
+  const raw: [number, Buffer, Buffer] = [
+    6,
+    Buffer.from("{}"),
+    Buffer.from("ordinary stderr"),
+  ];
+  const fixture: Parameters<typeof manualHive>[0] = {
+    root: "/qa",
+    work: "/qa/work",
+    workspace: "/qa/ws",
+    hive: "/qa/bin/hive",
+    reader: () => reader,
+    target: () => [],
+    verifyScope: async (env) => {
+      assert.deepEqual(env, { HIVE_DOLT_USER: "fixture" });
+    },
+    invoke: async (_name, _args, _cwd, env) => {
+      envs.push(env);
+      return raw;
+    },
+  };
+  for (const mode of [false, true, false])
+    assert.equal(
+      await manualHive(fixture, "queen", ["artifact", "list"], mode),
+      raw,
+    );
+  assert.deepEqual(envs, [
+    reader,
+    { ...reader, HIVE_DIAGNOSTICS: "1" },
+    reader,
+  ]);
+});
