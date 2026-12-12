@@ -144,6 +144,56 @@ fn issue(d: &Device, cwd: &Path, id: &str) -> Value {
     d.hive(cwd, &["issue", "show", id], 0)["data"]["issue"].clone()
 }
 
+// Reconstruct a pending request from the exact stored receipt after stop.
+// Simulate a lost acknowledgment without interrupting the shared test runner.
+fn lost_ack(d: &Device, root: &Path, id: &str) -> Value {
+    let row = &d.sql(root, &format!(
+        "SELECT kind, actor_ref, fingerprint, authorization_ref, base_commit,
+          DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS stamp, workflow_evidence_json AS evidence, result_json AS result
+          FROM operation_receipts WHERE request_id = '{id}'"
+    ))["rows"][0];
+    let payload = json!([
+        row["kind"],
+        row["actor_ref"],
+        row["fingerprint"],
+        row["authorization_ref"],
+        row["base_commit"],
+        row["stamp"],
+        row["evidence"],
+        row["result"]
+    ]);
+    let result: Value = serde_json::from_str(text(&row["result"])).unwrap();
+    let evidence: Value = serde_json::from_str(text(&row["evidence"])).unwrap();
+    let mut intent = json!({
+        "kind": row["kind"], "workspace_id": evidence["workspace_id"],
+        "session_id": 4294967294u64, "request_id": id, "base_commit":row["base_commit"],
+        "fingerprint":row["fingerprint"], "area_id":AREA,
+        "receipt_digest":format!("{:x}", Sha256::digest(payload.to_string()))
+    });
+    match text(&row["kind"]) {
+        "issue.create" => {
+            intent["version"] = json!(2);
+            intent["issue_id"] = result["issue_id"].clone();
+        }
+        "artifact.link-issue" => {
+            intent["version"] = json!(3);
+            intent["artifact_id"] = result["artifact_id"].clone();
+        }
+        other => panic!("Unexpected test operation {other}"),
+    }
+    intent
+}
+
+fn place_marker(state: &Path, intent: &Value) {
+    let marker = state.join("pending-request.json");
+    let server: Value =
+        serde_json::from_slice(&fs::read(state.join("server.json")).unwrap()).unwrap();
+    let mut intent = intent.clone();
+    intent["launch_nonce"] = server["nonce"].clone();
+    fs::write(&marker, intent.to_string()).unwrap();
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
 #[test]
 #[ignore = "requires pinned Dolt, Git, local TCP and Linux pidfds"]
 fn draft_mixed_roles_retry_and_two_worktrees() {
@@ -152,7 +202,7 @@ fn draft_mixed_roles_retry_and_two_worktrees() {
     let workspace = seed(&d, &root);
     let a = &d.repo;
     let b = &d.worktree("second");
-    with_running(&d, &root, |port| {
+    let (created, item) = with_running(&d, &root, |port| {
         for cwd in [a, b] {
             connect(&d, cwd, &root, &workspace, port);
         }
@@ -216,7 +266,31 @@ fn draft_mixed_roles_retry_and_two_worktrees() {
             |h| h["acceptance_criteria"] = json!("Verify it"),
             "One more",
         );
-        let create = next.decision(&d, &status(&d, b, QUEEN), "issue.create", "allow");
+        let pending = status(&d, b, QUEEN);
+        let digest = |data: &str| format!("{:x}", Sha256::digest(data));
+        let expected = json!([
+            2,
+            "issue.create",
+            workspace,
+            AREA,
+            ACTOR,
+            "task",
+            "Next",
+            digest("One more"),
+            digest("Verify it")
+        ]);
+        assert_eq!(
+            next.item(&pending)["request"]["binding"]["fingerprint"],
+            digest(&expected.to_string())
+        );
+        let create = next.decision(&d, &pending, "issue.create", "allow");
+        let reviewed = fs::read(&next.path).unwrap();
+        next.edit(|h| h["acceptance_criteria"] = json!("Changed"), "One more");
+        assert_eq!(
+            apply(&d, b, QUEEN, &[&create], 7)[0]["error"]["code"],
+            "AUTHORITY_UNVERIFIED"
+        );
+        fs::write(&next.path, reviewed).unwrap();
         let created = apply(&d, b, QUEEN, &[&create], 0);
         let id = text(&created[0]["result"]["issue_id"]);
         assert_eq!(issue(&d, b, id)["acceptance_criteria"], "Verify it");
@@ -224,6 +298,20 @@ fn draft_mixed_roles_retry_and_two_worktrees() {
         assert_eq!(replay[0]["result"], created[0]["result"]);
         assert_eq!(replay[0]["outcome"], "replayed");
         assert_eq!(replay[0]["result"]["number"], 2);
+        (created[0].clone(), create)
+    });
+    let state = d
+        .fixture
+        .0
+        .join("state/hive/v2/workspaces")
+        .join(&workspace);
+    let intent = lost_ack(&d, &root, text(&created["request_id"]));
+    with_running(&d, &root, |_| {
+        place_marker(&state, &intent);
+        let replay = apply(&d, b, OVERLORD, &[&item], 0);
+        assert_eq!(replay[0]["outcome"], "replayed");
+        assert_eq!(replay[0]["confirmed_commit"], created["confirmed_commit"]);
+        assert!(!state.join("pending-request.json").exists());
     });
     assert_eq!(
         d.sql(&root, "SELECT COUNT(*) AS total FROM operation_receipts")["rows"][0]["total"],
@@ -423,32 +511,8 @@ fn draft_links_guard_both_ends_and_recover() {
         2
     );
     let id = text(&receipt["request_id"]);
-    let row=&d.sql(&root,&format!(
-        "SELECT kind, actor_ref, fingerprint, authorization_ref, base_commit,
-          DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS stamp, workflow_evidence_json AS evidence, result_json AS result
-          FROM operation_receipts WHERE request_id = '{id}'"
-    ))["rows"][0];
-    let payload = json!([
-        row["kind"],
-        row["actor_ref"],
-        row["fingerprint"],
-        row["authorization_ref"],
-        row["base_commit"],
-        row["stamp"],
-        row["evidence"],
-        row["result"]
-    ]);
-    let pending = || {
-        let server: Value =
-            serde_json::from_slice(&fs::read(state.join("server.json")).unwrap()).unwrap();
-        let marker_data = json!({"version":3,"kind":"artifact.link-issue","workspace_id":workspace,
-            "launch_nonce":server["nonce"],"session_id":4294967294u64,"request_id":id,
-            "base_commit":row["base_commit"],"fingerprint":row["fingerprint"],
-            "area_id":AREA,"artifact_id":receipt["result"]["artifact_id"],
-            "receipt_digest":format!("{:x}", Sha256::digest(payload.to_string()))});
-        fs::write(&marker, marker_data.to_string()).unwrap();
-        fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
-    };
+    let intent = lost_ack(&d, &root, id);
+    let pending = || place_marker(&state, &intent);
     with_running(&d, &root, |_| {
         pending();
         let replay = apply(&d, &cwd, QUEEN, &[&request], 0);
