@@ -58,16 +58,31 @@ fn check(report: &Value, status: &str, stopped: Option<&str>) {
     assert_eq!(report["phase"], "before_work");
     assert_eq!(report["local_only"], true);
     assert_eq!(report["status"], status, "{report}");
-    assert!(report["observed_at"].as_str().unwrap().ends_with('Z'));
+    if matches!(stopped, Some("selection" | "runtime")) {
+        assert!(report["observed_at"].is_null());
+    } else {
+        assert!(report["observed_at"].as_str().unwrap().ends_with('Z'));
+    }
     let checks = report["checks"].as_array().unwrap();
     assert_eq!(checks.len(), CHECKS.len());
+    let observations = [
+        "matched",
+        "owned",
+        "absent",
+        "clean",
+        "valid",
+        "verified",
+        "ready",
+        "rechecked",
+    ];
     let mut reached = true;
-    for (row, name) in checks.iter().zip(CHECKS) {
+    for ((row, name), verified) in checks.iter().zip(CHECKS).zip(observations) {
         assert_eq!(row["check"], name);
         let expected = if stopped == Some(name) {
             reached = false;
             status
         } else if reached {
+            assert_eq!(row["observed"], verified);
             "pass"
         } else {
             "unverified"
@@ -132,7 +147,7 @@ fn readiness_rejects_missing_assertions_and_agent_roles_before_selection() {
     verify(&[], &values, 2, "INVALID_ARGUMENT");
     values.extend(["--work-root", path(&fixture.0)]);
     let output = command().arg("--json").args(&values).output().unwrap();
-    let missing = response(output, 2);
+    let missing = response(output, 4);
     check(&missing["context"], "blocked", Some("selection"));
     assert!(!missing.to_string().contains("canary"));
     for role in [
@@ -149,8 +164,26 @@ fn readiness_rejects_missing_assertions_and_agent_roles_before_selection() {
     ] {
         verify(&[], &[&values[..], extra].concat(), 2, "INVALID_ARGUMENT");
     }
-    assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
     assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
+
+    let settings = fixture.0.join(".local/hive/hive.yml");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    for malformed in [
+        "private-canary: [".to_owned(),
+        json!({
+            "version": 1, "work_root": root, "workspace": root, "workspace_id": REQUEST,
+            "area_id": AREA, "project_id": PROJECT
+        })
+        .to_string(),
+    ] {
+        fs::write(&settings, &malformed).unwrap();
+        let output = command().arg("--json").args(&values).output().unwrap();
+        let invalid = response(output, 2);
+        check(&invalid["context"], "fail", Some("selection"));
+        assert!(!invalid.to_string().contains("canary"));
+        assert_eq!(fs::read_to_string(&settings).unwrap(), malformed);
+    }
 }
 
 #[test]
@@ -317,6 +350,29 @@ fn readiness_checks_each_launch_and_only_the_intended_work() {
         interrupt_observation(device, &args, &state);
         assert_eq!(before, config());
         assert_eq!(start, contents());
+
+        let portable = device.worktree("portable");
+        let bindings = device.bindings(root, id, "trial", "assigned");
+        device.hive(
+            &portable,
+            &[
+                "config",
+                "setup",
+                "--workspace-slug",
+                "trial",
+                "--area",
+                "fixture",
+                "--project",
+                "assigned",
+            ],
+            0,
+        );
+        let attached = replace(&args, "--work-root", path(&portable));
+        check(&device.hive(&portable, &attached, 0)["data"], "pass", None);
+        fs::remove_file(&bindings).unwrap();
+        let missing = device.hive(&portable, &attached, 4);
+        check(&missing["context"], "blocked", Some("selection"));
+        assert!(!bindings.exists());
 
         device.hive(
             &device.repo,

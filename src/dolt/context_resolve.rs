@@ -260,6 +260,7 @@ fn resolve_workspace(
                     asset_commit,
                     &policy,
                     evidence.as_ref(),
+                    observe_time()?,
                 )
             })
             .map_err(|error| DoltFailure::with_context(context, error));
@@ -309,9 +310,9 @@ impl ValidatedRequest<'_> {
         asset_commit: &str,
         policy: &str,
         evidence: Option<&super::context_evidence::EvidenceFile>,
+        observed_at: time::OffsetDateTime,
     ) -> Result<DoltSuccess, HiveError> {
         // Freshness is checked under the runtime lock on the authenticated snapshot.
-        let observed_at = observe_time()?;
         let checked = evidence
             .map(|file| file.validate(&self.selection(workspace), observed_at))
             .transpose()?
@@ -349,6 +350,7 @@ pub(super) fn verify_references(
     workspace: &crate::workspace_config::Candidate,
     common: &CommonOptions,
     args: &crate::cli::ReadinessArgs,
+    observed_at: time::OffsetDateTime,
 ) -> Result<(), HiveError> {
     let context = ContextResolveArgs {
         policy_root: Some(args.policy_root.clone()),
@@ -378,6 +380,7 @@ pub(super) fn verify_references(
         &args.asset_commit,
         &policy,
         evidence.as_ref(),
+        observed_at,
     )?;
     Ok(())
 }

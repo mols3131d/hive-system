@@ -65,7 +65,9 @@ readiness=(
 
 Append any required arguments to the array **before** invoking it. Database and port are optional assertions when using the registered endpoint. The other selectors are required. They cannot override the saved scope. The command uses the owned reader on Linux and rejects agent mode. It never requests body declarations. Supply only `directive_receipts` in the [versioned evidence file](cli-verification.md#v2-current-context). Any later body disclosure needs its own approved Context invocation and evidence. Reference discovery cannot authenticate a human or grant execution authority.
 
-Inspect the v2 `workspace readiness` envelope. A successful observation is in `data`. A failed observation exits nonzero with the report in `context`. A parse error, denial or interruption can leave no report. Without `--json`, inspect the same check rows on stdout for success or stderr for failure.
+The report omits paths, identifiers, launch nonces, credentials, bodies and reference lists. Match it to the exact live invocation.
+
+Inspect the v2 `workspace readiness` envelope. A successful observation is in `data`. A failed observation exits nonzero with the report in `context`. The UTC `observed_at` is the instant used for Directive applicability under the lifecycle lock. It is null when no guarded observation survives. A parse error, denial or interruption can leave no report. Without `--json`, inspect the same check rows on stdout for success or stderr for failure.
 
 | Check | What a pass establishes |
 | --- | --- |
@@ -91,7 +93,10 @@ import json
 import subprocess
 import sys
 
-required = "selection runtime pending working_set validation context issue_ready stability".split()
+required = {
+    "selection": "matched", "runtime": "owned", "pending": "absent", "working_set": "clean",
+    "validation": "valid", "context": "verified", "issue_ready": "ready", "stability": "rechecked",
+}
 
 def unique(pairs):
     result = dict(pairs)
@@ -109,13 +114,17 @@ try:
     stamp = dt.datetime.fromisoformat(data["observed_at"])
     valid = (
         run.returncode == 0 and result["ok"] is True and result["schema_version"] == 2
-        and result["command"] == "workspace readiness" and "error" not in result
+        and set(result) == {"ok", "command", "schema_version", "data", "warnings"}
+        and result["command"] == "workspace readiness" and result["warnings"] == []
+        and set(data) == {"phase", "local_only", "observed_at", "status", "checks"}
         and data["phase"] == "before_work" and data["local_only"] is True
         and data["status"] == "pass" and start <= stamp <= end
-        and isinstance(rows, list) and [row["check"] for row in rows] == required
-        and all(row["status"] == "pass" and row["expected"] == row["observed"]
-                and all(isinstance(row[k], str) and row[k].strip()
-                        for k in ("expected", "source", "next_action")) for row in rows)
+        and isinstance(rows, list)
+        and [(r["check"], r["observed"]) for r in rows] == list(required.items())
+        and all(set(r) == {"check", "expected", "observed", "source", "status", "next_action"}
+                and r["status"] == "pass"
+                and all(isinstance(r[k], str) and r[k].strip()
+                        for k in ("expected", "source", "next_action")) for r in rows)
     )
 except (OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError):
     valid = False

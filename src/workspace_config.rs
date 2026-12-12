@@ -754,7 +754,7 @@ pub(crate) use unix::{Candidate, read_explicit, select_workspace, xdg_root};
 #[cfg(target_os = "linux")]
 pub(crate) use unix::verify_bootstrap_layout;
 #[cfg(target_os = "linux")]
-pub(crate) use unix::work_root::{record_output_preferences, resolve_records};
+pub(crate) use unix::work_root::{record_output_preferences, resolve_records, saved_work_scope};
 
 use crate::cli::{
     CommonOptions, ConfigExportArgs, ConfigScope, ConfigSetupArgs, ConfigShowArgs, Format,

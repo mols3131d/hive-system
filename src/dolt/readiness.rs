@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::cli::{CommonOptions, Format, ReadinessArgs};
 use crate::config_file::ScopedDirectory;
 use crate::error::{ErrorCode, HiveError};
-use crate::workspace_config::{Candidate, ScopeNeeds, resolve_records};
+use crate::workspace_config::{Candidate, saved_work_scope};
 use crate::workspace_runtime::{RuntimeTarget, with_operation_snapshot};
 
 use super::context_resolve::{observe_time, verify_references};
@@ -33,6 +33,19 @@ const CHECKS: [Check; 8] = [
 ];
 
 impl Check {
+    fn verified(self) -> &'static str {
+        match self {
+            Selection => "matched",
+            Runtime => "owned",
+            Pending => "absent",
+            Clean => "clean",
+            Validation => "valid",
+            Context => "verified",
+            Ready => "ready",
+            Stability => "rechecked",
+        }
+    }
+
     fn description(self) -> (&'static str, &'static str, &'static str, &'static str) {
         match self {
             Selection => (
@@ -106,7 +119,8 @@ impl Stop {
         use ErrorCode::*;
         match self.code {
             Blocked | PolicyUnavailable => "blocked",
-            InvalidConfig | NotFound if self.check == Selection => "blocked",
+            NotFound if self.check == Selection => "blocked",
+            InvalidConfig if self.check == Selection => "fail",
             InvalidArgument | IncompatiblePolicy | InvalidRecord | SchemaIncompatible
             | ConstraintViolation | DirtyConflict | Unauthorized | StaleRevision | NotFound => {
                 "fail"
@@ -120,12 +134,13 @@ pub(crate) fn observe(
     common: &CommonOptions,
     args: &ReadinessArgs,
 ) -> Result<Value, Box<DoltFailure>> {
-    let observation = Selection.check(observe_time());
-    let at = observation
-        .as_ref()
-        .ok()
-        .map(|time| super::context_workflow::format_observed_at(*time));
-    let stop = observation.and_then(|_| assess(common, args)).err();
+    let (at, stop) = match assess(common, args) {
+        Ok((at, stopped)) => (
+            Some(super::context_workflow::format_observed_at(at)),
+            stopped,
+        ),
+        Err(stop) => (None, Some(stop)),
+    };
     let mut reached = true;
     let mut checks = Vec::new();
     for check in CHECKS {
@@ -137,7 +152,7 @@ pub(crate) fn observe(
             } else if reached {
                 (
                     "pass",
-                    json!(expected),
+                    json!(check.verified()),
                     "Keep this observation with the current invocation only.",
                 )
             } else {
@@ -171,7 +186,10 @@ pub(crate) fn observe(
     Ok(report)
 }
 
-fn assess(common: &CommonOptions, args: &ReadinessArgs) -> Result<(), Stop> {
+fn assess(
+    common: &CommonOptions,
+    args: &ReadinessArgs,
+) -> Result<(time::OffsetDateTime, Option<Stop>), Stop> {
     let target = Selection.check(RuntimeTarget::registered(&args.target))?;
     let (root, workspace) = Selection.check(saved_selection(common, args))?;
     // Keep the inner result provisional. A failed ownership or marker recheck
@@ -179,8 +197,13 @@ fn assess(common: &CommonOptions, args: &ReadinessArgs) -> Result<(), Stop> {
     Runtime.check(with_operation_snapshot(
         &workspace,
         target,
-        |snapshot, pending| Ok(inspect(snapshot, pending, &root, &workspace, common, args)),
-    ))?
+        |snapshot, pending| {
+            // One instant governs both Directive applicability and the report.
+            let at = observe_time()?;
+            let result = inspect(snapshot, pending, &root, &workspace, common, args, at);
+            Ok((at, result.err()))
+        },
+    ))
 }
 
 fn saved_selection(
@@ -188,20 +211,7 @@ fn saved_selection(
     args: &ReadinessArgs,
 ) -> Result<(ScopedDirectory, Candidate), HiveError> {
     let work_root = common.work_root.as_deref().expect("required work root");
-    let root = ScopedDirectory::open_absolute(work_root)?;
-    let saved = resolve_records(
-        &CommonOptions {
-            workspace: None,
-            work_root: Some(work_root.to_owned()),
-            project: None,
-            format: common.format,
-        },
-        None,
-        ScopeNeeds {
-            area: Some("--area"),
-            project: Some("--project"),
-        },
-    )?;
+    let (root, saved) = saved_work_scope(work_root)?;
     // Assertions are never passed as overrides to configuration resolution.
     if common.workspace.as_ref() != Some(&saved.workspace.root.path)
         || args.target.workspace_id.as_deref() != Some(saved.workspace.workspace_id())
@@ -224,6 +234,7 @@ fn inspect(
     workspace: &Candidate,
     common: &CommonOptions,
     args: &ReadinessArgs,
+    observed_at: time::OffsetDateTime,
 ) -> Result<(), Stop> {
     if pending {
         return Err(Stop {
@@ -246,7 +257,13 @@ fn inspect(
             code: ErrorCode::ConstraintViolation,
         });
     }
-    Context.check(verify_references(snapshot, workspace, common, args))?;
+    Context.check(verify_references(
+        snapshot,
+        workspace,
+        common,
+        args,
+        observed_at,
+    ))?;
     let issue = Ready.check(SelectedIssue::read(snapshot, &args.issue))?;
     let blockers = Ready.check(
         Readiness::default().reasons(snapshot, std::iter::once((issue.id(), issue.area_id()))),
