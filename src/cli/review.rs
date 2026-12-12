@@ -2,7 +2,28 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, ValueEnum};
+use clap::{ArgMatches, Args, ValueEnum};
+
+// Only these writers accept a preview or inline decision. Match the
+// canonical names supplied by Clap, including during error recovery.
+fn supports_inline(domain: &str, action: &str) -> bool {
+    matches!(
+        (domain, action),
+        ("area", "create")
+            | ("project", "create" | "add-issue")
+            | ("artifact", "create" | "update")
+            | (
+                "issue",
+                "create" | "update" | "note" | "select" | "claim" | "release" | "submit" | "accept"
+            )
+    )
+}
+
+pub(super) fn inline_command(matches: &ArgMatches) -> Option<(&str, &str)> {
+    let (domain, subcommand) = matches.subcommand()?;
+    let action = subcommand.subcommand_name()?;
+    supports_inline(domain, action).then_some((domain, action))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Decision {
@@ -57,16 +78,26 @@ pub(crate) struct InlineDecision {
     pub(crate) expires_at: Option<String>,
 }
 
-// A few lifecycle commands share transition fields but have additional
-// authority requirements outside the inline review workflow.
-pub(super) fn file_only(command: clap::Command) -> clap::Command {
-    let review = command
+// A shared argument struct does not give every command inline support.
+pub(super) fn configure(domain: clap::Command) -> clap::Command {
+    let name = domain.get_name().to_owned();
+    domain.mut_subcommands(|command| {
+        if supports_inline(&name, command.get_name()) {
+            command
+        } else {
+            file_only(command)
+        }
+    })
+}
+
+fn file_only(command: clap::Command) -> clap::Command {
+    let Some(group) = command
         .get_groups()
         .find(|group| Some(group.get_id()) == InlineDecision::group_id().as_ref())
-        .expect("transition includes write review")
-        .get_args()
-        .cloned()
-        .collect::<Vec<_>>();
+    else {
+        return command;
+    };
+    let review = group.get_args().cloned().collect::<Vec<_>>();
     command.mut_args(|arg| {
         if arg.get_id() == "evidence_file" {
             arg.required(true)
@@ -86,31 +117,91 @@ pub(super) fn file_only(command: clap::Command) -> clap::Command {
 
 #[cfg(test)]
 mod tests {
-    use crate::cli::{Format, ParseFailure, parse_args};
+    use crate::cli::{
+        Format, ParseFailure, command_tree, matched_leaf, parse_args, requested_format,
+        retry_write_failure,
+    };
 
     #[test]
-    fn only_trial_transitions_offer_inline_review() {
-        for (action, supported) in [
-            ("select", true),
-            ("claim", true),
-            ("release", true),
-            ("submit", true),
-            ("accept", true),
-            ("recover", false),
-            ("request-changes", false),
-            ("submit-epic", false),
-            ("cancel", false),
-            ("reopen", false),
-        ] {
-            let args = ["hive", "issue", action, "--help"];
-            let Err(ParseFailure::Display(help)) = parse_args(args.map(Into::into).into()) else {
-                panic!("expected help for {action}");
-            };
-            let text = help.to_string();
-            assert_eq!(text.contains("--preview"), supported, "{action}");
-            assert_eq!(text.contains("--decision"), supported, "{action}");
-            assert_eq!(text.contains("--review-id"), supported, "{action}");
-            assert!(text.contains("--evidence-file"));
+    fn only_trial_writers_offer_inline_review() {
+        let expected = [
+            ("area", "create"),
+            ("project", "create"),
+            ("project", "add-issue"),
+            ("artifact", "create"),
+            ("artifact", "update"),
+            ("issue", "create"),
+            ("issue", "update"),
+            ("issue", "note"),
+            ("issue", "select"),
+            ("issue", "claim"),
+            ("issue", "release"),
+            ("issue", "submit"),
+            ("issue", "accept"),
+        ];
+        let mut found = 0;
+        for domain in command_tree().get_subcommands() {
+            for action in domain.get_subcommands() {
+                let pair = (domain.get_name(), action.get_name());
+                let supported = expected.contains(&pair);
+                assert_eq!(
+                    super::supports_inline(pair.0, pair.1),
+                    supported,
+                    "{pair:?}"
+                );
+                if !action
+                    .get_arguments()
+                    .any(|arg| arg.get_id() == "evidence_file")
+                {
+                    continue;
+                }
+                found += usize::from(supported);
+                let args = ["hive", pair.0, pair.1, "--help"];
+                let Err(ParseFailure::Display(help)) = parse_args(args.map(Into::into).into())
+                else {
+                    panic!("expected help for {pair:?}");
+                };
+                let text = help.to_string();
+                for option in ["--preview", "--decision", "--review-id"] {
+                    assert_eq!(text.contains(option), supported, "{pair:?} {option}");
+                }
+                assert!(text.contains("--evidence-file"), "{pair:?}");
+            }
+        }
+        assert_eq!(found, expected.len());
+    }
+
+    #[test]
+    fn late_json_recovery_uses_the_canonical_action_even_if_help_changes() {
+        for (action, supported) in [("claim", true), ("recover", false)] {
+            let cli = command_tree().mut_subcommand("issue", |issue| {
+                issue.mut_subcommand(action, |leaf| {
+                    leaf.alias("alternate")
+                        .mut_arg("preview", |arg| arg.hide(supported))
+                })
+            });
+            let args = [
+                "hive",
+                "issue",
+                "alternate",
+                "--decision",
+                "invalid",
+                "--unknown=literal",
+                "--json",
+            ]
+            .map(Into::into);
+            let matches = retry_write_failure(
+                &cli,
+                &args,
+                clap::error::ErrorKind::InvalidValue,
+                "issue",
+                &[action],
+            );
+            assert_eq!(matches.is_some(), supported, "{action}");
+            if let Some(matches) = matches {
+                let (_, leaf) = matched_leaf(&cli, &matches).unwrap();
+                assert_eq!(requested_format(Some(&matches), Some(leaf)), Format::Json);
+            }
         }
     }
 

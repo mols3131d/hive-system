@@ -1197,6 +1197,7 @@ fn command_tree() -> clap::Command {
         .subcommand_required(true)
         .mut_subcommands(add_leaf_options),
     )
+    .mut_subcommands(review::configure)
 }
 fn issue_commands(cli: clap::Command) -> clap::Command {
     cli.mut_subcommand("issue", |issue| {
@@ -1258,12 +1259,6 @@ fn issue_commands(cli: clap::Command) -> clap::Command {
                 clap::Command::new("remove-dependency")
                     .about("Remove an exact Issue prerequisite."),
             )))
-            .mut_subcommands(|leaf| match leaf.get_name() {
-                "cancel" | "reopen" | "recover" | "submit-epic" | "request-changes" => {
-                    review::file_only(leaf)
-                }
-                _ => leaf,
-            })
     })
 }
 fn bot_commands(cli: clap::Command) -> clap::Command {
@@ -1543,6 +1538,13 @@ pub(crate) fn parse_args(args: Vec<std::ffi::OsString>) -> Result<Invocation, Pa
                     .command
             }
         };
+        if command
+            .issue_transition_args()
+            .is_some_and(|args| args.review.evidence_file.is_none())
+            && review::inline_command(&matches).is_none()
+        {
+            return Err("This Issue transition requires --evidence-file.");
+        }
         command.validate(&common)?;
         Ok((common, command, role::resolve(&matches)?))
     };
@@ -2461,13 +2463,8 @@ fn retry_write_failure(
                 .ignore_errors(true)
                 .try_get_matches_from(args)
                 .ok()?;
-            let (action, _) = partial.subcommand_matches(domain)?.subcommand()?;
-            let leaf = retry.find_subcommand(domain)?.find_subcommand(action)?;
-            if !actions.contains(&action)
-                || !leaf
-                    .get_arguments()
-                    .any(|arg| arg.get_id() == "preview" && !arg.is_hide_set())
-            {
+            let (matched_domain, action) = review::inline_command(&partial)?;
+            if matched_domain != domain || !actions.contains(&action) {
                 return None;
             }
             replay_unknown_options(&retry, args, &error, (domain, action), true, false)?
@@ -2817,17 +2814,6 @@ impl Command {
                     return Err("Issue update requires exact current Area and Issue scope.");
                 }
                 Ok(())
-            }
-            Self::IssueCancel(_)
-            | Self::IssueReopen(_)
-            | Self::IssueRelease(_, true)
-            | Self::IssueSubmitEpic(_)
-            | Self::IssueRequestChanges(_)
-                if self
-                    .issue_transition_args()
-                    .is_some_and(|args| args.review.evidence_file.is_none()) =>
-            {
-                Err("This Issue transition requires --evidence-file.")
             }
             command if command.issue_transition_args().is_some() => {
                 if common.project.is_some() {
