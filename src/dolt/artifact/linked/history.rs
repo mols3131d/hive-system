@@ -6,6 +6,7 @@ use crate::dolt::{
     scope::require_active_area_at,
     writes::VerifiedReceipt,
 };
+use crate::error::pending_commit_uncertain;
 
 pub(super) struct Artifact {
     pub(super) kind: String,
@@ -91,19 +92,23 @@ pub(in crate::dolt) fn check_receipt(
     actor: &str,
     receipt: &HistoricalReceipt,
 ) -> Result<Receipt, HiveError> {
+    if receipt.actor_ref != actor {
+        return Err(workflow::unverified());
+    }
     let result: ResultRow = receipt.decode_result()?;
     let evidence: Evidence = receipt.decode_evidence()?;
-    let created = workflow::parse_time(&receipt.created_at).ok_or_else(workflow::unverified)?;
-    evidence.verify(
-        &snapshot.workspace_id,
-        request,
-        actor,
-        &receipt.fingerprint,
-        created,
-    )?;
+    let created = workflow::parse_time(&receipt.created_at).ok_or_else(pending_commit_uncertain)?;
+    evidence
+        .verify(
+            &snapshot.workspace_id,
+            request,
+            actor,
+            &receipt.fingerprint,
+            created,
+        )
+        .map_err(|_| pending_commit_uncertain())?;
     let link = evidence.link;
-    if receipt.actor_ref != actor
-        || receipt.authorization_ref != evidence.authorization_ref
+    if receipt.authorization_ref != evidence.authorization_ref
         || evidence.operation != operation
         || result.version != 1
         || area != Some(link.area_id.as_str())
@@ -123,7 +128,7 @@ pub(in crate::dolt) fn check_receipt(
             .as_ref()
             .is_some_and(|r| !is_uuid_v7(r) || Some(r) == link.expected_target_revision.as_ref())
     {
-        return Err(workflow::unverified());
+        return Err(pending_commit_uncertain());
     }
     Ok(Receipt {
         operation,

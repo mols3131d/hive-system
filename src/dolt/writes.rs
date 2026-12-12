@@ -22,7 +22,8 @@ use super::{
     project::planning::{self, add_issue},
     read_error,
     receipt_history::{
-        HistoricalReceipt, has_receipt_history, receipt_at, receipt_introduction, valid_sha256,
+        HistoricalReceipt, has_receipt_history, original_for_conflict, receipt_at,
+        receipt_introduction, typed_write_receipt_at, valid_sha256,
     },
 };
 use crate::error::{ErrorCode, HiveError, pending_commit_uncertain as uncertain};
@@ -546,8 +547,15 @@ pub(super) fn execute<'a>(
         }
         require_clean(&mut snapshot.connection, &snapshot.commit)?;
         let commit = snapshot.commit.clone();
-        let existing =
-            receipt_at(snapshot, request.request_id, &commit, None).map_err(|_| uncertain())?;
+        let existing = match request.kind {
+            Kind::Create
+            | Kind::Update
+            | Kind::ArtifactCreate
+            | Kind::ArtifactUpdate
+            | Kind::Linked(_) => typed_write_receipt_at(snapshot, request.request_id, &commit),
+            _ => receipt_at(snapshot, request.request_id, &commit, None),
+        }
+        .map_err(|_| uncertain())?;
         mutation.verify_decision(observe_time()?)?;
         let (outcome, base, introduced, verified) = if let Some(receipt) = existing {
             if matches!(
@@ -565,44 +573,64 @@ pub(super) fn execute<'a>(
             {
                 check_fingerprint(&receipt.fingerprint, request.fingerprint, request.kind)?;
             }
-            let scoped = ScopedReceipt::read(
-                snapshot,
-                request.kind,
-                request.request_id,
-                request.area_id,
-                request.record_id,
-                request.actor,
-                &receipt,
-            )
-            .or_else(|error| {
-                // Issue scope denials precede fingerprint conflicts. When the
-                // stored payload cannot be decoded, still distinguish a reused
-                // UUID from a retry of the same write.
-                if matches!(request.kind, Kind::Create | Kind::Update)
-                    && matches!(error.code, ErrorCode::CommitUncertain)
-                {
-                    check_fingerprint(&receipt.fingerprint, request.fingerprint, request.kind)?;
+            let issue_write = matches!(request.kind, Kind::Create | Kind::Update);
+            let read = |snapshot: &Snapshot, row: &HistoricalReceipt| {
+                ScopedReceipt::read(
+                    snapshot,
+                    request.kind,
+                    request.request_id,
+                    request.area_id,
+                    request.record_id,
+                    request.actor,
+                    row,
+                )
+            };
+            if issue_write && receipt.fingerprint != request.fingerprint {
+                // Resolve only the rejection code from the original Issue scope.
+                // Never use a prior row to accept a damaged current receipt.
+                if receipt.kind == request.kind.name() {
+                    let original = original_for_conflict(snapshot, request.request_id, &receipt)
+                        .map_err(|_| workflow::unverified())?;
+                    if let Err(error) = read(snapshot, &original)
+                        && matches!(error.code, ErrorCode::AuthorityUnverified)
+                    {
+                        return Err(error);
+                    }
                 }
-                Err(error)
+                return Err(conflict(request.kind));
+            }
+            let scoped = read(snapshot, &receipt).map_err(|error| {
+                // The current decision and scope were verified above. A
+                // matching fingerprint binds the same Area and target.
+                if issue_write
+                    && receipt.kind == request.kind.name()
+                    && receipt.actor_ref == request.actor
+                {
+                    uncertain()
+                } else {
+                    error
+                }
             })?;
             check_fingerprint(&receipt.fingerprint, request.fingerprint, request.kind)?;
-            if let ScopedReceipt::Create(result) = &scoped {
-                result.check_current_scope(snapshot)?;
-            }
-            if let ScopedReceipt::ArtifactCreate(scoped) = &scoped {
-                artifact_create::check_current_scope(snapshot, scoped)?;
-            }
-            if let ScopedReceipt::Linked(scoped) = &scoped {
-                scoped.check_current_scope(snapshot)?;
-            }
             if let ScopedReceipt::AreaCreate(scoped) = &scoped {
                 area_create::check_current_scope(snapshot, scoped)?;
             }
             let introduced = receipt_introduction(snapshot, request.request_id, &receipt)
                 .map_err(|_| uncertain())?;
+            // Generated IDs come from the receipt. Only a proven historical
+            // effect can turn a missing or moved record into a scope denial.
+            let current_scope = match &scoped {
+                ScopedReceipt::Create(row) => row.check_current_scope(snapshot),
+                ScopedReceipt::ArtifactCreate(row) => {
+                    artifact_create::check_current_scope(snapshot, row)
+                }
+                ScopedReceipt::Linked(row) => row.check_current_scope(snapshot),
+                _ => Ok(()),
+            };
             let result = scoped
                 .verify(snapshot, &introduced, &receipt)
                 .map_err(|_| uncertain())?;
+            current_scope?;
             mutation.verify_replay_decision(snapshot, &receipt.base_commit)?;
             require_clean(&mut snapshot.connection, &commit)?;
             runtime.check()?;

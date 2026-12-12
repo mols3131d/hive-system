@@ -80,7 +80,7 @@ pub(crate) fn run(
                         let entry = unique(&entries, id).and_then(|(path, draft)| {
                             draft.validate(workspace.workspace_id(), area)?;
                             draft.authorize(role)?;
-                            check_base(&ctx, snapshot, draft, Check::Apply)?;
+                            check_apply_base(&ctx, snapshot, draft)?;
                             Ok((path, draft))
                         });
                         Selected {
@@ -333,14 +333,18 @@ fn inspect(
     if changed {
         draft.authorize(ctx.role)?;
     }
-    let recorded = check_base(ctx, snapshot, draft, Check::Status)?;
+    let head = snapshot.commit.clone();
+    let recorded = receipt_at(snapshot, &h.request_id, &head, None)?;
+    if recorded.is_none() {
+        check_base(ctx, snapshot, draft)?;
+    }
     let request = if changed {
         draft.request(ctx, actor, &entry.path, None)?.data["request"].clone()
     } else {
         Value::Null
     };
-    if let Some(fingerprint) = recorded {
-        if request["binding"]["fingerprint"] != fingerprint {
+    if let Some(receipt) = recorded {
+        if request["binding"]["fingerprint"] != receipt.fingerprint {
             return Err(HiveError::new(
                 ErrorCode::RequestConflict,
                 "This request ID already has a different receipt. Start a fresh draft.",
@@ -356,31 +360,30 @@ fn inspect(
     Ok(if h.base.is_some() { "edit" } else { "add" })
 }
 
-enum Check {
-    Status,
-    Apply,
-}
-
-// Validate the complete edit baseline before preparing a review or writing.
-// Existing requests must go through receipt replay, even after later edits.
-fn check_base(
+// A retry need not match today's revisions. Leave all receipt contents to
+// the locked writer after it checks the current decision and scope.
+fn check_apply_base(
     ctx: &Context<'_>,
     snapshot: &mut Snapshot,
     draft: &Draft,
-    check: Check,
-) -> Result<Option<String>, HiveError> {
+) -> Result<(), HiveError> {
+    let present: Vec<u8> = snapshot
+        .exec_rows(
+            |commit| format!(
+                "SELECT 1 FROM operation_receipts AS OF '{commit}' WHERE CAST(request_id AS BINARY) = ? LIMIT 1"
+            ),
+            (&draft.header.request_id,),
+        )
+        .map_err(|_| pending_commit_uncertain())?;
+    if present.is_empty() {
+        check_base(ctx, snapshot, draft)?;
+    }
+    Ok(())
+}
+
+fn check_base(ctx: &Context<'_>, snapshot: &mut Snapshot, draft: &Draft) -> Result<(), HiveError> {
     let h = &draft.header;
     let head = snapshot.commit.clone();
-    // An unreadable receipt cannot rule out an earlier commit. Match the
-    // locked writer on apply, but preserve the read diagnostic for status.
-    let recorded =
-        receipt_at(snapshot, &h.request_id, &head, None).map_err(|error| match check {
-            Check::Apply => pending_commit_uncertain(),
-            Check::Status => error,
-        })?;
-    if let Some(receipt) = recorded {
-        return Ok(Some(receipt.fingerprint));
-    }
     let stale = || {
         HiveError::new(
             ErrorCode::StaleRevision,
@@ -416,7 +419,7 @@ fn check_base(
             "Draft changes require active Area ancestry.",
         )?;
     }
-    Ok(None)
+    Ok(())
 }
 
 struct Selected<'a> {

@@ -16,6 +16,7 @@ use crate::dolt::{
         invalid, new_uuid_v7, valid_title,
     },
 };
+use crate::error::pending_commit_uncertain;
 
 pub(in crate::dolt) const KIND: &str = "issue.create";
 const MAX_BODY_BYTES: usize = 256 * 1024;
@@ -458,7 +459,7 @@ pub(in crate::dolt) fn check_scope(
             )
         })
     {
-        return Err(workflow::unverified());
+        return Err(pending_commit_uncertain());
     }
     Ok(result)
 }

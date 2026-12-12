@@ -1,23 +1,95 @@
-//! Only malformed stored payloads make these retries uncertain. Current
-//! approvals are checked independently, before historical proof is considered.
+//! Current approvals are checked independently, before historical proof.
 use super::*;
 
 #[test]
 #[ignore = "requires pinned Dolt, Git, local TCP and Linux pidfds"]
 fn draft_incomplete_stored_results_stop_retries() {
-    check_receipts("result_json", "{}");
+    check_receipts("result_json = '{}'");
 }
 
 #[test]
 #[ignore = "requires pinned Dolt, Git, local TCP and Linux pidfds"]
 fn draft_incomplete_stored_evidence_stops_retries() {
+    check_receipts(r#"workflow_evidence_json = '{"private":"synthetic-private-field"}'"#);
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, Git, local TCP and Linux pidfds"]
+fn draft_unsupported_result_versions_stop_retries() {
+    check_receipts("result_json = JSON_SET(result_json, '$.version', 2)");
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, Git, local TCP and Linux pidfds"]
+fn draft_unsupported_evidence_versions_stop_retries() {
+    check_receipts("workflow_evidence_json = JSON_SET(workflow_evidence_json, '$.version', 2)");
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, Git, local TCP and Linux pidfds"]
+fn draft_invalid_stored_revisions_stop_retries() {
     check_receipts(
-        "workflow_evidence_json",
-        r#"{"private":"synthetic-private-field"}"#,
+        "result_json = CASE WHEN kind IN ('issue.create', 'issue.update')
+             THEN JSON_SET(result_json, '$.issue_revision', 'synthetic-private-field')
+             ELSE JSON_SET(result_json, '$.artifact_revision', 'synthetic-private-field') END",
     );
 }
 
-fn check_receipts(column: &str, malformed: &str) {
+#[test]
+#[ignore = "requires pinned Dolt, Git, local TCP and Linux pidfds"]
+fn draft_invalid_stored_validity_stops_retries() {
+    check_receipts(
+        "workflow_evidence_json = JSON_SET(workflow_evidence_json, '$.expires_at', '1999-01-01T00:00:00Z')",
+    );
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, Git, local TCP and Linux pidfds"]
+fn draft_inconsistent_stored_targets_stop_retries() {
+    check_receipts(&format!(
+        "result_json = CASE WHEN kind IN ('issue.create', 'issue.update')
+             THEN JSON_SET(result_json, '$.issue_id', '{ABSENT}')
+             ELSE JSON_SET(result_json, '$.artifact_id', '{ABSENT}') END",
+    ));
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, Git, local TCP and Linux pidfds"]
+fn draft_contradictory_stored_areas_stop_retries() {
+    check_receipts(&format!(
+        "result_json = JSON_SET(result_json, '$.area_id', '{OTHER_AREA}')"
+    ));
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, Git, local TCP and Linux pidfds"]
+fn draft_contradictory_stored_evidence_preserves_original_scope() {
+    check_receipts(&format!(
+        "workflow_evidence_json = CASE WHEN kind = 'artifact.create-for-issue'
+         THEN JSON_SET(workflow_evidence_json, '$.link.area_id', '{OTHER_AREA}')
+         ELSE JSON_SET(workflow_evidence_json, '$.area_id', '{OTHER_AREA}') END"
+    ));
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, Git, local TCP and Linux pidfds"]
+fn draft_oversized_stored_results_preserve_request_conflicts() {
+    check_receipts("result_json = JSON_SET(result_json, '$.oversized', REPEAT('x', 262145))");
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, Git, local TCP and Linux pidfds"]
+fn draft_non_object_results_preserve_current_refusals() {
+    check_receipts("result_json = '[]'");
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, Git, local TCP and Linux pidfds"]
+fn draft_non_object_evidence_preserves_current_refusals() {
+    check_receipts("workflow_evidence_json = '[]'");
+}
+
+fn check_receipts(change: &str) {
     let d = Device::new("receipts");
     let root = d.fixture.dir("workspace");
     let workspace = seed(&d, &root);
@@ -27,14 +99,22 @@ fn check_receipts(column: &str, malformed: &str) {
     let (requests, next, denied, issue) = with_running(&d, &root, |port| {
         connect(&d, cwd, &root, &workspace, port);
         let mut requests = vec![];
+        let mut denied = vec![];
         let mut commit = |file: &File, kind: &str| {
-            let approved = file.decision(&d, &status(&d, cwd, QUEEN), kind, "allow");
+            let review = status(&d, cwd, QUEEN);
+            denied.push(file.decision(&d, &review, kind, "deny"));
+            let approved = file.decision(&d, &review, kind, "allow");
             let saved = apply(&d, cwd, QUEEN, &[&approved], 0);
             assert_eq!(saved[0]["outcome"], "confirmed");
             requests.push(approved);
             saved[0]["result"].clone()
         };
         let issue = File::open(&d, cwd, &["new", "issue", "--title", "Initial"]);
+        // Exercise the v2 fingerprint with v1 result and evidence schemas.
+        issue.edit(
+            |h| h["acceptance_criteria"] = json!("Compare both totals"),
+            "",
+        );
         // A separate allowed payload reuses the UUID. It must remain a
         // request conflict even if the original result is unreadable.
         let original = fs::read(&issue.path).unwrap();
@@ -50,7 +130,6 @@ fn check_receipts(column: &str, malformed: &str) {
         let other = issue.decision(&d, &review, "issue.create", "allow");
         fs::rename(other.split_once('=').unwrap().1, &other_area).unwrap();
         fs::write(&issue.path, original).unwrap();
-        let denied = issue.decision(&d, &status(&d, cwd, QUEEN), "issue.create", "deny");
         commit(&issue, "issue.create");
         let update = File::open(&d, cwd, &["edit", "issue", ISSUE]);
         update.edit(|_| {}, "Updated Issue body");
@@ -99,29 +178,62 @@ fn check_receipts(column: &str, malformed: &str) {
     let wrong_evidence = format!("{}={}", issue.request, next.split_once('=').unwrap().1);
 
     // Every receipt in this isolated, stopped store came from the five
-    // approved writes above. Keep valid JSON objects and exact fingerprints.
+    // approved writes above. Keep the exact request IDs and fingerprints.
     d.sql(&root, &format!(
-        "UPDATE operation_receipts SET {column} = '{malformed}';
-         CALL DOLT_COMMIT('-am','Incomplete stored payload','--author','Synthetic <fixture@example.invalid>');"
+        "UPDATE operation_receipts SET {change};
+         CALL DOLT_COMMIT('-am','Invalid stored payload','--author','Synthetic <fixture@example.invalid>');"
     ));
+    let next_id = next.split_once('=').unwrap().0;
     let state = || {
         d.sql(
             &root,
-            "SELECT DOLT_HASHOF('HEAD') AS head,
+            &format!("SELECT DOLT_HASHOF('HEAD') AS head,
                 DOLT_HASHOF_DB('WORKING') AS working, DOLT_HASHOF_DB('STAGED') AS staged,
-                (SELECT COUNT(*) FROM operation_receipts) AS receipts",
+                (SELECT COUNT(*) FROM operation_receipts) AS receipts,
+                (SELECT COUNT(*) FROM operation_receipts WHERE request_id = '{next_id}') AS tail_receipts"),
         )
     };
     let before = state();
     assert_eq!(before["rows"][0]["receipts"], 5);
+    assert_eq!(before["rows"][0]["tail_receipts"], 0);
     let retries = with_running(&d, &root, |_| {
-        for input in [&denied, &incomplete, &wrong_evidence] {
+        let missing: Vec<_> = requests
+            .iter()
+            .map(|item| {
+                format!(
+                    "{}={}",
+                    item.split_once('=').unwrap().0,
+                    d.fixture.0.join("missing.json").display()
+                )
+            })
+            .collect();
+        for decisions in [&denied, &missing] {
+            let batch: Vec<_> = decisions.iter().map(String::as_str).collect();
+            let refusal = apply(&d, cwd, QUEEN, &batch, 7);
+            for item in refusal.as_array().unwrap() {
+                assert_eq!(item["error"]["code"], "AUTHORITY_UNVERIFIED");
+                assert_eq!(item["outcome"], "failed");
+            }
+        }
+        for input in [&incomplete, &wrong_evidence] {
             let refusal = apply(&d, cwd, QUEEN, &[input], 7);
             assert_eq!(refusal[0]["error"]["code"], "AUTHORITY_UNVERIFIED");
             assert_eq!(refusal[0]["outcome"], "failed");
         }
         let refused = apply(&d, cwd, DRONE, &[&requests[0]], 6);
         assert_eq!(refused[0]["error"]["code"], "UNAUTHORIZED");
+        let retried = requests
+            .iter()
+            .map(|item| {
+                d.command(&d.binary, cwd)
+                    .args([
+                        "--json", "draft", "apply", "--actor", ACTOR, "--item", item, "--item",
+                        &next,
+                    ])
+                    .output()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
         let original = fs::read(&issue.path).unwrap();
         issue.edit(|_| {}, "Another payload");
         let collision = format!("{}={}", issue.request, alternate.display());
@@ -140,21 +252,8 @@ fn check_receipts(column: &str, malformed: &str) {
         );
         assert_eq!(refusal["error"]["code"], "AUTHORITY_UNVERIFIED");
         fs::write(&issue.path, original).unwrap();
-        requests
-            .iter()
-            .map(|item| {
-                d.command(&d.binary, cwd)
-                    .args([
-                        "--json", "draft", "apply", "--actor", ACTOR, "--item", item, "--item",
-                        &next,
-                    ])
-                    .output()
-                    .unwrap()
-            })
-            .collect::<Vec<_>>()
+        retried
     });
-    let exits: Vec<_> = retries.iter().map(|r| r.status.code()).collect();
-    assert_eq!(exits, [Some(8); 5]);
     for (output, item) in retries.into_iter().zip(&requests) {
         let report = response(output, 8);
         assert_eq!(report["error"]["code"], "COMMIT_UNCERTAIN");
@@ -166,7 +265,7 @@ fn check_receipts(column: &str, malformed: &str) {
         assert_eq!(items[0]["error"]["code"], "COMMIT_UNCERTAIN");
         assert_eq!(
             items[1],
-            json!({"request_id":next.split_once('=').unwrap().0,"outcome":"not_attempted"})
+            json!({"request_id":next_id,"outcome":"not_attempted"})
         );
     }
     assert_eq!(state(), before);

@@ -18,7 +18,7 @@ use crate::dolt::{
         invalid, new_uuid_v7, valid_revision, valid_title,
     },
 };
-use crate::error::{ErrorCode, HiveError};
+use crate::error::{ErrorCode, HiveError, pending_commit_uncertain};
 
 use super::{
     MAX_BODY_BYTES, ScopeKind,
@@ -499,6 +499,9 @@ pub(in crate::dolt) fn check_scope(
     actor: &str,
     receipt: &HistoricalReceipt,
 ) -> Result<ScopedCreate, HiveError> {
+    if receipt.kind != KIND || receipt.actor_ref != actor {
+        return Err(workflow::unverified());
+    }
     let result: CreateResult = receipt.decode_result()?;
     let evidence: CreateEvidence = receipt.decode_evidence()?;
     let scope = Scope {
@@ -517,8 +520,6 @@ pub(in crate::dolt) fn check_scope(
     let valid_evidence_version =
         evidence.version == 1 || (evidence.version == DELEGATED_SNAPSHOT && area.is_some());
     if !valid_evidence_version
-        || receipt.kind != KIND
-        || receipt.actor_ref != actor
         || result.version != 1
         || result.area_id.as_deref() != area
         || artifact.is_some_and(|id| id != result.artifact_id)
@@ -530,7 +531,7 @@ pub(in crate::dolt) fn check_scope(
             scope.verifies(&evidence, request, &receipt.fingerprint, created)
         })
     {
-        return Err(workflow::unverified());
+        return Err(pending_commit_uncertain());
     }
     Ok(ScopedCreate {
         result,

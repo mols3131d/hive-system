@@ -17,7 +17,7 @@ use crate::dolt::{
         invalid, new_uuid_v7, valid_revision, valid_title,
     },
 };
-use crate::error::{ErrorCode, HiveError};
+use crate::error::{ErrorCode, HiveError, pending_commit_uncertain};
 
 pub(in crate::dolt) const KIND: &str = "issue.update";
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
@@ -593,16 +593,18 @@ pub(in crate::dolt) fn check_scope(
             .all(|pair| (pair[0] as usize) < pair[1] as usize)
         || evidence.authorization_ref != receipt.authorization_ref
     {
-        return Err(workflow::unverified());
+        return Err(pending_commit_uncertain());
     }
-    let created = workflow::parse_time(&receipt.created_at).ok_or_else(workflow::unverified)?;
-    scope.verify(
-        &evidence,
-        request,
-        &receipt.fingerprint,
-        &evidence.expected_issue_revision,
-        created,
-    )?;
+    let created = workflow::parse_time(&receipt.created_at).ok_or_else(pending_commit_uncertain)?;
+    scope
+        .verify(
+            &evidence,
+            request,
+            &receipt.fingerprint,
+            &evidence.expected_issue_revision,
+            created,
+        )
+        .map_err(|_| pending_commit_uncertain())?;
     Ok(ScopedUpdate {
         result,
         expected: evidence.expected_issue_revision,
