@@ -2515,13 +2515,13 @@ fn matched_leaf<'a>(
     matches: &'a ArgMatches,
 ) -> Option<(String, &'a ArgMatches)> {
     let (first, subcommand) = matches.subcommand()?;
+    // Only registered names may reach response and diagnostic command fields.
+    let domain = cli.find_subcommand(first)?;
+    let first = domain.get_name();
     if let Some((second, leaf)) = subcommand.subcommand() {
+        let second = domain.find_subcommand(second)?.get_name();
         Some((format!("{first} {second}"), leaf))
-    } else if first == "context"
-        || cli
-            .find_subcommand(first)
-            .is_some_and(|command| !command.has_subcommands())
-    {
+    } else if first == "context" || !domain.has_subcommands() {
         // A partial parse can stop in a domain before selecting a leaf.
         Some((first.to_owned(), subcommand))
     } else {

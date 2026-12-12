@@ -188,7 +188,10 @@ pub(crate) fn dispatch(
     }
     #[cfg(target_os = "linux")]
     Some((|| {
+        use crate::diagnostics::{self, Stage};
+        diagnostics::stage(Stage::Configuration);
         record_output_preferences(common, format).map_err(DoltFailure::without_context)?;
+        diagnostics::stage(Stage::Validation);
         if let Command::DoltArtifact(List(args)) = command {
             artifact::validate_list(args).map_err(DoltFailure::without_context)?;
         }
@@ -199,11 +202,13 @@ pub(crate) fn dispatch(
             issue::parse_selector(&args.issue).map_err(DoltFailure::without_context)?;
         }
         records::preflight(command, common)?;
+        diagnostics::stage(Stage::Target);
         let target = RuntimeTarget::registered(args).map_err(|error| {
             DoltFailure::without_context(error.with_input("dolt_target", "cli"))
         })?;
         let selected =
             resolve_records(common, area, needs).map_err(DoltFailure::without_context)?;
+        diagnostics::stage(Stage::Operation);
         let workspace = &selected.workspace;
         let source = ReadSource::Owned(workspace, target);
         let selected_area = selected.area.as_deref();

@@ -277,6 +277,7 @@ mod unix {
         args: &ConfigShowArgs,
         format: &mut Format,
     ) -> Result<Selection, HiveError> {
+        crate::diagnostics::stage(crate::diagnostics::Stage::Configuration);
         let selected = select_inputs(options, args, format);
         if args.resource.is_none() || options.format.is_some() {
             return selected;

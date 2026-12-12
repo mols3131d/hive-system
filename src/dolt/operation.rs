@@ -92,6 +92,7 @@ fn show_inner(
                 &explicit
             }
         };
+        crate::diagnostics::stage(crate::diagnostics::Stage::Workflow);
         let evidence = read_evidence_bytes(path, workflow::MAX_DECLARATION_BYTES)
             .map_err(DoltFailure::without_context)?;
         let selected = Selection {
@@ -102,10 +103,14 @@ fn show_inner(
             invocation,
             evidence: &evidence,
         };
-        crate::workspace_runtime::with_operation_snapshot(workspace, target, |snapshot, pending| {
-            inspect(snapshot, workspace.policy_revision(), &selected, pending)
-        })
-        .map_err(DoltFailure::without_context)
+        let report = crate::workspace_runtime::with_operation_snapshot(
+            workspace,
+            target,
+            |snapshot, pending| inspect(snapshot, workspace.policy_revision(), &selected, pending),
+        )
+        .map_err(DoltFailure::without_context)?;
+        crate::diagnostics::receipt("confirmed");
+        Ok(report)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -151,6 +156,8 @@ fn inspect(
     selected: &Selection<'_>,
     pending: bool,
 ) -> Result<DoltSuccess, HiveError> {
+    use crate::diagnostics::{self, Stage};
+    diagnostics::stage(Stage::Workflow);
     let observed = super::context_resolve::observe_time()?;
     let commit = snapshot.commit.clone();
     workflow::verify(
@@ -172,6 +179,7 @@ fn inspect(
             record_revision: &commit,
         },
     )?;
+    diagnostics::stage(Stage::Database);
     let issues: Vec<(String, String)> = snapshot.exec_rows(
         |commit| {
             format!(
@@ -189,6 +197,7 @@ fn inspect(
         return Err(workflow::unverified());
     }
 
+    diagnostics::stage(Stage::Receipt);
     let Some(receipt) = receipt_history::receipt_at(snapshot, selected.request, &commit, None)
         .map_err(|_| uncertain())?
     else {

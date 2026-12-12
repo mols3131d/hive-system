@@ -1,6 +1,7 @@
 mod cli;
 mod config_file;
 mod config_git;
+mod diagnostics;
 mod dolt;
 mod error;
 mod local_path;
@@ -26,6 +27,7 @@ use cli::{
     DirectiveCommand, DoltArtifactCommand, Invocation, IssueCommand, ParseFailure, ResourceCommand,
     WorkspaceAction, WorkspaceCommand,
 };
+use diagnostics::Stage;
 use error::{ErrorCode, HiveError};
 
 fn main() -> ExitCode {
@@ -33,12 +35,18 @@ fn main() -> ExitCode {
     if let Some(status) = upgrade::cargo_supervisor() {
         return status;
     }
+    diagnostics::start();
     match cli::parse() {
         Ok(invocation) => dispatch(invocation),
-        Err(ParseFailure::Display(output)) => match output.print() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::FAILURE,
-        },
+        Err(ParseFailure::Display(output)) => {
+            let written = output.print().is_ok();
+            diagnostics::finish(None, None, written);
+            if written {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
         Err(ParseFailure::Invalid {
             format,
             command,
@@ -55,6 +63,7 @@ fn main() -> ExitCode {
 fn dispatch(invocation: Invocation) -> ExitCode {
     let name = &invocation.command_name;
     let format = invocation.common.format.unwrap_or_default();
+    diagnostics::authorize(invocation.role);
     if let Some(role) = invocation.role
         && !role.permits(&invocation.command)
     {
@@ -70,6 +79,7 @@ fn dispatch(invocation: Invocation) -> ExitCode {
             ),
         );
     }
+    diagnostics::stage(Stage::Operation);
     if let Command::Upgrade { use_standard_build } = invocation.command {
         return match upgrade::run(use_standard_build) {
             Ok(data) => output::success(format, name, None, &data),
@@ -168,6 +178,7 @@ fn dispatch(invocation: Invocation) -> ExitCode {
         };
     }
     if let Command::Config(command) = &invocation.command {
+        diagnostics::stage(Stage::Configuration);
         let (format, result) = match command {
             ConfigCommand::Show(args) => workspace_config::show(&invocation.common, args),
             ConfigCommand::Setup(args) => workspace_config::setup(&invocation.common, args),

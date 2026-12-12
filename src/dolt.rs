@@ -61,6 +61,7 @@ use crate::cli::{
     CommonOptions, ConversationImportArgs, ConversationListArgs, ConversationSelectionArgs,
     DoltTargetArgs, IssueShowArgs, ValidateArgs,
 };
+use crate::diagnostics::{self, Stage};
 use crate::error::{ErrorCode, HiveError};
 
 pub(crate) use issue::show as issue_show;
@@ -256,6 +257,7 @@ pub(crate) fn validate(args: &ValidateArgs) -> Result<DoltSuccess, Box<DoltFailu
 fn validate_selected(source: ReadSource<'_>) -> Result<DoltSuccess, Box<DoltFailure>> {
     source.read(|snapshot, workspace_id| {
         let storage_schema_version = snapshot.storage_schema_version;
+        diagnostics::stage(Stage::Validation);
         let diagnostics = records::validate(
             &mut records::RecordReader::Online(snapshot),
             storage_schema_version,
@@ -377,6 +379,7 @@ pub(crate) struct DoltTarget<'a> {
 
 impl<'a> DoltTarget<'a> {
     pub(crate) fn parse(target: &'a DoltTargetArgs) -> Result<Self, HiveError> {
+        diagnostics::stage(Stage::Target);
         let (Some(database), Some(port), Some(workspace_id)) = (
             target.database.as_deref(),
             target.port.as_deref(),
@@ -465,6 +468,7 @@ impl Snapshot {
     }
 
     fn open_target(target: DoltTarget<'_>) -> Result<(Self, String), HiveError> {
+        diagnostics::stage(Stage::Connect);
         let user = reader_credential("HIVE_DOLT_USER")?;
         let password = reader_credential("HIVE_DOLT_PASSWORD")?;
         Self::open_with_reader(target, &user, &password)
@@ -494,6 +498,7 @@ impl Snapshot {
             port,
             workspace_id,
         } = target;
+        diagnostics::stage(Stage::Connect);
         if user.eq_ignore_ascii_case("root") {
             return Err(HiveError::new(
                 ErrorCode::InvalidArgument,
@@ -515,6 +520,7 @@ impl Snapshot {
         )
         .map_err(read_error)?;
 
+        diagnostics::stage(Stage::Snapshot);
         let Some(version): Option<String> = first_row(&mut connection, "SELECT DOLT_VERSION()")?
         else {
             return Err(incompatible_schema(
@@ -562,6 +568,7 @@ impl Snapshot {
         }
 
         snapshot.verify_table_definitions()?;
+        diagnostics::stage(Stage::Database);
         Ok((snapshot, workspace_id.to_owned()))
     }
     fn verify_schema(&mut self) -> Result<(), HiveError> {

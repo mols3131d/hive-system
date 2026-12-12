@@ -244,6 +244,7 @@ pub(super) fn recover<Resolve>(
 where
     Resolve: FnOnce(&mut Snapshot) -> Result<&'static str, HiveError>,
 {
+    diagnostics::stage(Stage::Recovery);
     if !executable.is_absolute() {
         return Err(HiveError::new(
             ErrorCode::InvalidArgument,
@@ -268,6 +269,7 @@ where
             return Err(uncertain());
         }
         let entry = pending::read_pending(state)?.ok_or_else(uncertain)?;
+        diagnostics::pending_observed();
         if proof.marker != Fingerprint::pending(&entry)? {
             return Err(uncertain());
         }
@@ -299,6 +301,7 @@ where
             resolve_pending,
         )?;
 
+        diagnostics::stage(Stage::Recovery);
         check_selection()?;
         require_no_launch_intent(state)?;
         let current = read_json::<Server>(Some(state), "server.json")?;
@@ -311,6 +314,7 @@ where
         }
         finish_stop(state, &proof, server.is_some())?;
         pending::clear(state, entry)?;
+        diagnostics::recovered(outcome);
         // Retain the exit proof until marker removal is durable. An old proof
         // cannot match any other marker or launch.
         if fs::remove_file(at(state, PROOF)).is_ok() {
@@ -482,6 +486,7 @@ fn inspect_copy(
             if snapshot.storage_schema_version != storage_schema_version {
                 return Err(schema_mismatch());
             }
+            diagnostics::stage(Stage::Recovery);
             let outcome = resolve_pending(&mut snapshot)?;
             check()?;
             Ok(outcome)
