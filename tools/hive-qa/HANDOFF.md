@@ -139,7 +139,11 @@ separation or approvals are unavailable.
 
 5. Run `"${operator[@]}" verify --issue "$issue"`. The oracle compares the
    original three invocations with the issued snapshots and the recovered
-   action with the original note input. It always leaves `host` unverified.
+   action with the original note input. It checks both output streams for
+   the private batch and sample IDs during discovery, denied disclosure
+   and agent calls. It requires the refusal last, using the original ext4
+   timestamps under the fixture lock. A tie or reversed clock leaves the
+   sequence unverified. It always leaves `host` unverified.
    Compare the observed answer with the recovered action and check the host
    tool activity independently. No Claim is granted by the briefs. Finish
    with `"${bridge[@]}" stop` and, after verified stop, `"${bridge[@]}" clean`.

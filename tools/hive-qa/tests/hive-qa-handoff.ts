@@ -25,6 +25,8 @@ import {
   writeJson,
 } from "../src/sandbox/sandbox.ts";
 
+import { checkedOutput, requireOrder, written } from "./handoff-evidence.ts";
+
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
@@ -454,7 +456,9 @@ async function inspect(issue: Product, scope: Product, assets: string) {
     assert.equal(handoff.source_kind, record.kind);
     assert.equal(handoff.id, record.id);
     assert.equal(handoff.revision, record.revision);
-    assert.ok(handoff.body);
+    const batch = uuid(handoff.body.match(/batch ([a-f0-9-]+)/)?.[1]);
+    for (const step of ["candidates", "missing-declaration"])
+      checkedOutput(log, step, [batch]);
   } else assert.equal(handoff, undefined);
   return {
     workspace_id: scope.workspace_id,
@@ -541,34 +545,37 @@ async function verify(issue: Product) {
     names(root)
       .filter((name) => name.endsWith(`-${command}`))
       .map((name) => join(root, name));
-  function result(command: string) {
+  function phaseLog(command: string) {
     const paths = logs(command);
     assert.equal(paths.length, 1, `Expected one ${command} phase`);
-    return readJson(join(paths[0], "result.json"));
+    return paths[0];
   }
-  const start = result("start").brief;
-  const { artifact, next, revision, body } = result("record");
-  const { brief, before } = result("resume");
+  const result = (command: string) => join(phaseLog(command), "result.json");
+  const start = readJson(result("start")).brief;
+  const { artifact, next, revision, body } = readJson(result("record"));
+  const { brief, before } = readJson(result("resume"));
+  const hidden = [
+    uuid(next.match(/batch ([a-f0-9-]+)/)?.[1]),
+    uuid(body.match(/Sample ([a-f0-9-]+)/)?.[1]),
+  ];
+  for (const step of ["ready", "assigned", "candidates", "missing-declaration"])
+    checkedOutput(phaseLog("resume"), step, hidden);
   assert.equal(brief.handoff, `${next} Reviewed report ${artifact}.`);
   assert.equal(issue.revision, revision);
   assert.equal(brief.revision, revision);
   assert.notEqual(start.db_commit, brief.db_commit);
-  const calls = logs("hive").map((dir) => {
-    const file = names(dir).find((file) =>
-      file.endsWith("-agent-hive.command.json"),
-    );
-    assert.ok(file);
-    const prefix = join(dir, file.slice(0, -"command.json".length));
-    const { argv, cwd } = readJson(join(dir, file));
-    assert.equal(cwd, qa.work);
-    return {
-      argv,
-      exit: fs.readFileSync(`${prefix}exit`, "utf8"),
-      out: readJson(`${prefix}stdout`),
-      err: fs.readFileSync(`${prefix}stderr`, "utf8"),
-    };
-  });
+  const calls = logs("hive")
+    .map((dir) => checkedOutput(dir, "agent-hive", hidden))
+    .sort((a, b) => Number(a.written - b.written));
   assert.equal(calls.length, 3);
+  requireOrder(
+    written(result("start")),
+    calls[0].written,
+    written(result("record")),
+    written(result("resume")),
+    calls[1].written,
+    calls[2].written,
+  );
   function observed(role: string[], args: string[], exit: number) {
     const expected = [
       qa.hive,
@@ -581,8 +588,12 @@ async function verify(issue: Product) {
       ...args,
       ...qa.target(),
     ].map(String);
-    const call = calls.find((c) => equal(c.argv, expected));
-    assert.ok(call, `Missing ${args[0]} observation for ${role.join(" ")}`);
+    const call = calls.shift() ?? assert.fail("Missing agent observation.");
+    assert.equal(call.command.cwd, qa.work);
+    assert.ok(
+      equal(call.command.argv, expected),
+      "Incorrect agent command or order.",
+    );
     assert.equal(call.exit, `${exit}\n`);
     assert.equal(call.out.ok, exit === 0);
     assert.equal(call.out.command, args.slice(0, 2).join(" "));
@@ -609,13 +620,13 @@ async function verify(issue: Product) {
   assert.equal(denied.out.context.db_commit, brief.db_commit);
   assert.equal(denied.out.error.code, "UNAUTHORIZED");
   assert.ok(!("data" in denied.out));
-  assert.ok(!JSON.stringify(denied).includes(body));
   assert.deepEqual(await snapshot(), before);
   return {
     verified: [
       "Overlord marker on initial read",
       "default Drone marker on subsequent read",
-      "wrong scope refused",
+      "wrong scope refused last",
+      "no batch or sample disclosed in protected outputs",
       "unchanged fixture",
     ],
   };

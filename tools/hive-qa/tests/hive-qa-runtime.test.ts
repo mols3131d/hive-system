@@ -196,3 +196,34 @@ test("only the opted-in manual Hive process receives diagnostics", async () => {
     reader,
   ]);
 });
+
+test("handoff proof rejects body fragments in both streams and ambiguous order", async (t) => {
+  const { checkedOutput, requireOrder } = await import("./handoff-evidence.ts");
+  const dir = fs.mkdtempSync(join(tmpdir(), "handoff-evidence-"));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  const write = (suffix: string, body: string) =>
+    fs.writeFileSync(join(dir, `01-probe.${suffix}`), body);
+  const check = () =>
+    checkedOutput(dir, "probe", ["batch-canary", "sample-canary"]);
+  write("command.json", "{}");
+  write("exit", "6\n");
+  write("stderr", "");
+  write(
+    "stdout",
+    JSON.stringify({ error: { code: "UNAUTHORIZED", message: "denied" } }),
+  );
+  assert.equal(check().exit, "6\n");
+  write("stderr", "sample-canary");
+  assert.throws(check, /Unexpected body disclosure/);
+  write("stderr", "");
+  write(
+    "stdout",
+    JSON.stringify({
+      error: { code: "UNAUTHORIZED", message: "denied batch-canary" },
+    }),
+  );
+  assert.throws(check, /Unexpected body disclosure/);
+  requireOrder(1n, 2n, 3n);
+  assert.throws(() => requireOrder(1n, 3n, 2n), /order/);
+  assert.throws(() => requireOrder(1n, 2n, 2n), /order/);
+});
