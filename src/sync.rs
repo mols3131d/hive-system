@@ -72,6 +72,18 @@ fn approve(expected: &str, actual: &str) -> Result<(), HiveError> {
     Ok(())
 }
 
+impl Phase {
+    fn can_retire(&self, outcome: &Outcome) -> bool {
+        match (self, outcome) {
+            (Self::Waiting, Outcome::Aborted(_) | Outcome::Cancelled(_)) => true,
+            (Self::Received(local) | Self::Accepting(local), Outcome::Cancelled(p)) => local == p,
+            (Self::Publishing(local), Outcome::Accepted(p)) => local == &p.offer,
+            (Self::Offered(local), Outcome::Accepted(p)) => local == p,
+            _ => false,
+        }
+    }
+}
+
 impl Journal {
     fn load(id: &str) -> Result<Self, HiveError> {
         if !is_uuid(id) {
@@ -174,6 +186,32 @@ impl Journal {
 
     fn chain(&self) -> Result<Chain, HiveError> {
         Chain::read(&self.pair, &self.anchor)
+    }
+
+    // A checkpoint can only move a blocked installation into waiting.
+    // Only the first completed generation can resolve a local transfer.
+    fn catch_up(&self) -> Result<Value, HiveError> {
+        if matches!(
+            self.phase,
+            Phase::Owned { .. } | Phase::Frozen(_) | Phase::Uploading(_)
+        ) {
+            return Err(unverified());
+        }
+        let anchor = Chain::checkpoint(&self.pair, &self.anchor, |anchor, outcome| {
+            let first = self.anchor.generation.checked_add(1) == Some(anchor.generation);
+            let phase = if first { &self.phase } else { &Phase::Waiting };
+            if anchor.owner == self.device || !phase.can_retire(outcome) {
+                return Err(unverified());
+            }
+            Ok(())
+        })?;
+        let next = Self {
+            anchor,
+            phase: Phase::Waiting,
+            ..self.clone()
+        };
+        transfer::advance(&self.pair.workspace_id, &self.encode()?, &next.encode()?)?;
+        next.status(false)
     }
 
     fn activation_approval(&self, offer: &Published) -> Result<String, HiveError> {
@@ -329,6 +367,7 @@ pub(crate) fn run(command: &SyncCommand, common: &CommonOptions) -> Result<Value
             workspace_id,
             remote,
         } => Journal::load(workspace_id)?.status(*remote),
+        CatchUp { workspace_id } => Journal::load(workspace_id)?.catch_up(),
         Preview {
             workspace_id,
             scope,

@@ -2,6 +2,7 @@
 //! single-parent edges after it. A release asset alone never changes the owner.
 use serde::{Deserialize, Serialize};
 
+use super::github::Commit;
 use super::{HiveError, args::Device, bytes, digest, github::Github, package, unverified};
 use crate::dolt::is_uuid;
 
@@ -87,8 +88,31 @@ pub(super) struct Chain {
 
 impl Chain {
     pub fn read(pair: &Pair, anchor: &Anchor) -> Result<Self, HiveError> {
+        Self::verify(pair, anchor, pair.github.chain(&anchor.tip)?, |_, _| Ok(()))
+    }
+
+    pub fn checkpoint(
+        pair: &Pair,
+        anchor: &Anchor,
+        check: impl FnMut(&Anchor, &Outcome) -> Result<(), HiveError>,
+    ) -> Result<Anchor, HiveError> {
+        let prefix = pair.github.checkpoint_prefix(&anchor.tip)?;
+        let chain = Self::verify(pair, anchor, prefix, check)?;
+        // A page can end with an offer. Leave that edge for the next read.
+        if chain.anchor.generation == anchor.generation {
+            return Err(unverified());
+        }
+        Ok(chain.anchor)
+    }
+
+    fn verify(
+        pair: &Pair,
+        anchor: &Anchor,
+        commits: Vec<Commit>,
+        mut check: impl FnMut(&Anchor, &Outcome) -> Result<(), HiveError>,
+    ) -> Result<Self, HiveError> {
         let mut chain = Self::new(anchor.clone());
-        for commit in pair.github.chain(&anchor.tip)? {
+        for commit in commits {
             let signed: Signed = serde_json::from_slice(&commit.body).map_err(|_| unverified())?;
             let key = pair.key(chain.signer(&signed.decision));
             if commit.parent != chain.tip() {
@@ -100,6 +124,12 @@ impl Chain {
                 key,
             )?;
             chain.apply(signed.decision, commit.oid)?;
+            if chain.pending.is_none() {
+                check(
+                    &chain.anchor,
+                    chain.outcome.as_ref().ok_or_else(unverified)?,
+                )?;
+            }
         }
         Ok(chain)
     }
@@ -269,6 +299,31 @@ mod tests {
             assert_eq!(chain.anchor.generation, 1);
             assert!(chain.apply(second, "d".repeat(40)).is_err());
         }
+    }
+
+    #[test]
+    fn checkpoints_cannot_consume_local_acceptance_or_a_different_offer() {
+        use super::super::Phase;
+
+        let p = Published {
+            offer: offer(),
+            oid: "b".repeat(40),
+        };
+        let other = Published {
+            oid: "c".repeat(40),
+            ..p.clone()
+        };
+        let accepted = Outcome::Accepted(p.clone());
+        let cancelled = Outcome::Cancelled(p.clone());
+        for local in [Phase::Received(p.clone()), Phase::Accepting(p.clone())] {
+            assert!(!local.can_retire(&accepted));
+            assert!(!local.can_retire(&Outcome::Cancelled(other.clone())));
+            assert!(local.can_retire(&cancelled));
+        }
+        assert!(!Phase::Waiting.can_retire(&accepted));
+        assert!(!Phase::Offered(other).can_retire(&accepted));
+        assert!(!Phase::Offered(p.clone()).can_retire(&cancelled));
+        assert!(Phase::Offered(p).can_retire(&accepted));
     }
 
     #[test]

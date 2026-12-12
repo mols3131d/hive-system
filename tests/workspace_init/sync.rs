@@ -224,7 +224,9 @@ fn installed_sync_round_trip_preserves_issue_and_excludes_old_writers() {
     a.enroll(&b, &id, Some(&source));
     b.enroll(&a, &id, None);
     fs::write(host.0.join("lost"), "").unwrap();
+    a.sync(&id, "catch-up", &[], 7);
     let first = a.offer(&id);
+    b.sync(&id, "catch-up", &[], 7);
     a.blocked(&source);
     let incoming = b.receive(&id, &first, &laptop);
     assert_eq!(
@@ -240,9 +242,14 @@ fn installed_sync_round_trip_preserves_issue_and_excludes_old_writers() {
     fs::write(host.0.join("stale"), "").unwrap();
     b.sync(&id, "activate", &approve, 8);
     b.blocked(&laptop);
+    b.sync(&id, "catch-up", &[], 7);
     fs::remove_file(host.0.join("stale")).unwrap();
     b.sync(&id, "activate", &approve, 0);
     a.sync(&id, "cancel", &["--transfer-id", &first], 7);
+    let waiting = a.sync(&id, "catch-up", &[], 0);
+    assert_eq!(waiting["active"], false);
+    assert_eq!(waiting["phase"], "waiting");
+    assert_eq!(waiting["generation"], 1);
     a.blocked(&source);
     let updated = with_running(&b.device, &laptop, |_| {
         let updated = edit(&b.device, &laptop, &area, &issue["result"], "Second title");
@@ -346,6 +353,10 @@ fn uncertain_offer_requires_remote_abort_before_reopening() {
     let remote = b.sync(&id, "status", &["--remote"], 0);
     assert_eq!(remote["remote"]["decision"], "aborted");
     assert_eq!(remote["remote"]["transfer_id"], local["transfer_id"]);
+    let advanced = b.sync(&id, "catch-up", &[], 0);
+    assert_eq!(advanced["active"], false);
+    assert_eq!(advanced["generation"], 1);
+    b.sync(&id, "catch-up", &[], 7);
     a.sync(&id, "offer", &args, 5);
     assert!(host.0.join("asset-1").exists());
 }

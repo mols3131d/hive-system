@@ -97,6 +97,11 @@ pub(crate) enum SyncCommand {
         #[arg(long)]
         remote: bool,
     },
+    /// Verify an older page of decisions on a blocked peer, without granting writes.
+    CatchUp {
+        #[arg(long)]
+        workspace_id: String,
+    },
     /// Review all Projects and history at the stopped revisions.
     Preview {
         #[arg(long)]

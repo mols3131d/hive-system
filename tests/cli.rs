@@ -4146,7 +4146,7 @@ fn agent_operation_denials_precede_target_or_data_access() {
 fn sync_subcommands_parse_and_deny_every_agent_role_before_access() {
     let sandbox = Sandbox::new();
     for leaf in [
-        "enroll", "status", "preview", "offer", "receive", "activate", "cancel", "view",
+        "enroll", "status", "catch-up", "preview", "offer", "receive", "activate", "cancel", "view",
     ] {
         let output = sandbox.run(&["--json", "sync", leaf, "--help"]);
         assert!(output.status.success(), "{leaf}: {output:?}");
@@ -4169,6 +4169,41 @@ fn sync_subcommands_parse_and_deny_every_agent_role_before_access() {
         ]
         .concat();
         assert_json_failure(&sandbox.run(&args), &args, "sync status", "UNAUTHORIZED", 6);
+    }
+    sandbox.assert_empty();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sync_rejects_work_root_overrides() {
+    let sandbox = Sandbox::new();
+    for args in [
+        [
+            "--json",
+            "--work-root",
+            "other",
+            "sync",
+            "status",
+            "--workspace-id",
+            "unavailable",
+        ],
+        [
+            "--json",
+            "sync",
+            "status",
+            "--workspace-id",
+            "unavailable",
+            "--work-root",
+            "other",
+        ],
+    ] {
+        assert_json_failure(
+            &sandbox.run(&args),
+            &args,
+            "sync status",
+            "INVALID_ARGUMENT",
+            2,
+        );
     }
     sandbox.assert_empty();
 }
