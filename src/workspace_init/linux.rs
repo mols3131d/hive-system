@@ -15,6 +15,7 @@ use crate::local_path::{current_dir, json_path};
 use crate::{config_file, workspace_config};
 
 mod registration;
+pub(crate) use registration::reserve_state;
 mod tools;
 pub(crate) use tools::{Installed, restrict_db_modes};
 

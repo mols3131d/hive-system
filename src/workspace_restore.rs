@@ -54,7 +54,7 @@ mod linux {
         same_directory, sync_tree_with_links, verify_target_directory,
     };
     use crate::workspace_runtime::require_local_filesystem;
-    use crate::workspace_state::{Registration, find_state, read_json};
+    use crate::workspace_state::find_state;
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -244,9 +244,7 @@ mod linux {
             // A stale registration can still match an absent or empty path.
             // Runtime compares the exact canonical path from the descriptor.
             let path = json_path(&self.path)?;
-            if read_json::<Registration>(Some(&state), "active-root.json")?
-                .is_some_and(|record| record.workspace_root == path)
-            {
+            if crate::workspace_runtime::transfer::registered_root(&state, workspace_id, path)? {
                 return Err(unverified(
                     "The restore target is the registered active root.",
                 ));

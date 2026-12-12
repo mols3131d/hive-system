@@ -64,13 +64,27 @@ pub(crate) fn capture(
     workspace_id: &str,
     queens: &BTreeMap<String, String>,
 ) -> Result<Conversations, HiveError> {
+    inspect(source, Some(destination), workspace_id, queens)
+}
+
+pub(crate) fn inspect(
+    source: &ScopedDirectory,
+    destination: Option<&ScopedDirectory>,
+    workspace_id: &str,
+    queens: &BTreeMap<String, String>,
+) -> Result<Conversations, HiveError> {
     outside_git(source)?;
-    let output = create_directory(destination.handle(), "conversations")?;
+    let output = destination
+        .map(|dir| create_directory(dir.handle(), "conversations"))
+        .transpose()?;
     let mut files = Vec::new();
     let Some(bots) = open_bots(source)? else {
         return Ok(Conversations { files });
     };
-    let output_bots = create_directory(&output, "bots")?;
+    let output_bots = output
+        .as_ref()
+        .map(|dir| create_directory(dir, "bots"))
+        .transpose()?;
     for (bot_id, bot_slug) in queens {
         let Some(queen) = open_directory(&bots, bot_id)? else {
             continue;
@@ -85,7 +99,10 @@ pub(crate) fn capture(
                 "The backup contains too many conversation snapshots.",
             ));
         }
-        let output_queen = create_directory(&output_bots, bot_id)?;
+        let output_queen = output_bots
+            .as_ref()
+            .map(|dir| create_directory(dir, bot_id))
+            .transpose()?;
         for id in ids {
             let bytes = read_snapshot(&queen, &id)?;
             let snapshot = Snapshot {
@@ -98,7 +115,9 @@ pub(crate) fn capture(
                 sha256: sha256(&bytes),
             };
             snapshot.validate(&bytes)?;
-            write_snapshot(&output_queen, &snapshot.conversation_id, &bytes)?;
+            if let Some(output_queen) = &output_queen {
+                write_snapshot(output_queen, &snapshot.conversation_id, &bytes)?;
+            }
             files.push(snapshot);
         }
     }

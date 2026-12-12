@@ -64,7 +64,7 @@ impl FreshRegistration {
             ));
         }
 
-        let workspaces = open_state_parent(&self.workspaces, target)?;
+        let workspaces = open_state_parent(&self.workspaces, Some(target))?;
         let id = &self.record.workspace_id;
         // Exclusive UUID directory creation refuses any previous or partial
         // state, including an empty directory, without touching its lock.
@@ -145,8 +145,51 @@ impl Published {
     }
 }
 
-fn open_state_parent(path: &Path, target: &File) -> Result<File, HiveError> {
-    let target = dir_metadata(target)?;
+// Publish a receiver's first, blocked registration together with its lock.
+// A crash before the no-replace rename leaves the UUID free for a retry.
+pub(crate) fn reserve_state(id: &str, bytes: &[u8]) -> Result<(), HiveError> {
+    let path = xdg_root(
+        "XDG_STATE_HOME",
+        absolute_env("HOME").as_deref(),
+        ".local/state",
+    )?
+    .join("workspaces");
+    if !crate::dolt::is_uuid(id) || path.components().any(|part| part == Component::ParentDir) {
+        return Err(refused("Invalid receiver state path or workspace ID."));
+    }
+    let parent = open_state_parent(&path, None)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".hive-receiver-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in(fd_path(&parent))
+        .map_err(state_io)?;
+    let state = open_directory(staging.path())?;
+    require_private_directory(&state)?;
+    let _held = lock(&state)?;
+    let mut record = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(staging.path().join(ACTIVE_ROOT))
+        .map_err(state_io)?;
+    record.write_all(bytes).map_err(state_io)?;
+    record.sync_all().map_err(state_io)?;
+    sync_directory(&state)?;
+    rename_entry(
+        &parent,
+        staging
+            .path()
+            .file_name()
+            .and_then(OsStr::to_str)
+            .expect("ASCII staging name"),
+        &parent,
+        id,
+    )?;
+    sync_directory(&parent)
+}
+
+fn open_state_parent(path: &Path, target: Option<&File>) -> Result<File, HiveError> {
+    let target = target.map(dir_metadata).transpose()?;
     let mut directory = open_directory(Path::new("/"))?;
     let check_ancestry = |directory: &File| {
         refuse_workspace_ancestor(directory).map_err(|error| {
@@ -179,7 +222,10 @@ fn open_state_parent(path: &Path, target: &File) -> Result<File, HiveError> {
         };
         traversed.push(name);
         let metadata = dir_metadata(&child)?;
-        if same_inode(&metadata, &target) {
+        if target
+            .as_ref()
+            .is_some_and(|target| same_inode(&metadata, target))
+        {
             return Err(refused("Runtime state must be outside the workspace."));
         }
         require_trusted_component(&child, &traversed, &metadata, &root)?;

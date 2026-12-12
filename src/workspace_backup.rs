@@ -254,7 +254,7 @@ pub(crate) fn create(
     )
 }
 
-fn verify_native_layout(
+pub(crate) fn verify_native_layout(
     state_dir: &ScopedDirectory,
     db: &ScopedDirectory,
     native: &ScopedDirectory,

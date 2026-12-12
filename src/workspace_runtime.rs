@@ -23,8 +23,7 @@ use crate::error::{ErrorCode, HiveError};
 use crate::local_path::json_path;
 use crate::workspace_config::{Candidate, read_explicit, select_workspace};
 use crate::workspace_state::{
-    Loopback, Registration, Server, check_identity, check_server, find_state, process_evidence,
-    process_start, read_json,
+    Loopback, Server, check_server, find_state, process_evidence, process_start, read_json,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -120,7 +119,6 @@ fn with_registered<T>(
     let workspace = select_workspace(options, format)?.candidate;
     diagnostics::stage(Stage::Runtime);
     let id = workspace.workspace_id();
-    let root = json_path(&workspace.root.path)?;
     let state = find_state(id, &workspace.root.path)?
         .ok_or_else(|| unverified("No active-root registration exists for this workspace."))?;
     require_private_dir(&state)?;
@@ -146,15 +144,7 @@ fn with_registered<T>(
         {
             return Err(unverified("The selected workspace or its state changed."));
         }
-        let registration: Registration = read_json(Some(&state), "active-root.json")?
-            .ok_or_else(|| unverified("No active-root registration exists for this workspace."))?;
-        check_identity(
-            registration.version,
-            &registration.workspace_id,
-            &registration.workspace_root,
-            id,
-            root,
-        )
+        transfer::require_active(&state, &workspace)
     };
     check_selection()?;
     operation(&workspace, &state, &check_selection)
@@ -666,15 +656,7 @@ fn with_selected_runtime<T>(
         {
             return Err(unverified("The selected workspace or its state changed."));
         }
-        let registration: Registration = read_json(Some(&state), "active-root.json")?
-            .ok_or_else(|| unverified("No active-root registration exists for this workspace."))?;
-        check_identity(
-            registration.version,
-            &registration.workspace_id,
-            &registration.workspace_root,
-            id,
-            root,
-        )?;
+        transfer::require_active(&state, workspace)?;
         let pending = state.contains(c"pending-request.json")?;
         if state.contains(c"starting")? || (!inspect_pending && pending) {
             return Err(unverified(
@@ -803,6 +785,7 @@ fn schema_mismatch() -> HiveError {
 mod migration;
 mod pending;
 mod recovery;
+pub(crate) mod transfer;
 
 fn verify(
     server: &Server,

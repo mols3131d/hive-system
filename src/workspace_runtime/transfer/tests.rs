@@ -1,0 +1,190 @@
+use super::*;
+
+const ID: &str = "0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b";
+const WAITING: &str = r#"{"phase":"waiting"}"#;
+const OWNED: &str = r#"{"phase":"owned","nonce":1}"#;
+const FROZEN: &str = r#"{"phase":"frozen","id":1}"#;
+const OFFERED: &str = r#"{"phase":"offered","id":1}"#;
+const RECEIVED: &str = r#"{"phase":"received","id":2}"#;
+const ACCEPTING: &str = r#"{"phase":"accepting","id":2}"#;
+const ACTIVATED: &str = r#"{"phase":"owned","nonce":2}"#;
+
+#[test]
+fn legacy_readers_cannot_open_enrolled_state_and_corrupt_journals_fail_closed() {
+    let entry = Enrolled::new(ID, Access::Reserved, WAITING).unwrap();
+    let bytes = entry.bytes().unwrap();
+    assert!(serde_json::from_slice::<Registration>(&bytes).is_err());
+    let mut edited: Enrolled = serde_json::from_slice(&bytes).unwrap();
+    edited.journal = OWNED.to_owned();
+    assert!(edited.validate(ID).is_err());
+    assert!(Enrolled::new(ID, Access::Reserved, "null").is_err());
+    let oversized = json!({"data":"x".repeat(MAX_FILE_BYTES)}).to_string();
+    assert!(
+        Enrolled::new(ID, Access::Reserved, &oversized)
+            .unwrap()
+            .bytes()
+            .is_err()
+    );
+}
+
+// Spawn a fresh test process to avoid changing HOME or XDG in another test.
+fn isolated(name: &str, dolt: bool, check: impl FnOnce(&Path)) {
+    if std::env::var_os("HIVE_TRANSFER_TEST").as_deref() == Some(OsStr::new(name)) {
+        check(&std::env::current_dir().unwrap());
+        return;
+    }
+    let tmp = tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let mut path = std::env::var_os("PATH").unwrap();
+    if dolt {
+        let bin = PathBuf::from(std::env::var_os("HIVE_DOLT_BIN").expect("set HIVE_DOLT_BIN"));
+        assert!(bin.is_absolute() && bin.is_file());
+        path = std::env::join_paths(
+            std::iter::once(bin.parent().unwrap().to_path_buf())
+                .chain(std::env::split_paths(&path)),
+        )
+        .unwrap();
+    }
+    let result = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("workspace_runtime::transfer::tests::{name}"),
+            "--include-ignored",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env("HIVE_TRANSFER_TEST", name)
+        .env("HOME", tmp.path())
+        .env("PATH", path)
+        .current_dir(tmp.path())
+        .status()
+        .unwrap();
+    assert!(result.success());
+}
+
+#[test]
+fn reserve_and_recover() {
+    isolated("reserve_and_recover", false, |_| {
+        assert_eq!(read(ID).unwrap(), None);
+        reserve(ID, WAITING).unwrap();
+        assert!(reserve(ID, OWNED).is_err());
+        let locked = Locked::open(ID).unwrap();
+        assert!(matches!(
+            advance(ID, WAITING, RECEIVED).unwrap_err().code,
+            ErrorCode::LockBusy
+        ));
+        write_new(&locked.state, STAGED, b"interrupted").unwrap();
+        drop(locked);
+        assert_eq!(read(ID).unwrap().as_deref(), Some(WAITING));
+        assert!(advance(ID, OWNED, RECEIVED).is_err());
+        advance(ID, WAITING, RECEIVED).unwrap();
+        assert!(advance(ID, WAITING, OWNED).is_err());
+        assert_eq!(read(ID).unwrap().as_deref(), Some(RECEIVED));
+    });
+}
+
+fn blocked(root: &Path) {
+    let options = CommonOptions {
+        workspace: Some(root.to_owned()),
+        work_root: None,
+        project: None,
+        format: None,
+    };
+    for command in [
+        WorkspaceCommand::MigrateProjectSlugs,
+        WorkspaceCommand::Recover {
+            dolt_bin: "/unused".into(),
+        },
+        WorkspaceCommand::Start {
+            dolt_bin: "/unused".into(),
+            port: "65432".into(),
+        },
+    ] {
+        let failure = run(&options, &command, &mut Format::default(), |_, _, _| {
+            Ok(|_: &mut Snapshot| Ok("unused"))
+        })
+        .unwrap_err();
+        assert!(
+            matches!(failure.code, ErrorCode::AuthorityUnverified),
+            "{failure}"
+        );
+    }
+    assert!(
+        backup(
+            &options,
+            &root.join("unused"),
+            false,
+            &mut Format::default()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, Git and a local filesystem"]
+fn frozen_restart_and_return() {
+    isolated("frozen_restart_and_return", true, |base| {
+        let root = base.join("source");
+        let target = base.join("return");
+        let destination = base.join("backup");
+        fs::create_dir(&root).unwrap();
+        let init = crate::workspace_init::run(&root, true).unwrap();
+        let id = init["workspace_id"].as_str().unwrap();
+        enroll(id, &root, OWNED).unwrap();
+        let state = lookup_state(id, None).unwrap().unwrap();
+        assert!(
+            serde_json::from_slice::<Registration>(&fs::read(at(&state, NAME)).unwrap()).is_err()
+        );
+        let pins = preview(&root, true).unwrap();
+        assert_eq!(pins.dolt_commit, init["db_commit"]);
+        assert!(pins.conversations_sha256.is_some());
+        write_new(&state, "pending-request.json", b"interrupted").unwrap();
+        assert!(freeze(&root, OWNED, FROZEN, &destination, true, &pins).is_err());
+        fs::remove_file(at(&state, "pending-request.json")).unwrap();
+        assert_eq!(read(id).unwrap().as_deref(), Some(OWNED));
+        let mut stale = pins.clone();
+        stale.projects.push(json!({"id":"stale"}));
+        assert!(freeze(&root, OWNED, FROZEN, &destination, true, &stale).is_err());
+        assert_eq!(read(id).unwrap().as_deref(), Some(OWNED));
+
+        // A refused backup destination occurs after the durable write fence.
+        assert!(freeze(&root, OWNED, FROZEN, base, true, &pins).is_err());
+        assert_eq!(read(id).unwrap().as_deref(), Some(FROZEN));
+        blocked(&root);
+        assert!(reopen(&root, OFFERED, OWNED).is_err());
+        assert!(activate(&root, FROZEN, OWNED).is_err());
+        let dirty = root.join("assets/untracked");
+        fs::write(&dirty, b"changed").unwrap();
+        assert!(reopen(&root, FROZEN, OWNED).is_err());
+        fs::remove_file(dirty).unwrap();
+        reopen(&root, FROZEN, ACTIVATED).unwrap();
+        assert_eq!(preview(&root, true).unwrap(), pins);
+
+        let retry = r#"{"phase":"frozen","id":2}"#;
+        assert!(freeze(&root, ACTIVATED, retry, base, true, &pins).is_err());
+        freeze(&root, retry, retry, &destination, true, &pins).unwrap();
+        advance(id, retry, OFFERED).unwrap();
+        crate::workspace_restore::run(&destination, &target, true).unwrap();
+        assert_eq!(restored(&target, true).unwrap(), pins);
+        assert!(incoming(&target, Some(FROZEN), RECEIVED, &pins).is_err());
+        assert!(incoming(&root, Some(OFFERED), RECEIVED, &pins).is_err());
+        incoming(&target, Some(OFFERED), RECEIVED, &pins).unwrap();
+        blocked(&target);
+        assert!(reopen(&root, OFFERED, ACTIVATED).is_err());
+        let dirty = target.join("assets/untracked");
+        fs::write(&dirty, b"changed").unwrap();
+        assert!(advance(id, RECEIVED, ACCEPTING).is_err());
+        fs::remove_file(&dirty).unwrap();
+        advance(id, RECEIVED, ACCEPTING).unwrap();
+        assert!(activate(&root, ACCEPTING, ACTIVATED).is_err());
+        fs::write(&dirty, b"changed").unwrap();
+        assert!(activate(&target, ACCEPTING, ACTIVATED).is_err());
+        fs::remove_file(&dirty).unwrap();
+        activate(&target, ACCEPTING, ACTIVATED).unwrap();
+        assert!(activate(&target, ACCEPTING, ACTIVATED).is_err());
+        blocked(&root);
+        assert_eq!(preview(&target, true).unwrap(), pins);
+    });
+}
