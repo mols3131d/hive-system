@@ -381,3 +381,54 @@ fn reads_artifact_metadata_and_gates_committed_bodies_by_exact_scope() {
     );
     assert_eq!(storage_state(&mut writer), before);
 }
+
+#[test]
+#[ignore = "requires pinned Dolt and local TCP"]
+fn installed_diagnostics_distinguish_reader_and_scope_denials() {
+    let fixture = Fixture::start();
+    let mut writer = fixture.connect(ADMIN);
+    let artifact = id(ARTIFACT);
+    insert_artifact(&mut writer, &artifact, "report");
+    insert_link(&mut writer, "artifact_areas", &artifact, &id(2));
+    commit(&mut writer);
+    let before = storage_state(&mut writer);
+    let args = [
+        "--json",
+        "artifact",
+        "show",
+        &artifact,
+        "--database",
+        super::DATABASE,
+        "--workspace-id",
+        &id(1),
+        "--port",
+        &fixture.port.to_string(),
+    ];
+    let denial = |password: &str| {
+        let plain = fixture.run_hive(&args, password);
+        let output = fixture
+            .hive_command(&args, password)
+            .env("HIVE_DIAGNOSTICS", "1")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(6));
+        assert_eq!(output.status, plain.status);
+        assert_eq!(output.stdout, plain.stdout);
+        let line = String::from_utf8(output.stderr).unwrap();
+        assert!(!line.contains(password) && !line.contains(&artifact));
+        let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(event["error_code"], "UNAUTHORIZED");
+        event
+    };
+    let account = denial("synthetic-invalid-reader");
+    assert_eq!(account["stage"], "connect");
+    assert!(
+        account["next_step"]
+            .as_str()
+            .unwrap()
+            .contains("Dolt account")
+    );
+    let scope = denial(&fixture.password);
+    assert!(scope["next_step"].as_str().unwrap().contains("scope"));
+    assert_eq!(storage_state(&mut writer), before);
+}

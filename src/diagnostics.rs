@@ -284,11 +284,11 @@ fn next_step(code: ErrorCode, stage: Stage) -> &'static str {
         Unauthorized if stage == Stage::Authorization => {
             "Check the assigned agent role and permitted operations. Refer restricted work to the authorized operator."
         }
-        Unauthorized if matches!(stage, Stage::Connect | Stage::Snapshot | Stage::Database) => {
+        Unauthorized if matches!(stage, Stage::Connect | Stage::Snapshot) => {
             "Check the selected Dolt account and its grants without sharing credentials."
         }
         Unauthorized => {
-            "Review the required authority and current workflow evidence for this operation."
+            "Review the selected scope, required permissions and current workflow evidence for this operation."
         }
         AuthorityUnverified if stage == Stage::Workflow => {
             "Check the decision, reviewed request, current scope and evidence validity with the authorized operator."

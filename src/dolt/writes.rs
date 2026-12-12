@@ -701,13 +701,17 @@ fn apply(
     if let Err(error) = mutation.verify_commit_delegation(&receipt.workflow_evidence) {
         // An acknowledged ROLLBACK ends this transaction. Keep its marker
         // unless committed history and the authoritative working set agree.
+        diagnostics::stage(Stage::Recovery);
         tx.rollback().map_err(|_| uncertain())?;
         drop(writer);
         let mut rolled_back = runtime.open(false).map_err(|_| uncertain())?;
+        diagnostics::stage(Stage::Recovery);
         if marker.resolve(&mut rolled_back).map_err(|_| uncertain())? != "rolled_back" {
             return Err(uncertain());
         }
         runtime.clear_pending(entry).map_err(|_| uncertain())?;
+        diagnostics::recovered("rolled_back");
+        diagnostics::stage(Stage::Workflow);
         return Err(error);
     }
     diagnostics::stage(Stage::Commit);
