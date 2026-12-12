@@ -235,34 +235,38 @@ pub(super) fn has_receipt_history(
     receipt_changes(snapshot, request_id).map(|changes| !changes.is_empty())
 }
 
-/// A conflicting request must never replay. Use the original receipt only to
-/// distinguish a scope refusal from same-scope UUID reuse after a payload edit.
+/// Only for classifying a refusal. The current receipt's base can be damaged,
+/// so locate the sole addition by UUID and check its own parent independently.
 #[cfg(target_os = "linux")]
-pub(super) fn original_for_conflict(
+pub(super) fn original_for_refusal(
     snapshot: &mut Snapshot,
     request_id: &str,
     current: &HistoricalReceipt,
-) -> Result<HistoricalReceipt, HiveError> {
-    let additions: Vec<String> = snapshot.exec_rows(
+) -> Result<(String, HistoricalReceipt), HiveError> {
+    let additions: Vec<(String, String)> = snapshot.exec_rows(
         |commit| {
             format!(
-                "SELECT to_commit FROM dolt_diff_operation_receipts AS OF '{commit}'
-             WHERE from_commit = ? AND to_request_id = ? AND diff_type = 'added' LIMIT 2"
+                "SELECT from_commit, to_commit FROM dolt_diff_operation_receipts AS OF '{commit}'
+                 WHERE to_request_id = ? AND diff_type = 'added' LIMIT 2"
             )
         },
-        (&current.base_commit, request_id),
+        (request_id,),
     )?;
     check_diff_warnings(snapshot)?;
-    let [introduced] = additions.as_slice() else {
+    let [(base, introduced)] = additions.as_slice() else {
         return Err(workflow::unverified());
     };
+    if !is_commit_hash(base) || base == introduced {
+        return Err(workflow::unverified());
+    }
     let expected = Some((current.kind.as_str(), current.authorization_ref.as_str()));
     receipt_at(snapshot, request_id, introduced, expected)?
         .filter(|row| {
-            row.base_commit == current.base_commit
+            row.base_commit == *base
                 && row.actor_ref == current.actor_ref
                 && row.fingerprint == current.fingerprint
         })
+        .map(|row| (introduced.clone(), row))
         .ok_or_else(workflow::unverified)
 }
 

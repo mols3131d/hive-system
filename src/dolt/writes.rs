@@ -22,7 +22,7 @@ use super::{
     project::planning::{self, add_issue},
     read_error,
     receipt_history::{
-        HistoricalReceipt, has_receipt_history, original_for_conflict, receipt_at,
+        HistoricalReceipt, has_receipt_history, original_for_refusal, receipt_at,
         receipt_introduction, typed_write_receipt_at, valid_sha256,
     },
 };
@@ -594,8 +594,9 @@ pub(super) fn execute<'a>(
                 // Resolve only the rejection code from the original Issue scope.
                 // Never use a prior row to accept a damaged current receipt.
                 if receipt.kind == request.kind.name() {
-                    let original = original_for_conflict(snapshot, request.request_id, &receipt)
-                        .map_err(|_| workflow::unverified())?;
+                    let (_, original) =
+                        original_for_refusal(snapshot, request.request_id, &receipt)
+                            .map_err(|_| workflow::unverified())?;
                     if let Err(error) = read(snapshot, &original)
                         && matches!(error.code, ErrorCode::AuthorityUnverified)
                     {
@@ -620,8 +621,6 @@ pub(super) fn execute<'a>(
             if let ScopedReceipt::AreaCreate(scoped) = &scoped {
                 area_create::check_current_scope(snapshot, scoped)?;
             }
-            let introduced = receipt_introduction(snapshot, request.request_id, &receipt)
-                .map_err(|_| uncertain())?;
             // Generated IDs come from the receipt. Only a proven historical
             // effect can turn a missing or moved record into a scope denial.
             let current_scope = match &scoped {
@@ -632,10 +631,25 @@ pub(super) fn execute<'a>(
                 ScopedReceipt::Linked(row) => row.check_current_scope(snapshot),
                 _ => Ok(()),
             };
+            if let Err(error) = current_scope {
+                // A later deletion or move can deny replay even if the current
+                // receipt base is corrupt. A substituted ID cannot prove that.
+                let (introduced, original) =
+                    original_for_refusal(snapshot, request.request_id, &receipt)
+                        .map_err(|_| uncertain())?;
+                if original.result != receipt.result {
+                    return Err(uncertain());
+                }
+                read(snapshot, &original)
+                    .and_then(|row| row.verify(snapshot, &introduced, &original))
+                    .map_err(|_| uncertain())?;
+                return Err(error);
+            }
+            let introduced = receipt_introduction(snapshot, request.request_id, &receipt)
+                .map_err(|_| uncertain())?;
             let result = scoped
                 .verify(snapshot, &introduced, &receipt)
                 .map_err(|_| uncertain())?;
-            current_scope?;
             mutation.verify_replay_decision(snapshot, &receipt.base_commit)?;
             require_clean(&mut snapshot.connection, &commit)?;
             runtime.check()?;

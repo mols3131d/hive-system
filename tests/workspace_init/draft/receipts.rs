@@ -3,6 +3,75 @@ use super::*;
 
 #[test]
 #[ignore = "requires pinned Dolt, Git, local TCP and Linux pidfds"]
+fn draft_current_scope_and_conflicts_survive_an_invalid_receipt_base() {
+    let d = Device::new("invalid-base");
+    let root = d.fixture.dir("workspace");
+    let workspace = seed(&d, &root);
+    let cwd = &d.repo;
+    let alternate = d.fixture.0.join("alternate.json");
+    let (issue, id, approved, next) = with_running(&d, &root, |port| {
+        connect(&d, cwd, &root, &workspace, port);
+        let issue = File::open(&d, cwd, &["new", "issue", "--title", "Initial"]);
+        issue.edit(|_| {}, "Other payload");
+        let other = issue.decision(&d, &status(&d, cwd, QUEEN), "issue.create", "allow");
+        fs::rename(other.split_once('=').unwrap().1, &alternate).unwrap();
+        issue.edit(|_| {}, "Original payload");
+        let approved = issue.decision(&d, &status(&d, cwd, QUEEN), "issue.create", "allow");
+        let saved = apply(&d, cwd, QUEEN, &[&approved], 0);
+        let id = text(&saved[0]["result"]["issue_id"]).to_owned();
+        let fresh = File::open(&d, cwd, &["new", "artifact", "--title", "Independent"]);
+        let next = fresh.decision(&d, &status(&d, cwd, QUEEN), "artifact.create", "allow");
+        (issue, id, approved, next)
+    });
+    d.sql(&root, &format!(
+        "UPDATE operation_receipts SET base_commit = DOLT_HASHOF('HEAD') WHERE request_id = '{}';
+         CALL DOLT_COMMIT('-am','Invalid receipt base','--author','Synthetic <fixture@example.invalid>');",
+        issue.request
+    ));
+    with_running(&d, &root, |_| {
+        let retry = apply(&d, cwd, QUEEN, &[&approved, &next], 8);
+        assert_eq!(retry[0]["outcome"], "uncertain");
+        assert_eq!(retry[1]["outcome"], "not_attempted");
+    });
+    d.sql(&root, &format!(
+        "DELETE FROM issues WHERE id = '{id}';
+         CALL DOLT_COMMIT('-am','Remove the created Issue','--author','Synthetic <fixture@example.invalid>');"
+    ));
+    let state = || {
+        d.sql(
+            &root,
+            "SELECT DOLT_HASHOF('HEAD') AS head, COUNT(*) AS receipts FROM operation_receipts",
+        )
+    };
+    let before = state();
+    assert_eq!(before["rows"][0]["receipts"], 1);
+    with_running(&d, &root, |_| {
+        let invoke = |item: &str| {
+            d.command(&d.binary, cwd)
+                .args(["--json", "draft", "apply", "--actor", ACTOR, "--item", item])
+                .output()
+                .unwrap()
+        };
+        let collision = format!("{}={}", issue.request, alternate.display());
+        issue.edit(|_| {}, "Other payload");
+        let conflict = invoke(&collision);
+        issue.edit(|_| {}, "Original payload");
+        let refused = invoke(&approved);
+        assert_eq!(
+            (conflict.status.code(), refused.status.code()),
+            (Some(5), Some(7))
+        );
+        assert_eq!(response(conflict, 5)["error"]["code"], "REQUEST_CONFLICT");
+        assert_eq!(
+            response(refused, 7)["error"]["code"],
+            "AUTHORITY_UNVERIFIED"
+        );
+    });
+    assert_eq!(state(), before);
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, Git, local TCP and Linux pidfds"]
 fn draft_incomplete_stored_results_stop_retries() {
     check_receipts("result_json = '{}'");
 }
