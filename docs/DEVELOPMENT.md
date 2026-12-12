@@ -109,8 +109,9 @@ Major-prefix requests can drift. Review release changes and generated or lint di
 
 Development sources belong to `.rulesync/` and [rulesync.jsonc](../rulesync.jsonc).
 Git tracks standard `AGENTS.md` instructions. General development skills come
-from the agent's global configuration. Distributable Hive assets belong to
-[agents-configs/](../agents-configs/README.md). Edit upstream-owned sources upstream
+from the agent's global configuration. Hive ships no workflow Skill. See
+[retirement guidance](../agents-configs/README.md) for older projections.
+Edit upstream-owned sources upstream
 and regenerate projections after reviewing the source and target compatibility.
 
 Use the Rulesync version requested by mise for its hand-written rule preservation.
