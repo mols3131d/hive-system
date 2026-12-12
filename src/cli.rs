@@ -1700,8 +1700,15 @@ fn parse_dolt_artifact(
                     .mut_subcommand("list", |list| list.mut_arg("extra", |arg| arg.last(true)))
                     .mut_subcommand("show", |show| show.mut_arg("id", |arg| arg.num_args(0..=1)))
             });
-            let matches =
-                recover_unknown_long(&retry, args, &partial, &error, "artifact").unwrap_or(partial);
+            let matches = retry_write_failure(
+                &strict,
+                args,
+                error.kind(),
+                "artifact",
+                &["create", "update"],
+            )
+            .or_else(|| recover_unknown_long(&retry, args, &partial, &error, "artifact"))
+            .unwrap_or(partial);
             (matches, Some(error.kind()))
         }
         Err(_) => return None,
@@ -2444,7 +2451,29 @@ fn retry_write_failure(
             })
         },
     );
-    let matches = retry.try_get_matches_from(args).ok()?;
+    let matches = match retry.clone().try_get_matches_from(args) {
+        Ok(matches) => matches,
+        Err(error) if error.kind() == ErrorKind::UnknownArgument => {
+            // A malformed review can also include unknown switches. Use the
+            // same bounded replay as transitions on this output-only parser.
+            let partial = retry
+                .clone()
+                .ignore_errors(true)
+                .try_get_matches_from(args)
+                .ok()?;
+            let (action, _) = partial.subcommand_matches(domain)?.subcommand()?;
+            let leaf = retry.find_subcommand(domain)?.find_subcommand(action)?;
+            if !actions.contains(&action)
+                || !leaf
+                    .get_arguments()
+                    .any(|arg| arg.get_id() == "preview" && !arg.is_hide_set())
+            {
+                return None;
+            }
+            replay_unknown_options(&retry, args, &error, (domain, action), true, false)?
+        }
+        Err(_) => return None,
+    };
     let (command, _) = matched_leaf(cli, &matches)?;
     let (actual_domain, action) = command.split_once(' ')?;
     (actual_domain == domain && actions.contains(&action)).then_some(matches)

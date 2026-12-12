@@ -28,6 +28,11 @@ fn write_review_errors_preserve_output_flags_and_literal_values() {
         "project create --decision invalid",
         "artifact create --decision invalid --review-id id",
         "artifact update id --request-id one --request-id two",
+        "area create --decision invalid --unknown=literal",
+        "project create --decision invalid --unknown=literal",
+        "issue create --preview --unknown=literal",
+        "artifact create --preview extra",
+        "artifact update id --preview --unknown=literal",
         "issue cancel i --actor a --request-id r --if-match i=v --reason reason --preview",
         "area create --name n --slug s --actor a --request-id r --preview --review-id stale",
         "area create --name n --slug s --actor a --request-id r --evidence-file file --review-id stale --issuer-ref issuer",
@@ -44,17 +49,14 @@ fn write_review_errors_preserve_output_flags_and_literal_values() {
         assert_eq!(report["error"]["code"], "INVALID_ARGUMENT");
     }
     for domain in ["area", "project", "issue", "artifact"] {
-        let output = run(&[
-            domain,
-            "create",
-            "--decision",
-            "invalid",
-            "--review-id=--json",
-        ]);
-        assert!(
-            output.stdout.is_empty() && !output.stderr.is_empty(),
-            "{domain}"
-        );
+        for literal in ["--review-id=--json", "--unknown=--json", "-- --json"] {
+            let input = format!("{domain} create --decision invalid {literal}");
+            let output = run(&input.split_whitespace().collect::<Vec<_>>());
+            assert!(
+                output.stdout.is_empty() && !output.stderr.is_empty(),
+                "{input}"
+            );
+        }
     }
     assert!(fs::read_dir(root.path()).unwrap().next().is_none());
 }
