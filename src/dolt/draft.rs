@@ -20,7 +20,7 @@ use crate::cli::{
     AgentRole, CommonOptions, Format,
     draft::{DraftCommand, Record},
 };
-use crate::error::{ErrorCode, HiveError};
+use crate::error::{ErrorCode, HiveError, pending_commit_uncertain};
 use crate::workspace_config::{Candidate, record_output_preferences, resolve_drafts};
 use crate::workspace_runtime::{RuntimeTarget, with_operation_snapshot, with_owned_snapshot};
 use files::{Draft, Entry, Link, Relation};
@@ -80,7 +80,7 @@ pub(crate) fn run(
                         let entry = unique(&entries, id).and_then(|(path, draft)| {
                             draft.validate(workspace.workspace_id(), area)?;
                             draft.authorize(role)?;
-                            check_base(&ctx, snapshot, draft)?;
+                            check_base(&ctx, snapshot, draft, Check::Apply)?;
                             Ok((path, draft))
                         });
                         Selected {
@@ -333,7 +333,7 @@ fn inspect(
     if changed {
         draft.authorize(ctx.role)?;
     }
-    let recorded = check_base(ctx, snapshot, draft)?;
+    let recorded = check_base(ctx, snapshot, draft, Check::Status)?;
     let request = if changed {
         draft.request(ctx, actor, &entry.path, None)?.data["request"].clone()
     } else {
@@ -356,16 +356,29 @@ fn inspect(
     Ok(if h.base.is_some() { "edit" } else { "add" })
 }
 
+enum Check {
+    Status,
+    Apply,
+}
+
 // Validate the complete edit baseline before preparing a review or writing.
 // Existing requests must go through receipt replay, even after later edits.
 fn check_base(
     ctx: &Context<'_>,
     snapshot: &mut Snapshot,
     draft: &Draft,
+    check: Check,
 ) -> Result<Option<String>, HiveError> {
     let h = &draft.header;
     let head = snapshot.commit.clone();
-    if let Some(receipt) = receipt_at(snapshot, &h.request_id, &head, None)? {
+    // An unreadable receipt cannot rule out an earlier commit. Match the
+    // locked writer on apply, but preserve the read diagnostic for status.
+    let recorded =
+        receipt_at(snapshot, &h.request_id, &head, None).map_err(|error| match check {
+            Check::Apply => pending_commit_uncertain(),
+            Check::Status => error,
+        })?;
+    if let Some(receipt) = recorded {
         return Ok(Some(receipt.fingerprint));
     }
     let stale = || {

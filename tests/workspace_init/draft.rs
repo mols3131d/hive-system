@@ -717,3 +717,76 @@ fn draft_scope_base_and_body_must_match_review() {
         4
     );
 }
+
+#[test]
+#[ignore = "requires pinned Dolt, Git, local TCP and Linux pidfds"]
+fn draft_unreadable_receipt_stops_an_approved_retry() {
+    let d = Device::new("retry");
+    let root = d.fixture.dir("workspace");
+    let workspace = seed(&d, &root);
+    let cwd = &d.repo;
+    let (first, second, retry, next) = with_running(&d, &root, |port| {
+        connect(&d, cwd, &root, &workspace, port);
+        let first = File::open(&d, cwd, &["new", "artifact", "--title", "First"]);
+        let second = File::open(&d, cwd, &["new", "artifact", "--title", "Second"]);
+        let review = status(&d, cwd, DRONE);
+        let retry = first.decision(&d, &review, "artifact.create", "allow");
+        let next = second.decision(&d, &review, "artifact.create", "allow");
+        assert_eq!(
+            apply(&d, cwd, DRONE, &[&retry], 0)[0]["outcome"],
+            "confirmed"
+        );
+        (first, second, retry, next)
+    });
+
+    // Corrupt only the committed result in this stopped synthetic store.
+    d.sql(&root, &format!(
+        "UPDATE operation_receipts SET result_json = '[]' WHERE request_id = '{}';
+         CALL DOLT_COMMIT('-am','Malformed receipt','--author','Synthetic <fixture@example.invalid>');",
+        first.request
+    ));
+    let state = || {
+        d.sql(
+            &root,
+            "SELECT DOLT_HASHOF('HEAD') AS head,
+                DOLT_HASHOF_DB('WORKING') AS working, DOLT_HASHOF_DB('STAGED') AS staged,
+                (SELECT COUNT(*) FROM operation_receipts) AS receipts,
+                (SELECT COUNT(*) FROM artifacts) AS artifacts",
+        )
+    };
+    let before = state();
+    assert_eq!(before["rows"][0]["receipts"], 1);
+    assert_eq!(before["rows"][0]["artifacts"], 1);
+    let files = || {
+        [
+            fs::read(&first.path).unwrap(),
+            fs::read(&second.path).unwrap(),
+        ]
+    };
+    let original = files();
+    with_running(&d, &root, |_| {
+        let report = status(&d, cwd, DRONE);
+        assert_eq!(first.item(&report)["state"], "blocked");
+        assert_eq!(first.item(&report)["error"]["code"], "INVALID_RECORD");
+        assert_eq!(second.item(&report)["state"], "add");
+        let out = d.hive(
+            cwd,
+            &[
+                "--agent", "draft", "apply", "--actor", ACTOR, "--item", &retry, "--item", &next,
+            ],
+            8,
+        );
+        assert_eq!(out["error"]["code"], "COMMIT_UNCERTAIN");
+        let results = &out["context"]["items"];
+        assert_eq!(results.as_array().unwrap().len(), 2);
+        assert_eq!(results[0]["request_id"], first.request);
+        assert_eq!(results[0]["outcome"], "uncertain");
+        assert_eq!(results[0]["error"]["code"], "COMMIT_UNCERTAIN");
+        assert_eq!(
+            results[1],
+            json!({"request_id":second.request,"outcome":"not_attempted"})
+        );
+    });
+    assert_eq!(state(), before);
+    assert_eq!(files(), original);
+}
