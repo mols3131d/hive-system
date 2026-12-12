@@ -8,6 +8,12 @@ Hive is an agent-native, user-owned personal work management system. It enables 
 
 Dolt v2 is the adopted MVP development baseline, reconciled with the product identity, role, authority, and continuity decisions in [#34](https://github.com/mols3131d/hive-system/issues/34).
 
+## Collaboration through records
+
+People and agents can inspect, review and hand off personal work through Hive Artifacts and other durable records of progress, results and evidence. They can do this even if the agents never communicate directly or share host chat transcripts. See [#132](https://github.com/mols3131d/hive-system/issues/132) for Drone reporting to an Overlord and the CLI access rules.
+
+The orchestrator and agent development environment (ADE) coordinate execution and direct agent communication under user and team instructions. Hive context leaves those instructions intact, including any host requirement to communicate directly.
+
 ## Outcomes
 
 - Own the individual's personal work records, direction, artifacts, reports, decisions, verification evidence, and handoffs while minimizing human operational and cognitive overhead.
