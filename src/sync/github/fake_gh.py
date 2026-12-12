@@ -73,6 +73,32 @@ if endpoint.startswith(f"repos/{repo}/releases/assets/"):
     data = (root / ("asset-" + endpoint.split("/")[-1])).read_bytes()
     sys.stdout.buffer.write(data + b"!" if fault("corrupt") else data)
     sys.exit(0)
+if endpoint.startswith(f"repos/{repo}/compare/"):
+    path, params = endpoint.split("?")
+    assert params == "per_page=64&page=1"
+    anchor, head = path.split("/")[-1].split("...")
+    assert head in state["tips"].values()
+    commits = []
+    cursor = head
+    while cursor != anchor:
+        parent = state["commits"][cursor][0]
+        commits.append(dict(sha=cursor, parents=[dict(sha=parent)]))
+        cursor = parent
+    commits.reverse()
+    count = len(commits)
+    if fault("moved"):
+        for branch, tip in state["tips"].items():
+            if tip == head:
+                state["tips"][branch] = anchor
+        save()
+    if fault("gap"):
+        commits[0]["parents"][0]["sha"] = head
+    if fault("short"):
+        commits.pop()
+    emit(dict(status="ahead", base_commit=dict(sha=anchor),
+              merge_base_commit=dict(sha=seed if fault("diverged") else anchor),
+              ahead_by=count, behind_by=0, total_commits=count, commits=commits[:64],
+              files=[dict(patch="x" * 1100000)] if fault("large-patch") else []))
 if endpoint.startswith(f"repos/{repo}/git/"):
     op = endpoint[len(f"repos/{repo}/git/"):]
     oid = op.split("/")[-1]
@@ -81,6 +107,8 @@ if endpoint.startswith(f"repos/{repo}/git/"):
                   object=dict(type="commit", sha=state["tips"].get(oid, seed))))
     parent, path, body = state["commits"][oid]
     if op.startswith("commits/"):
+        if fault("reparent"):
+            parent = seed
         parents = [dict(sha=parent)] if parent else []
         emit(dict(sha=oid, tree=dict(sha=oid), parents=parents*2 if fault("merge") else parents))
     if op.startswith("trees/"):

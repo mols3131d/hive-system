@@ -153,6 +153,7 @@ fn synthetic_host() {
     assert!(host.chain(&winner).unwrap().is_empty());
     clear("lost");
     clear("full");
+    checkpoint_pages(&host, &root, &winner);
     // Embedded asset metadata exceeds 1 MiB before the last upload.
     fail("almost-full");
     let last = host
@@ -164,4 +165,43 @@ fn synthetic_host() {
         host.preflight().unwrap_err().code,
         ErrorCode::ContextLimit
     ));
+}
+
+fn checkpoint_pages(host: &Github, root: &std::path::Path, anchor: &str) {
+    assert!(host.checkpoint_prefix(anchor).unwrap().is_empty());
+    let path = root.join("state");
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut parent = anchor.to_owned();
+    for index in 1..=65 {
+        let id = format!("{index:040x}");
+        state["commits"][&id] = json!([parent, CONTROL, format!("decision-{index}")]);
+        parent = id;
+    }
+    state["tips"][&host.control_branch] = json!(parent);
+    fs::write(path, state.to_string()).unwrap();
+    fs::write(root.join("large-patch"), "").unwrap();
+    let page = host.checkpoint_prefix(anchor).unwrap();
+    assert_eq!(page.len(), 64);
+    assert_eq!(page[0].parent, anchor);
+    assert_eq!(page[0].body, b"decision-1");
+    assert_eq!(page[63].body, b"decision-64");
+    let next = &page[63].oid;
+    let tail = host.checkpoint_prefix(next).unwrap();
+    assert_eq!(tail.len(), 1);
+    assert_eq!(&tail[0].parent, next);
+    assert_eq!(tail[0].oid, parent);
+    assert_eq!(tail[0].body, b"decision-65");
+    fs::remove_file(root.join("large-patch")).unwrap();
+
+    for fault in ["gap", "short", "diverged", "merge", "reparent"] {
+        fs::write(root.join(fault), "").unwrap();
+        assert!(host.checkpoint_prefix(next).is_err(), "{fault}");
+        fs::remove_file(root.join(fault)).unwrap();
+    }
+    fs::write(root.join("moved"), "").unwrap();
+    assert!(matches!(
+        host.checkpoint_prefix(next).unwrap_err().code,
+        ErrorCode::ConcurrentChange
+    ));
+    fs::remove_file(root.join("moved")).unwrap();
 }

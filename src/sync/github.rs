@@ -1,5 +1,6 @@
 //! Optional transport. Callers authenticate each decision and own every
 //! local transition. No workspace or lifecycle lock across these requests.
+mod checkpoint;
 mod gh;
 mod release;
 #[cfg(test)]
