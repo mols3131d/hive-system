@@ -119,6 +119,19 @@ Check `sync_hive status` locally and `sync_hive status --remote` when online. Co
 - **Receiver** — If the local phase is `received` or `accepting`, review the same offer, root and `data.approval` in status. Retry the same activation only for that offer. If an interrupted receive left an unregistered copy, preserve it and receive the still-current offer at a fresh target. A cancelled offer cannot activate.
 - **Unclear or divergent state** — Stop and preserve the journals, roots, keys, control history and all attachments, including possible orphan uploads. Check permissions and history before retrying. Hive verifies at most 64 control commits since the local anchor. Never reset the branch, replace an attachment or manually promote a backup.
 
+### Catch up after repeated cancellations
+
+After many withdrawals, a blocked installation can be more than 64 control commits behind. If the control history is intact, use the following commands on that installation.
+
+```bash
+sync_hive catch-up
+sync_hive status --remote
+```
+
+Each explicit `catch-up` verifies up to 64 consecutive signed decisions from the previous local anchor. It records the last completed generation owned by the peer and keeps the installation blocked in `waiting`. An offer at the end of a page stays pending. Repeat only while the history is still too long and the local generation advances. Once status succeeds, use the current offer for [receive and activation](#receive-and-activate-on-b).
+
+Catch-up cannot skip acceptance by this installation, reopen the source or repair missing history. If there is no eligible completed generation, follow the [interruption steps](#recover-after-an-interruption) for the local phase.
+
 ## Publish an Issue summary independently
 
 On the running active installation, choose the Issue and write four short, approved plain-text summaries. Use up to 240 characters per field, short words of ASCII letters, digits or Hangul syllables, single spaces and optional trailing commas or periods. Avoid sensitive details, links and mentions. These arguments may appear in shell history. The example uses synthetic text. Keep the same timestamp and arguments for review and publication.
