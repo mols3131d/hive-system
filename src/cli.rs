@@ -246,7 +246,7 @@ pub(crate) enum ContextRole {
     Drone,
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 pub(crate) struct ContextResolveArgs {
     /// Reviewed local Hive system checkout at the workspace's policy pin.
     #[arg(long, value_name = "PATH")]
@@ -581,6 +581,35 @@ pub(crate) struct DoltTargetArgs {
     pub(crate) port: Option<OsString>,
 }
 
+#[derive(Args)]
+pub(crate) struct ReadinessArgs {
+    /// Expected owning Area UUIDv7 in the saved work-root scope.
+    #[arg(long, value_name = "UUID")]
+    pub(crate) area: String,
+    /// Exact Issue UUIDv7 to check for readiness and Project membership.
+    #[arg(long, value_name = "UUID")]
+    pub(crate) issue: String,
+    /// Reviewed system checkout at the workspace policy pin.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) policy_root: PathBuf,
+    /// Reviewed commit of the workspace asset tree.
+    #[arg(long, value_name = "OID")]
+    pub(crate) asset_commit: String,
+    /// Host-approved workflow participant for reference discovery.
+    #[arg(long, value_name = "REF")]
+    pub(crate) actor: String,
+    #[arg(long, value_enum)]
+    pub(crate) role: ContextRole,
+    /// Registered Queen, when applicable.
+    #[arg(long, value_name = "UUID")]
+    pub(crate) bot: Option<String>,
+    /// Current Context evidence for Directive receipts only.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) evidence_file: Option<PathBuf>,
+    #[command(flatten)]
+    pub(crate) target: DoltTargetArgs,
+}
+
 #[derive(Subcommand)]
 pub(crate) enum WorkspaceAction {
     /// Initialize a new workspace in an existing empty directory.
@@ -599,6 +628,11 @@ pub(crate) enum WorkspaceAction {
         #[command(flatten)]
         endpoint: DoltTargetArgs,
     },
+    /// Check local prerequisites for one Issue without starting work.
+    ///
+    /// Run inside --work-root. Supply --workspace, --workspace-id and --project
+    /// to confirm the saved selection. A pass covers only this observation.
+    Readiness(ReadinessArgs),
     #[command(flatten)]
     Runtime(WorkspaceCommand),
 }
@@ -2673,6 +2707,7 @@ impl Command {
             && !matches!(
                 self,
                 Self::Config(_)
+                    | Self::Workspace(WorkspaceAction::Readiness(_))
                     | Self::Issue(_)
                     | Self::IssueCreate(_)
                     | Self::IssueUpdate(_)
@@ -2758,6 +2793,18 @@ impl Command {
             }
             Self::Area(command) => command.validate_dolt_selection(common),
             Self::Resource(command) => command.validate_dolt_selection(common),
+            Self::Workspace(WorkspaceAction::Readiness(args)) => {
+                if common.work_root.is_none()
+                    || common.workspace.is_none()
+                    || common.project.is_none()
+                    || args.target.workspace_id.is_none()
+                {
+                    return Err(
+                        "Readiness requires --work-root, --workspace, --workspace-id and --project.",
+                    );
+                }
+                Ok(())
+            }
             Self::Workspace(WorkspaceAction::Runtime(WorkspaceCommand::Status(target))) => {
                 if common.project.is_some() {
                     return Err(
