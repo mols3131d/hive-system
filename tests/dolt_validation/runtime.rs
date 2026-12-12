@@ -2531,6 +2531,7 @@ fn issue_create_writer_fixture(
         [
             "areas",
             "artifact_areas",
+            "artifact_issues",
             "artifacts",
             "bots",
             "issue_claims",
@@ -2542,6 +2543,13 @@ fn issue_create_writer_fixture(
             "projects",
         ]
     );
+    let direct_grants = "SELECT PRIVILEGE_TYPE FROM information_schema.TABLE_PRIVILEGES
+        WHERE TABLE_SCHEMA = 'db' AND TABLE_NAME = 'artifact_issues'";
+    assert_eq!(
+        current.query::<String, _>(direct_grants).unwrap(),
+        ["INSERT"]
+    );
+    assert!(reader.query::<String, _>(direct_grants).unwrap().is_empty());
     let mut prior = connect("writer");
     prior.query_drop("START TRANSACTION").unwrap();
     let session: u64 = prior

@@ -18,9 +18,11 @@ const MAX_BODY_BYTES: u32 = 64 * 1024;
 #[cfg(target_os = "linux")]
 pub(super) mod create;
 #[cfg(target_os = "linux")]
+pub(super) mod linked;
+#[cfg(target_os = "linux")]
 pub(super) mod update;
 #[cfg(target_os = "linux")]
-mod writes;
+pub(super) mod writes;
 
 pub(crate) fn create(
     common: &CommonOptions,

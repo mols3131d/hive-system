@@ -15,7 +15,7 @@ use crate::dolt::{
         invalid, new_uuid_v7, valid_revision, valid_title,
     },
 };
-use crate::error::{ErrorCode, HiveError};
+use crate::error::{ErrorCode, HiveError, pending_commit_uncertain};
 
 use super::{
     MAX_BODY_BYTES, ScopeKind,
@@ -140,6 +140,16 @@ pub(in crate::dolt) fn write_resolved(
     args: &ArtifactUpdateArgs,
     area: Option<&str>,
 ) -> Result<DoltSuccess, HiveError> {
+    write_content(workspace, target, args, area, || read_body(&args.file))
+}
+
+pub(in crate::dolt) fn write_content(
+    workspace: &crate::workspace_config::Candidate,
+    target: crate::workspace_runtime::RuntimeTarget<'_>,
+    args: &ArtifactUpdateArgs,
+    area: Option<&str>,
+    read: impl FnOnce() -> Result<String, HiveError>,
+) -> Result<DoltSuccess, HiveError> {
     if !is_uuid_v7(&args.id) || area.is_some_and(|id| !is_uuid_v7(id)) {
         return Err(invalid(
             "Supply exact lowercase UUIDv7 Artifact and optional Area IDs.",
@@ -155,7 +165,13 @@ pub(in crate::dolt) fn write_resolved(
         return Err(invalid("Supply a request UUID and an actor reference."));
     }
 
-    let body = read_body(&args.file)?;
+    let body = read()?;
+    if body.len() > MAX_BODY_BYTES as usize {
+        return Err(HiveError::new(
+            ErrorCode::ContextLimit,
+            "The Artifact body exceeds 64 KiB.",
+        ));
+    }
     let scope = Scope {
         workspace: workspace.workspace_id(),
         area,
@@ -355,10 +371,11 @@ pub(in crate::dolt) fn check_scope(
     actor: &str,
     receipt: &HistoricalReceipt,
 ) -> Result<ScopedUpdate, HiveError> {
-    let result: UpdateResult =
-        serde_json::from_str(&receipt.result).map_err(|_| workflow::unverified())?;
-    let evidence: UpdateEvidence =
-        serde_json::from_str(&receipt.workflow_evidence).map_err(|_| workflow::unverified())?;
+    if receipt.kind != KIND || receipt.actor_ref != actor {
+        return Err(workflow::unverified());
+    }
+    let result: UpdateResult = receipt.decode_result()?;
+    let evidence: UpdateEvidence = receipt.decode_evidence()?;
     let scope = Scope {
         workspace: &snapshot.workspace_id,
         actor,
@@ -366,12 +383,10 @@ pub(in crate::dolt) fn check_scope(
         artifact,
         expected: &evidence.expected_artifact_revision,
     };
-    if receipt.kind != KIND
-        || receipt.actor_ref != actor
-        || result.version != 1
+    if result.version != 1
         || result.area_id.as_deref() != area
-        || area.is_some_and(|area| !is_uuid_v7(area))
         || result.artifact_id != artifact
+        || area.is_some_and(|area| !is_uuid_v7(area))
         || !is_uuid_v7(artifact)
         || !is_uuid_v7(&result.artifact_revision)
         || !valid_revision(scope.expected)
@@ -381,7 +396,7 @@ pub(in crate::dolt) fn check_scope(
             scope.verifies(&evidence, request, &receipt.fingerprint, created)
         })
     {
-        return Err(workflow::unverified());
+        return Err(pending_commit_uncertain());
     }
     Ok(ScopedUpdate {
         result,

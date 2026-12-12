@@ -30,11 +30,55 @@ pub(super) struct HistoricalReceipt {
     pub(super) result: String,
 }
 
+#[cfg(target_os = "linux")]
+impl HistoricalReceipt {
+    // Require an object even for structs that serde can decode from a sequence.
+    // The other payload may independently establish a scope refusal.
+    fn decode_object<T: serde::de::DeserializeOwned>(bytes: &str) -> Result<T, HiveError> {
+        serde_json::from_str(bytes)
+            .and_then(workflow::parse_json_object)
+            .map_err(|_| crate::error::pending_commit_uncertain())
+    }
+
+    pub(super) fn decode_result<R: serde::de::DeserializeOwned>(&self) -> Result<R, HiveError> {
+        Self::decode_object(&self.result)
+    }
+
+    pub(super) fn decode_evidence<E: serde::de::DeserializeOwned>(&self) -> Result<E, HiveError> {
+        Self::decode_object(&self.workflow_evidence)
+    }
+}
+
 pub(super) fn receipt_at(
     snapshot: &mut Snapshot,
     request_id: &str,
     commit: &str,
     expected: Option<(&str, &str)>,
+) -> Result<Option<HistoricalReceipt>, HiveError> {
+    read_receipt(snapshot, request_id, commit, expected, receipt_object)
+}
+
+// Only for writers using decode_result and decode_evidence. Check the request
+// binding before classifying a damaged payload as an uncertain retry.
+#[cfg(target_os = "linux")]
+pub(super) fn typed_write_receipt_at(
+    snapshot: &mut Snapshot,
+    request_id: &str,
+    commit: &str,
+) -> Result<Option<HistoricalReceipt>, HiveError> {
+    // Preserve a bounded header for conflict checks even when the payload
+    // exceeds the read limit. Empty inputs always fail typed object decoding.
+    read_receipt(snapshot, request_id, commit, None, |bytes| {
+        Ok(bytes.unwrap_or_default())
+    })
+}
+
+fn read_receipt(
+    snapshot: &mut Snapshot,
+    request_id: &str,
+    commit: &str,
+    expected: Option<(&str, &str)>,
+    payload: fn(Option<&str>) -> Result<&str, HiveError>,
 ) -> Result<Option<HistoricalReceipt>, HiveError> {
     // Dolt requires a literal AS OF revision. Never interpolate unvalidated history.
     if !is_commit_hash(commit) || !is_uuid(request_id) {
@@ -82,8 +126,8 @@ pub(super) fn receipt_at(
         base_commit: base_commit.clone(),
         created_at: created_at.clone(),
         actor_ref: actor.clone(),
-        workflow_evidence: receipt_object(evidence.as_deref())?.to_owned(),
-        result: receipt_object(result.as_deref())?.to_owned(),
+        workflow_evidence: payload(evidence.as_deref())?.to_owned(),
+        result: payload(result.as_deref())?.to_owned(),
     }))
 }
 
@@ -191,6 +235,37 @@ pub(super) fn has_receipt_history(
     receipt_changes(snapshot, request_id).map(|changes| !changes.is_empty())
 }
 
+/// A conflicting request must never replay. Use the original receipt only to
+/// distinguish a scope refusal from same-scope UUID reuse after a payload edit.
+#[cfg(target_os = "linux")]
+pub(super) fn original_for_conflict(
+    snapshot: &mut Snapshot,
+    request_id: &str,
+    current: &HistoricalReceipt,
+) -> Result<HistoricalReceipt, HiveError> {
+    let additions: Vec<String> = snapshot.exec_rows(
+        |commit| {
+            format!(
+                "SELECT to_commit FROM dolt_diff_operation_receipts AS OF '{commit}'
+             WHERE from_commit = ? AND to_request_id = ? AND diff_type = 'added' LIMIT 2"
+            )
+        },
+        (&current.base_commit, request_id),
+    )?;
+    check_diff_warnings(snapshot)?;
+    let [introduced] = additions.as_slice() else {
+        return Err(workflow::unverified());
+    };
+    let expected = Some((current.kind.as_str(), current.authorization_ref.as_str()));
+    receipt_at(snapshot, request_id, introduced, expected)?
+        .filter(|row| {
+            row.base_commit == current.base_commit
+                && row.actor_ref == current.actor_ref
+                && row.fingerprint == current.fingerprint
+        })
+        .ok_or_else(workflow::unverified)
+}
+
 type Delta = (String, String, String, Option<String>, Option<String>);
 
 fn receipt_changes(snapshot: &mut Snapshot, request_id: &str) -> Result<Vec<Delta>, HiveError> {
@@ -207,6 +282,11 @@ fn receipt_changes(snapshot: &mut Snapshot, request_id: &str) -> Result<Vec<Delt
         },
         (request_id, request_id),
     )?;
+    check_diff_warnings(snapshot)?;
+    Ok(changes)
+}
+
+fn check_diff_warnings(snapshot: &mut Snapshot) -> Result<(), HiveError> {
     // Dolt can end an otherwise successful diff at a historical schema
     // boundary. Check diagnostics before another query changes the session.
     if snapshot
@@ -219,7 +299,7 @@ fn receipt_changes(snapshot: &mut Snapshot, request_id: &str) -> Result<Vec<Delt
             "Retained receipt history could not be verified.",
         ));
     }
-    Ok(changes)
+    Ok(())
 }
 
 pub(super) fn valid_sha256(value: &str) -> bool {

@@ -25,6 +25,22 @@ pub(super) fn verify_links(
     artifact_id: &str,
     selected_area: Option<&str>,
 ) -> Result<(), HiveError> {
+    verify_direct(
+        snapshot,
+        commit,
+        artifact_id,
+        selected_area.map(|id| (ScopeKind::Area, id)),
+    )
+}
+
+/// An exact single direct link (or none), including absence of aliases and
+/// any other supported or unsupported link kinds.
+pub(in crate::dolt) fn verify_direct(
+    snapshot: &mut Snapshot,
+    commit: &str,
+    artifact_id: &str,
+    selected: Option<(ScopeKind, &str)>,
+) -> Result<(), HiveError> {
     for kind in ScopeKind::ALL {
         let (_, links, column) = kind.tables();
         let rows: Vec<(String, String)> = snapshot.exec_rows(
@@ -34,11 +50,12 @@ pub(super) fn verify_links(
             ),
             (artifact_id, artifact_id),
         )?;
-        let area = selected_area.filter(|_| kind == ScopeKind::Area);
-        match (area, rows.as_slice()) {
+        let expected = selected
+            .filter(|(target, _)| kind == *target)
+            .map(|(_, id)| id);
+        match (expected, rows.as_slice()) {
             (None, []) => {}
-            (Some(area), [(artifact, endpoint)]) if artifact == artifact_id && endpoint == area => {
-            }
+            (Some(id), [(artifact, endpoint)]) if artifact == artifact_id && endpoint == id => {}
             _ => return Err(workflow::unverified()),
         }
     }
