@@ -220,7 +220,18 @@ fn summary(
     }
     if let Some(code) = error {
         event["error_code"] = serde_json::json!(code);
-        let hint = next_step(code, trace.stage);
+        // Draft apply keeps the first failure even when a later request
+        // reaches a different stage. Uncertain writes still stop the batch.
+        let hint = if has_receipts
+            && command == Some("draft apply")
+            && !matches!(
+                code,
+                ErrorCode::CommitUncertain | ErrorCode::UnknownWriteOutcome
+            ) {
+            "Compare the selected requests in context.items (JSON) or stderr (text) with hive draft status --actor REF."
+        } else {
+            next_step(code, trace.stage)
+        };
         event["next_step"] = if has_receipts {
             format!("Review individual results. Some requests have verified receipts. {hint}")
                 .into()
@@ -319,6 +330,45 @@ fn next_step(code: ErrorCode, stage: Stage) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draft_failure_and_final_replay_can_belong_to_different_requests() {
+        let mut trace = Trace::new();
+        trace.stage = Stage::Receipt;
+        trace.receipts.replayed = 1;
+        let event = summary(trace, Some("draft apply"), Some(ErrorCode::NotFound), true);
+        assert_eq!(event["error_code"], "NOT_FOUND");
+        assert_eq!(event["stage"], "receipt");
+        assert_eq!(event["receipts"]["replayed"], 1);
+        let hint = event["next_step"].as_str().unwrap();
+        assert!(!hint.contains("missing receipt"), "{hint}");
+        assert!(hint.contains("context.items") && hint.contains("draft status"));
+    }
+
+    #[test]
+    fn preserve_preflight_receipt_and_uncertain_write_hints() {
+        use ErrorCode::*;
+        let hint = |command, code, stage, confirmed| {
+            let mut trace = Trace::new();
+            trace.stage = stage;
+            trace.receipts.confirmed = confirmed;
+            summary(trace, Some(command), Some(code), true)["next_step"].clone()
+        };
+        for (command, code, stage) in [
+            ("operation show", NotFound, Stage::Receipt),
+            ("draft apply", InvalidConfig, Stage::Configuration),
+            ("draft apply", RuntimeUnavailable, Stage::Runtime),
+            ("draft apply", InvalidArgument, Stage::Connect),
+        ] {
+            assert_eq!(hint(command, code, stage, 0), next_step(code, stage));
+        }
+        for code in [CommitUncertain, UnknownWriteOutcome] {
+            assert_eq!(
+                hint("draft apply", code, Stage::Commit, 1),
+                hint("issue create", code, Stage::Commit, 1)
+            );
+        }
+    }
 
     #[test]
     fn late_uncertainty_preserves_prior_results_with_bounded_timings() {
