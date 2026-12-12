@@ -1,0 +1,598 @@
+//! Every invocation is a fresh process. Only the synthetic host supplies
+//! per-request evidence. No agent decision flags or live user state.
+use super::*;
+use project_slug::{init, with_running};
+
+const ACTOR: &str = "synthetic-author";
+const DRONE: &[&str] = &["--agent"];
+const OVERLORD: &[&str] = &["--agent", "--agent-role", "overlord"];
+const QUEEN: &[&str] = &["--agent", "--agent-role", "queen"];
+
+fn seed(device: &Device, root: &Path) -> String {
+    let id = init(device, root);
+    device.sql(root,&format!(
+        "INSERT INTO areas (id, slug, name, revision) VALUES
+         ('{AREA}','one','One','{REV}'), ('{OTHER_AREA}','two','Two','{REV}');
+         INSERT INTO projects (id, name, status, revision)
+         VALUES ('{PROJECT}', 'Synthetic project', 'active','{REV}');
+         INSERT INTO issues (id, number, area_id, title, type, status, acceptance_criteria, revision, created_at, updated_at)
+         VALUES ('{ISSUE}',1,'{AREA}','Original','task','todo','First','{REV}', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6));
+         INSERT INTO project_issues VALUES ('{PROJECT}', '{ISSUE}');
+         UPDATE workspace_counters SET next_value = 2 WHERE name = 'issue_number';
+         CALL DOLT_COMMIT('-am','Seed drafts','--author','Synthetic <fixture@example.invalid>');"
+    ));
+    id
+}
+
+fn connect(d: &Device, cwd: &Path, root: &Path, id: &str, port: &str) {
+    d.hive(
+        cwd,
+        &[
+            "config",
+            "setup",
+            "--workspace",
+            path(root),
+            "--workspace-id",
+            id,
+            "--database",
+            "db",
+            "--port",
+            port,
+            "--area",
+            AREA,
+            "--project",
+            PROJECT,
+        ],
+        0,
+    );
+}
+
+fn text(value: &Value) -> &str {
+    value.as_str().unwrap_or_else(|| panic!("{value}"))
+}
+
+struct File {
+    path: PathBuf,
+    request: String,
+}
+
+impl File {
+    fn open(d: &Device, cwd: &Path, args: &[&str]) -> Self {
+        let out = d.hive(cwd, &[&["draft"][..], args].concat(), 0);
+        let file = cwd.join(text(&out["data"]["path"]));
+        assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
+        Self {
+            path: file,
+            request: text(&out["data"]["request_id"]).to_owned(),
+        }
+    }
+
+    fn edit(&self, change: impl FnOnce(&mut Value), body: &str) {
+        let source = fs::read_to_string(&self.path).unwrap();
+        let mut header: Value = serde_json::from_str(
+            source
+                .strip_prefix("---\n")
+                .unwrap()
+                .split_once("\n---\n")
+                .unwrap()
+                .0,
+        )
+        .unwrap();
+        change(&mut header);
+        fs::write(&self.path, format!("---\n{header}\n---\n{body}")).unwrap();
+    }
+
+    fn item<'a>(&self, report: &'a Value) -> &'a Value {
+        report["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["request_id"] == self.request)
+            .unwrap_or_else(|| panic!("{report}"))
+    }
+
+    fn decision(&self, d: &Device, report: &Value, operation: &str, decision: &str) -> String {
+        let item = self.item(report);
+        assert!(matches!(text(&item["state"]), "add" | "edit"), "{item}");
+        let mut binding = item["request"]["binding"].clone();
+        assert_eq!(binding["operation"], operation, "{item}");
+        assert_eq!(binding["request_id"], self.request);
+        assert_eq!(binding["actor_ref"], ACTOR);
+        let evidence = json!({
+            "authorization_ref":"fixture-reviewed","evidence_id":"fixture-review","revision":"r1",
+            "source_ref":"synthetic-host","issuer_ref":"fixture-reviewer","withdrawn":false,
+            "valid_from":"2000-01-01T00:00:00Z","expires_at":"2099-01-01T00:00:00Z"
+        });
+        binding
+            .as_object_mut()
+            .unwrap()
+            .extend(evidence.as_object().unwrap().clone());
+        let path = d
+            .fixture
+            .0
+            .join(format!("{}-{decision}.json", self.request));
+        fs::write(
+            &path,
+            json!({"decision":decision,"evidence":binding}).to_string(),
+        )
+        .unwrap();
+        format!("{}={}", self.request, path.display())
+    }
+}
+
+fn status(d: &Device, cwd: &Path, role: &[&str]) -> Value {
+    d.hive(
+        cwd,
+        &[role, &["draft", "status", "--actor", ACTOR]].concat(),
+        0,
+    )
+}
+
+fn apply(d: &Device, cwd: &Path, role: &[&str], items: &[&str], exit: i32) -> Value {
+    let mut args = [role, &["draft", "apply", "--actor", ACTOR]].concat();
+    for item in items {
+        args.extend(["--item", item]);
+    }
+    let out = d.hive(cwd, &args, exit);
+    let key = if exit == 0 { "data" } else { "context" };
+    let results = &out[key]["items"];
+    assert_eq!(results.as_array().unwrap().len(), items.len(), "{out}");
+    results.clone()
+}
+
+fn issue(d: &Device, cwd: &Path, id: &str) -> Value {
+    d.hive(cwd, &["issue", "show", id], 0)["data"]["issue"].clone()
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, Git, local TCP and Linux pidfds"]
+fn draft_mixed_roles_retry_and_two_worktrees() {
+    let d = Device::new("first");
+    let root = d.fixture.dir("workspace");
+    let workspace = seed(&d, &root);
+    let a = &d.repo;
+    let b = &d.worktree("second");
+    with_running(&d, &root, |port| {
+        for cwd in [a, b] {
+            connect(&d, cwd, &root, &workspace, port);
+        }
+        let first = File::open(&d, a, &["edit", "issue", ISSUE]);
+        assert_eq!(first.item(&status(&d, a, DRONE))["state"], "unchanged");
+        assert_eq!(status(&d, b, DRONE)["data"]["items"], json!([]));
+        let second = File::open(&d, b, &["edit", "issue", ISSUE]);
+        second.edit(|_| {}, "preserve this conflicting edit");
+        let conflict = second.decision(&d, &status(&d, b, OVERLORD), "issue.update", "allow");
+        let preserved = fs::read(&second.path).unwrap();
+        let renamed = first.path.with_file_name("renamed.md");
+        first.edit(
+            |h| {
+                h["title"] = json!("Edited");
+                h["acceptance_criteria"] = json!("Compare both totals");
+            },
+            "# Changed\n",
+        );
+        fs::rename(&first.path, &renamed).unwrap();
+        let new = File::open(&d, a, &["new", "artifact", "--title", "Report"]);
+        new.edit(|_| {}, "# Report\n");
+        let report = status(&d, a, OVERLORD);
+        assert_eq!(
+            first.item(&report)["changes"],
+            json!(["title", "body", "acceptance_criteria"])
+        );
+        let edit = first.decision(&d, &report, "issue.update", "allow");
+        let report_item = new.decision(&d, &report, "artifact.create", "allow");
+        let blocked = status(&d, a, DRONE);
+        assert_eq!(first.item(&blocked)["error"]["code"], "UNAUTHORIZED");
+        assert!(first.item(&blocked)["request"].is_null());
+        let partial = apply(&d, a, DRONE, &[&edit, &report_item], 6);
+        assert_eq!(partial[0]["error"]["code"], "UNAUTHORIZED");
+        assert_eq!(partial[1]["outcome"], "confirmed");
+        assert!(partial[1]["result"]["area_id"].is_null());
+        assert_eq!(issue(&d, a, ISSUE)["revision"], REV);
+        let denied = first.decision(&d, &report, "issue.update", "deny");
+        let rejected = apply(&d, a, OVERLORD, &[&denied], 7);
+        assert_eq!(rejected[0]["error"]["code"], "AUTHORITY_UNVERIFIED");
+        assert_eq!(issue(&d, a, ISSUE)["revision"], REV);
+        let retry = apply(&d, a, OVERLORD, &[&edit, &report_item], 0);
+        assert_eq!(retry[0]["outcome"], "confirmed");
+        assert_eq!(retry[1]["outcome"], "replayed");
+        assert_eq!(retry[1]["confirmed_commit"], partial[1]["confirmed_commit"]);
+        let saved = issue(&d, a, ISSUE);
+        assert_eq!(saved["title"], "Edited");
+        assert_eq!(saved["body"], "# Changed\n");
+        assert_eq!(saved["acceptance_criteria"], "Compare both totals");
+        assert_eq!(saved["status"], "todo");
+        assert_eq!(first.item(&status(&d, a, QUEEN))["state"], "recorded");
+        assert_eq!(second.item(&status(&d, b, OVERLORD))["state"], "conflict");
+        assert_eq!(
+            apply(&d, b, QUEEN, &[&conflict], 5)[0]["error"]["code"],
+            "STALE_REVISION"
+        );
+        assert_eq!(fs::read(&second.path).unwrap(), preserved);
+        fs::remove_file(renamed).unwrap();
+        assert_eq!(issue(&d, b, ISSUE), saved);
+        let next = File::open(&d, b, &["new", "issue", "--title", "Next"]);
+        next.edit(
+            |h| h["acceptance_criteria"] = json!("Verify it"),
+            "One more",
+        );
+        let create = next.decision(&d, &status(&d, b, QUEEN), "issue.create", "allow");
+        let created = apply(&d, b, QUEEN, &[&create], 0);
+        let id = text(&created[0]["result"]["issue_id"]);
+        assert_eq!(issue(&d, b, id)["acceptance_criteria"], "Verify it");
+        let replay = apply(&d, b, &[], &[&create], 0);
+        assert_eq!(replay[0]["result"], created[0]["result"]);
+        assert_eq!(replay[0]["outcome"], "replayed");
+        assert_eq!(replay[0]["result"]["number"], 2);
+    });
+    assert_eq!(
+        d.sql(&root, "SELECT COUNT(*) AS total FROM operation_receipts")["rows"][0]["total"],
+        3
+    );
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, Git, local TCP and Linux pidfds"]
+fn draft_links_guard_both_ends_and_recover() {
+    let mut d = Device::new("links");
+    let root = d.fixture.dir("workspace");
+    let workspace = seed(&d, &root);
+    let cwd = d.repo.clone();
+    let state = d
+        .fixture
+        .0
+        .join("state/hive/v2/workspaces")
+        .join(&workspace);
+    let marker = state.join("pending-request.json");
+    let scope = format!("issue:{ISSUE}");
+    let area_scope = format!("area:{AREA}");
+    let prepare = |d: &Device, port: &str| {
+        connect(d, &cwd, &root, &workspace, port);
+        let file = File::open(
+            d,
+            &cwd,
+            &["new", "artifact", "--title", "Evidence", "--scope", &scope],
+        );
+        file.edit(|_| {}, "# Evidence\n");
+        let request = file.decision(
+            d,
+            &status(d, &cwd, QUEEN),
+            "artifact.create-for-issue",
+            "allow",
+        );
+        let blocked = apply(d, &cwd, DRONE, &[&request], 6);
+        assert_eq!(blocked[0]["error"]["code"], "UNAUTHORIZED");
+        assert_eq!(issue(d, &cwd, ISSUE)["revision"], REV);
+        (file, request)
+    };
+    // Exercise explicit stop/start against an older reviewed installation
+    // when supplied. Never change or grant privileges on the running server.
+    let prior = std::env::var_os("HIVE_PREVIOUS_TEST_BIN").map(|bin| {
+        let current = std::mem::replace(&mut d.binary, bin.into());
+        let prepared = with_running(&d, &root, |port| {
+            let run = |args: &[&str], code: i32| {
+                response(
+                    d.command(&current, &cwd)
+                        .arg("--json")
+                        .args(args)
+                        .output()
+                        .unwrap(),
+                    code,
+                )
+            };
+            let args = [
+                "config",
+                "setup",
+                "--workspace",
+                path(&root),
+                "--workspace-id",
+                &workspace,
+                "--database",
+                "db",
+                "--port",
+                port,
+                "--area",
+                AREA,
+                "--project",
+                PROJECT,
+            ];
+            run(&args, 0);
+            let output = run(
+                &[
+                    "draft", "new", "artifact", "--title", "Evidence", "--scope", &scope,
+                ],
+                0,
+            );
+            let file = File {
+                path: cwd.join(text(&output["data"]["path"])),
+                request: text(&output["data"]["request_id"]).into(),
+            };
+            file.edit(|_| {}, "# Evidence\n");
+            let request = file.decision(
+                &d,
+                &run(&["draft", "status", "--actor", ACTOR], 0),
+                "artifact.create-for-issue",
+                "allow",
+            );
+            let failure = run(&["draft", "apply", "--actor", ACTOR, "--item", &request], 7);
+            assert_eq!(failure["error"]["code"], "RUNTIME_UNAVAILABLE", "{failure}");
+            assert!(text(&failure["error"]["message"]).contains("workspace stop"));
+            assert!(!marker.exists());
+            assert_eq!(issue(&d, &cwd, ISSUE)["revision"], REV);
+            (file, request)
+        });
+        d.binary = current;
+        prepared
+    });
+    let (request, receipt, prior_item) = with_running(&d, &root, |port| {
+        let (file, request) = prior.unwrap_or_else(|| prepare(&d, port));
+        let blocked = apply(&d, &cwd, DRONE, &[&request], 6);
+        assert_eq!(blocked[0]["error"]["code"], "UNAUTHORIZED");
+        assert_eq!(issue(&d, &cwd, ISSUE)["revision"], REV);
+        let stale = File::open(
+            &d,
+            &cwd,
+            &["new", "artifact", "--title", "Stale", "--scope", &scope],
+        );
+        let stale_request = stale.decision(
+            &d,
+            &status(&d, &cwd, QUEEN),
+            "artifact.create-for-issue",
+            "allow",
+        );
+        let created = apply(&d, &cwd, OVERLORD, &[&request], 0);
+        let result = &created[0]["result"];
+        let id = text(&result["artifact_id"]);
+        let new_revision = &issue(&d, &cwd, ISSUE)["revision"];
+        assert_ne!(new_revision, REV);
+        assert_eq!(result["target_revision"], *new_revision);
+        assert_eq!(result["issue_id"], ISSUE);
+        assert_eq!(
+            apply(&d, &cwd, QUEEN, &[&stale_request], 5)[0]["error"]["code"],
+            "STALE_REVISION"
+        );
+        assert_eq!(
+            apply(&d, &cwd, QUEEN, &[&request], 0)[0]["outcome"],
+            "replayed"
+        );
+        d.error(
+            &cwd,
+            &["draft", "edit", "artifact", id],
+            7,
+            "AUTHORITY_UNVERIFIED",
+        );
+        let update = File::open(&d, &cwd, &["edit", "artifact", id, "--scope", &scope]);
+        assert!(
+            fs::read_to_string(&update.path)
+                .unwrap()
+                .ends_with("# Evidence\n")
+        );
+        update.edit(|_| {}, "# Revision\n");
+        let save = update.decision(
+            &d,
+            &status(&d, &cwd, DRONE),
+            "artifact.update-for-issue",
+            "allow",
+        );
+        assert_eq!(
+            apply(&d, &cwd, DRONE, &[&save], 0)[0]["outcome"],
+            "confirmed"
+        );
+        assert_eq!(issue(&d, &cwd, ISSUE)["revision"], *new_revision);
+        let show = d.hive(&cwd, &["artifact", "show", id, "--scope", &scope], 0);
+        assert_eq!(show["data"]["artifact"]["body"], "# Revision\n");
+        let change = File::open(&d, &cwd, &["edit", "artifact", id, "--scope", &scope]);
+        change.edit(|h| h["link"] = Value::Null, "");
+        assert_eq!(
+            change.item(&status(&d, &cwd, QUEEN))["error"]["code"],
+            "INVALID_ARGUMENT"
+        );
+        let direct = File::open(
+            &d,
+            &cwd,
+            &["new", "artifact", "--title", "Area", "--scope", &area_scope],
+        );
+        let standalone = File::open(&d, &cwd, &["new", "artifact", "--title", "Alone"]);
+        let pending = status(&d, &cwd, DRONE);
+        let area_request = direct.decision(&d, &pending, "artifact.create", "allow");
+        let bare_request = standalone.decision(&d, &pending, "artifact.create", "allow");
+        let saved = apply(&d, &cwd, DRONE, &[&area_request, &bare_request], 0);
+        assert_eq!(saved[0]["result"]["area_id"], AREA);
+        let bare = text(&saved[1]["result"]["artifact_id"]);
+        let attach = File::open(&d, &cwd, &["edit", "artifact", bare]);
+        attach.edit(
+            |h| h["link"] = json!({"type":"issue","id":ISSUE,"revision":new_revision}),
+            "",
+        );
+        let pending = status(&d, &cwd, QUEEN);
+        assert_eq!(attach.item(&pending)["changes"], json!(["link"]));
+        let add = attach.decision(&d, &pending, "artifact.link-issue", "allow");
+        assert_eq!(
+            apply(&d, &cwd, DRONE, &[&add], 6)[0]["error"]["code"],
+            "UNAUTHORIZED"
+        );
+        assert_eq!(issue(&d, &cwd, ISSUE)["revision"], *new_revision);
+        let linked = apply(&d, &cwd, QUEEN, &[&add], 0);
+        assert_ne!(linked[0]["result"]["target_revision"], *new_revision);
+        assert_eq!(linked[0]["result"]["artifact_id"], bare);
+        assert_eq!(file.item(&status(&d, &cwd, QUEEN))["state"], "recorded");
+        (add, linked[0].clone(), save)
+    });
+    assert_eq!(
+        d.sql(&root, "SELECT COUNT(*) AS total FROM artifact_issues")["rows"][0]["total"],
+        2
+    );
+    let id = text(&receipt["request_id"]);
+    let row=&d.sql(&root,&format!(
+        "SELECT kind, actor_ref, fingerprint, authorization_ref, base_commit,
+          DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS stamp, workflow_evidence_json AS evidence, result_json AS result
+          FROM operation_receipts WHERE request_id = '{id}'"
+    ))["rows"][0];
+    let payload = json!([
+        row["kind"],
+        row["actor_ref"],
+        row["fingerprint"],
+        row["authorization_ref"],
+        row["base_commit"],
+        row["stamp"],
+        row["evidence"],
+        row["result"]
+    ]);
+    let pending = || {
+        let server: Value =
+            serde_json::from_slice(&fs::read(state.join("server.json")).unwrap()).unwrap();
+        let marker_data = json!({"version":3,"kind":"artifact.link-issue","workspace_id":workspace,
+            "launch_nonce":server["nonce"],"session_id":4294967294u64,"request_id":id,
+            "base_commit":row["base_commit"],"fingerprint":row["fingerprint"],
+            "area_id":AREA,"artifact_id":receipt["result"]["artifact_id"],
+            "receipt_digest":format!("{:x}", Sha256::digest(payload.to_string()))});
+        fs::write(&marker, marker_data.to_string()).unwrap();
+        fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    with_running(&d, &root, |_| {
+        pending();
+        let replay = apply(&d, &cwd, QUEEN, &[&request], 0);
+        assert_eq!(replay[0]["outcome"], "replayed");
+        assert_eq!(replay[0]["confirmed_commit"], receipt["confirmed_commit"]);
+        assert!(!marker.exists());
+        pending();
+        let original = fs::read(&marker).unwrap();
+        let mut bad: Value = serde_json::from_slice(&original).unwrap();
+        bad["receipt_digest"] = json!("0".repeat(64));
+        fs::write(&marker, bad.to_string()).unwrap();
+        let uncertain = apply(&d, &cwd, QUEEN, &[&request, &prior_item], 8);
+        assert_eq!(uncertain[0]["error"]["code"], "COMMIT_UNCERTAIN");
+        assert_eq!(uncertain[1]["outcome"], "not_attempted");
+        assert_eq!(fs::read_to_string(&marker).unwrap(), bad.to_string());
+        fs::write(&marker, original).unwrap();
+    });
+    let recovered = d.hive(
+        &cwd,
+        &[
+            "workspace",
+            "recover",
+            "--workspace",
+            path(&root),
+            "--dolt-bin",
+            path(&d.dolt),
+        ],
+        0,
+    );
+    assert_eq!(recovered["data"]["outcome"], "confirmed");
+    assert!(!marker.exists());
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, Git, local TCP and Linux pidfds"]
+fn draft_scope_base_and_body_must_match_review() {
+    let d = Device::new("scope");
+    let root = d.fixture.dir("workspace");
+    let workspace = seed(&d, &root);
+    let cwd = &d.repo;
+    with_running(&d, &root, |port| {
+        connect(&d, cwd, &root, &workspace, port);
+        let alternate = d.hive(
+            cwd,
+            &[
+                "draft", "new", "issue", "--title", "Other", "--area", OTHER_AREA,
+            ],
+            0,
+        );
+        let blocked = status(&d, cwd, QUEEN);
+        assert_eq!(
+            blocked["data"]["items"][0]["error"]["code"],
+            "AUTHORITY_UNVERIFIED"
+        );
+        let valid = d.hive(
+            cwd,
+            &[
+                "--agent",
+                "--agent-role",
+                "queen",
+                "draft",
+                "status",
+                "--actor",
+                ACTOR,
+                "--area",
+                OTHER_AREA,
+                "--work-root",
+                path(cwd),
+            ],
+            0,
+        );
+        assert_eq!(
+            valid["data"]["items"][0]["request"]["binding"]["area_id"],
+            OTHER_AREA
+        );
+        assert_eq!(
+            alternate["data"]["request_id"],
+            valid["data"]["items"][0]["request_id"]
+        );
+        let file = File::open(&d, cwd, &["new", "artifact", "--title", "A"]);
+        file.edit(|_| {}, "Initial");
+        let create = file.decision(&d, &status(&d, cwd, DRONE), "artifact.create", "allow");
+        file.edit(|_| {}, "Unexpected");
+        assert_eq!(
+            apply(&d, cwd, DRONE, &[&create], 7)[0]["error"]["code"],
+            "AUTHORITY_UNVERIFIED"
+        );
+        file.edit(|_| {}, "Initial");
+        let result = apply(&d, cwd, DRONE, &[&create], 0);
+        let id = text(&result[0]["result"]["artifact_id"]);
+        let update = File::open(&d, cwd, &["edit", "artifact", id]);
+        update.edit(|_| {}, "Second");
+        let save = update.decision(&d, &status(&d, cwd, DRONE), "artifact.update", "allow");
+        assert_eq!(
+            apply(&d, cwd, DRONE, &[&save], 0)[0]["outcome"],
+            "confirmed"
+        );
+        let link = File::open(&d, cwd, &["edit", "artifact", id]);
+        link.edit(
+            |h| h["link"] = json!({"type":"area","id":AREA,"revision":REV}),
+            "Second",
+        );
+        let reviewed = fs::read(&link.path).unwrap();
+        let add = link.decision(&d, &status(&d, cwd, DRONE), "artifact.link-area", "allow");
+        link.edit(
+            |h| h["base"]["body_sha256"] = json!("0".repeat(64)),
+            "Second",
+        );
+        let report = status(&d, cwd, DRONE);
+        assert!(link.item(&report)["request"].is_null());
+        assert_eq!(link.item(&report)["state"], "blocked");
+        assert_eq!(
+            apply(&d, cwd, DRONE, &[&add], 2)[0]["error"]["code"],
+            "INVALID_ARGUMENT"
+        );
+        let bare = d.hive(cwd, &["artifact", "show", id], 0);
+        assert_eq!(bare["data"]["artifact"]["body"], "Second");
+        fs::write(&link.path, reviewed).unwrap();
+        let linked = apply(&d, cwd, DRONE, &[&add], 0);
+        assert_ne!(linked[0]["result"]["target_revision"], REV);
+        assert_eq!(linked[0]["result"]["area_id"], AREA);
+        let area = format!("area:{AREA}");
+        let scoped = File::open(&d, cwd, &["edit", "artifact", id, "--scope", &area]);
+        scoped.edit(|_| {}, "Third");
+        let save = scoped.decision(&d, &status(&d, cwd, DRONE), "artifact.update", "allow");
+        assert_eq!(
+            apply(&d, cwd, DRONE, &[&save], 0)[0]["outcome"],
+            "confirmed"
+        );
+        let updated = d.hive(cwd, &["artifact", "show", id, "--scope", &area], 0);
+        assert_eq!(updated["data"]["artifact"]["body"], "Third");
+
+        let large = File::open(&d, cwd, &["new", "issue", "--title", "Large"]);
+        large.edit(
+            |h| h["acceptance_criteria"] = json!("More"),
+            &"x".repeat(256 * 1024),
+        );
+        assert_eq!(
+            large.item(&status(&d, cwd, QUEEN))["error"]["code"],
+            "CONTEXT_LIMIT"
+        );
+    });
+    assert_eq!(
+        d.sql(&root, "SELECT COUNT(*) AS total FROM operation_receipts")["rows"][0]["total"],
+        4
+    );
+}
