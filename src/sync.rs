@@ -272,6 +272,10 @@ impl Journal {
             "transfer_id":attempt.map(|tx| &tx.id),
         });
         if let Phase::Received(p) | Phase::Accepting(p) = &self.phase {
+            // Report the exact registered restore even if the initial response
+            // was lost. Activation separately rechecks the target on disk.
+            let pins = transfer::incoming_pins(&self.pair.workspace_id, &self.encode()?)?;
+            result["snapshot"] = json!(pins);
             result["approval"] = self.activation_approval(p)?.into();
             result["offer"] = json!(p.oid);
             result["conversations_included"] = json!(p.offer.attempt.conversations);

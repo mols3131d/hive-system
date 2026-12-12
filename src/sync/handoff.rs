@@ -176,9 +176,7 @@ impl Journal {
             ..self.clone()
         };
         transfer::incoming(target, Some(&self.encode()?), &next.encode()?, &pins)?;
-        let mut status = next.status(false)?;
-        status["snapshot"] = json!(pins);
-        Ok(status)
+        next.status(false)
     }
 
     pub(super) fn activate(&self, target: &Path, token: &str) -> Result<Value, HiveError> {

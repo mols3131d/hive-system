@@ -111,7 +111,7 @@ impl Installation {
         );
     }
 
-    fn offer(&self, id: &str) -> String {
+    fn offer(&self, id: &str) -> (String, Value) {
         let scope = ["--stop-evidence", "synthetic-stop"];
         let preview = self.sync(id, "preview", &scope, 0);
         let offer = self.sync(
@@ -121,10 +121,13 @@ impl Installation {
             0,
         );
         assert_eq!(offer["phase"], "offered");
-        text(&offer["transfer_id"]).to_owned()
+        (
+            text(&offer["transfer_id"]).to_owned(),
+            preview["snapshot"].clone(),
+        )
     }
 
-    fn receive(&self, id: &str, tx: &str, root: &Path) -> Value {
+    fn receive(&self, id: &str, tx: &str, root: &Path, lose_reply: bool) -> Value {
         let args = ["--transfer-id", tx, "--target", path(root)];
         self.sync(
             id,
@@ -132,7 +135,28 @@ impl Installation {
             &[&args[..], &["--include-conversations"]].concat(),
             7,
         );
-        let copy = self.sync(id, "receive", &args, 0);
+        if lose_reply {
+            // Force a real output failure after the restore and registration.
+            let full = fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap();
+            let status = self
+                .command(&self.device.binary)
+                .args(["--json", "sync", "receive", "--workspace-id", id])
+                .args(args)
+                .stdout(full)
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(1));
+        } else {
+            let received = self.sync(id, "receive", &args, 0);
+            assert_eq!(self.sync(id, "status", &[], 0), received);
+        }
+        let copy = self.sync(id, "status", &["--remote"], 0);
+        assert_eq!(copy["phase"], "received");
+        assert_eq!(copy["root"], path(root));
+        assert_eq!(copy["remote"]["transfer_id"], tx);
         assert_eq!(copy["active"], false);
         self.blocked(root);
         self.sync(
@@ -225,10 +249,11 @@ fn installed_sync_round_trip_preserves_issue_and_excludes_old_writers() {
     b.enroll(&a, &id, None);
     fs::write(host.0.join("lost"), "").unwrap();
     a.sync(&id, "catch-up", &[], 7);
-    let first = a.offer(&id);
+    let (first, expected) = a.offer(&id);
     b.sync(&id, "catch-up", &[], 7);
     a.blocked(&source);
-    let incoming = b.receive(&id, &first, &laptop);
+    let incoming = b.receive(&id, &first, &laptop, true);
+    assert_eq!(incoming["snapshot"], expected);
     assert_eq!(
         incoming["snapshot"]["dolt_commit"],
         issue["confirmed_commit"]
@@ -241,9 +266,45 @@ fn installed_sync_round_trip_preserves_issue_and_excludes_old_writers() {
     ];
     fs::write(host.0.join("stale"), "").unwrap();
     b.sync(&id, "activate", &approve, 8);
+    let retry = b.sync(&id, "status", &["--remote"], 0);
+    assert_eq!(retry["phase"], "accepting");
+    assert_eq!(retry["active"], false);
+    assert_eq!(retry["snapshot"], expected);
+    assert_eq!(retry["approval"], incoming["approval"]);
     b.blocked(&laptop);
     b.sync(&id, "catch-up", &[], 7);
     fs::remove_file(host.0.join("stale")).unwrap();
+
+    // The fake host now commits acceptance but loses its response. Simulate
+    // a simultaneous outage so that the CLI cannot verify it on this attempt.
+    let gh = b.device.fixture.0.join("bin/gh");
+    let original = gh.with_file_name("gh-fixture");
+    fs::rename(&gh, &original).unwrap();
+    fs::write(
+        &gh,
+        r#"#!/bin/sh
+test ! -e "$FAKE_GH_DIR/offline" || exit 1
+"$0-fixture" "$@"
+code=$?
+if test "$2" = graphql; then : > "$FAKE_GH_DIR/offline"; fi
+exit "$code"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
+    b.sync(&id, "activate", &approve, 8);
+    let local = b.sync(&id, "status", &[], 0);
+    assert_eq!(local["phase"], "accepting");
+    assert_eq!(local["active"], false);
+    assert_eq!(local["snapshot"], expected);
+    assert_eq!(local["approval"], incoming["approval"]);
+    b.blocked(&laptop);
+    fs::rename(original, gh).unwrap();
+    let acknowledged = b.sync(&id, "status", &["--remote"], 0);
+    assert_eq!(acknowledged["remote"]["decision"], "accepted");
+    assert_eq!(acknowledged["remote"]["transfer_id"], first);
+    assert_eq!(acknowledged["snapshot"], expected);
+    b.sync(&id, "catch-up", &[], 7);
     b.sync(&id, "activate", &approve, 0);
     a.sync(&id, "cancel", &["--transfer-id", &first], 7);
     let waiting = a.sync(&id, "catch-up", &[], 0);
@@ -278,9 +339,10 @@ fn installed_sync_round_trip_preserves_issue_and_excludes_old_writers() {
         assert_eq!(published["published"], true);
         updated
     });
-    let second = b.offer(&id);
+    let (second, expected) = b.offer(&id);
     b.blocked(&laptop);
-    let incoming = a.receive(&id, &second, &returned);
+    let incoming = a.receive(&id, &second, &returned, false);
+    assert_eq!(incoming["snapshot"], expected);
     assert_eq!(
         incoming["snapshot"]["dolt_commit"],
         updated["confirmed_commit"]
@@ -313,7 +375,7 @@ fn installed_sync_round_trip_preserves_issue_and_excludes_old_writers() {
         "SELECT COUNT(*) AS total FROM operation_receipts",
     );
     assert_eq!(history["rows"][0]["total"], 4);
-    let third = a.offer(&id);
+    let (third, _) = a.offer(&id);
     a.sync(&id, "cancel", &["--transfer-id", &first], 7);
     let cancel = a.sync(&id, "cancel", &["--transfer-id", &third], 0);
     assert_eq!(cancel["active"], true);
