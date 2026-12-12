@@ -10,7 +10,7 @@ use crate::dolt::{
     context_workflow as workflow, is_uuid, is_uuid_v7, read_error,
     receipt_history::{HistoricalReceipt, valid_sha256},
     records::is_issue_type,
-    scope::require_active_area,
+    scope::{require_active_area, require_active_area_at},
     writes::{
         self, Decision, Kind, Mutation, StagedMutation, VerifiedReceipt, WriteIdentity, digest,
         invalid, new_uuid_v7, valid_title,
@@ -19,6 +19,7 @@ use crate::dolt::{
 
 pub(in crate::dolt) const KIND: &str = "issue.create";
 const MAX_BODY_BYTES: usize = 256 * 1024;
+const ARCHIVED_AREA: &str = "Issue creation requires active Area ancestry.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -323,11 +324,7 @@ impl Mutation for Create<'_> {
     }
 
     fn guard(&self, db: &mut Transaction<'_>, snapshot: &mut Snapshot) -> Result<u64, HiveError> {
-        require_active_area(
-            db,
-            self.area,
-            "Issue creation requires active Area ancestry.",
-        )?;
+        require_active_area(db, self.area, ARCHIVED_AREA)?;
         let next: Option<u64> = db.query_first(
             "SELECT next_value FROM workspace_counters WHERE CAST(name AS BINARY) = 'issue_number'",
         ).map_err(read_error)?;
@@ -480,6 +477,13 @@ pub(in crate::dolt) fn verify_effect(
         )
     };
     let base = &receipt.base_commit;
+    // A later archive does not invalidate a creation that was allowed at its base.
+    require_active_area_at(
+        &mut snapshot.connection,
+        &result.area_id,
+        base,
+        ARCHIVED_AREA,
+    )?;
     let before = counter(snapshot, base)?;
     let after = counter(snapshot, introduced)?;
     let base_issues: Vec<String> = snapshot.exec_rows(

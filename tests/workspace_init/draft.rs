@@ -790,3 +790,122 @@ fn draft_unreadable_receipt_stops_an_approved_retry() {
     assert_eq!(state(), before);
     assert_eq!(files(), original);
 }
+
+#[test]
+#[ignore = "requires pinned Dolt, Git, local TCP and Linux pidfds"]
+fn draft_issue_creation_checks_the_original_area_without_criteria() {
+    check_creation_ancestry(AREA, false);
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, Git, local TCP and Linux pidfds"]
+fn draft_issue_creation_checks_the_original_ancestor_with_criteria() {
+    check_creation_ancestry(OTHER_AREA, true);
+}
+
+fn check_creation_ancestry(archive: &str, with_criteria: bool) {
+    let d = Device::new("ancestry");
+    let root = d.fixture.dir("workspace");
+    let workspace = seed(&d, &root);
+    let cwd = &d.repo;
+    let state = d
+        .fixture
+        .0
+        .join("state/hive/v2/workspaces")
+        .join(&workspace);
+    let marker = state.join("pending-request.json");
+    d.sql(
+        &root,
+        &format!(
+            "UPDATE areas SET parent_id = '{OTHER_AREA}' WHERE id = '{AREA}';
+         CALL DOLT_COMMIT('-am','Set ancestry','--author','Synthetic <fixture@example.invalid>');"
+        ),
+    );
+    // Two separately reviewed requests for identical content. Only the first
+    // one is committed by Hive before an Area in its ancestry is archived.
+    let (valid, original, invalid) = with_running(&d, &root, |port| {
+        connect(&d, cwd, &root, &workspace, port);
+        let prepare = || {
+            let file = File::open(&d, cwd, &["new", "issue", "--title", "Compare totals"]);
+            if with_criteria {
+                file.edit(
+                    |h| h["acceptance_criteria"] = json!("Totals match"),
+                    "Synthetic",
+                );
+            }
+            file
+        };
+        let first = prepare();
+        let second = prepare();
+        let review = status(&d, cwd, QUEEN);
+        let valid = first.decision(&d, &review, "issue.create", "allow");
+        let invalid = second.decision(&d, &review, "issue.create", "allow");
+        let original = apply(&d, cwd, QUEEN, &[&valid], 0);
+        assert_eq!(original[0]["outcome"], "confirmed");
+        assert_eq!(original[0]["result"]["number"], 2);
+        (valid, original[0].clone(), invalid)
+    });
+    d.sql(
+        &root,
+        &format!(
+            "UPDATE areas SET archived_at = UTC_TIMESTAMP(6) WHERE id = '{archive}';
+         CALL DOLT_COMMIT('-am','Archive Area','--author','Synthetic <fixture@example.invalid>');"
+        ),
+    );
+
+    // Reproduce an otherwise matching introduction edge in the stopped
+    // synthetic database. Only its recorded base violates the creation guard.
+    let (id, decision) = invalid.split_once('=').unwrap();
+    let approved: Value = serde_json::from_slice(&fs::read(decision).unwrap()).unwrap();
+    let evidence = &approved["evidence"];
+    let fingerprint = text(&evidence["fingerprint"]);
+    let result =
+        json!({"version":1, "issue_id":ABSENT, "area_id":AREA, "number":3, "issue_revision":REV});
+    d.sql(&root, &format!(
+        "SET @stamp = UTC_TIMESTAMP(6);
+         INSERT INTO issues (id, number, area_id, title, body, type, status, acceptance_criteria, revision, created_at, updated_at)
+         SELECT '{ABSENT}', 3, area_id, title, body, type, status, acceptance_criteria, '{REV}', @stamp, @stamp
+         FROM issues WHERE number = 2;
+         UPDATE workspace_counters SET next_value = 4 WHERE name = 'issue_number';
+         INSERT INTO operation_receipts (request_id, kind, actor_ref, fingerprint, authorization_ref, workflow_evidence_json, base_commit, result_json, created_at)
+         VALUES ('{id}', 'issue.create', '{ACTOR}', '{fingerprint}', 'fixture-reviewed', '{evidence}', DOLT_HASHOF('HEAD'), '{result}', @stamp);
+         CALL DOLT_COMMIT('-am','Invalid creation base','--author','Synthetic <fixture@example.invalid>');"
+    ));
+    let intent = lost_ack(&d, &root, id);
+    let invoke = |args: &[&str]| {
+        d.command(&d.binary, cwd)
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let (retry, pending) = with_running(&d, &root, |_| {
+        let good = apply(&d, cwd, QUEEN, &[&valid], 0);
+        assert_eq!(good[0]["outcome"], "replayed");
+        assert_eq!(good[0]["confirmed_commit"], original["confirmed_commit"]);
+        let retry = invoke(&["draft", "apply", "--actor", ACTOR, "--item", &invalid]);
+        assert!(!marker.exists());
+        place_marker(&state, &intent);
+        (retry, fs::read(&marker).unwrap())
+    });
+    let recovery = invoke(&[
+        "workspace",
+        "recover",
+        "--workspace",
+        path(&root),
+        "--dolt-bin",
+        path(&d.dolt),
+    ]);
+    assert_eq!(
+        (retry.status.code(), recovery.status.code()),
+        (Some(8), Some(8)),
+        "retry {} recovery {}",
+        String::from_utf8_lossy(&retry.stdout),
+        String::from_utf8_lossy(&recovery.stdout)
+    );
+    let retry = response(retry, 8);
+    assert_eq!(retry["error"]["code"], "COMMIT_UNCERTAIN");
+    assert_eq!(retry["context"]["items"][0]["outcome"], "uncertain");
+    assert_eq!(response(recovery, 8)["error"]["code"], "COMMIT_UNCERTAIN");
+    assert_eq!(fs::read(&marker).unwrap(), pending);
+}
