@@ -3,7 +3,7 @@
 //! No guard or callback into the transport escapes this module.
 use super::*;
 use crate::config_file::MAX_FILE_BYTES;
-use crate::config_git::{is_full_lowercase_oid, with_asset_bundle};
+use crate::config_git::{is_full_lowercase_oid, with_handoff_asset_bundle};
 use crate::dolt::{
     PROJECT_SLUG_SCHEMA_VERSION, conversation_archive, is_commit_hash,
     offline_maintenance::verify_db, validate_restored_records,
@@ -390,7 +390,7 @@ fn inspect(
         .into_iter()
         .map(|row| json!({"id":row["id"], "slug":row["slug"]}))
         .collect();
-    with_asset_bundle(
+    with_handoff_asset_bundle(
         &workspace.root,
         scratch.path(),
         &scratch.path().join("assets.bundle"),

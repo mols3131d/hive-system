@@ -161,7 +161,7 @@ impl Journal {
             return Err(unverified());
         }
         diagnostics::stage(Stage::Write);
-        workspace_restore::run(backup.path(), target, include)?;
+        workspace_restore::handoff(backup.path(), target, include)?;
         let pins = transfer::restored(target, include)?;
         check_snapshot(&manifest, &pins, include)?;
         // A racing cancellation can leave an inactive restore. Never accept
