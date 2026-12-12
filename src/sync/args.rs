@@ -62,7 +62,7 @@ pub(crate) struct Scope {
 }
 
 #[derive(Args)]
-pub(crate) struct View {
+pub(crate) struct SyncViewArgs {
     #[arg(long)]
     pub issue: String,
     /// Reviewed publication time in UTC, YYYY-MM-DDTHH:MM:SSZ.
@@ -147,6 +147,6 @@ pub(crate) enum SyncCommand {
         #[arg(long)]
         workspace_id: String,
         #[command(flatten)]
-        view: View,
+        view: SyncViewArgs,
     },
 }

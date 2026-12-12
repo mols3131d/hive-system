@@ -4140,3 +4140,35 @@ fn agent_operation_denials_precede_target_or_data_access() {
     }
     sandbox.assert_empty();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sync_subcommands_parse_and_deny_every_agent_role_before_access() {
+    let sandbox = Sandbox::new();
+    for leaf in [
+        "enroll", "status", "preview", "offer", "receive", "activate", "cancel", "view",
+    ] {
+        let output = sandbox.run(&["--json", "sync", leaf, "--help"]);
+        assert!(output.status.success(), "{leaf}: {output:?}");
+    }
+    for role in [
+        &[][..],
+        &["--agent-role", "queen"],
+        &["--agent-role", "overlord"],
+    ] {
+        let args = [
+            &["--json", "--agent"][..],
+            role,
+            &[
+                "sync",
+                "status",
+                "--workspace-id",
+                "unavailable",
+                "--remote",
+            ],
+        ]
+        .concat();
+        assert_json_failure(&sandbox.run(&args), &args, "sync status", "UNAUTHORIZED", 6);
+    }
+    sandbox.assert_empty();
+}

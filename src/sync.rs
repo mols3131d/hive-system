@@ -259,7 +259,7 @@ impl Journal {
         Ok(result)
     }
 
-    fn view(&self, args: &args::View) -> Result<Value, HiveError> {
+    fn view(&self, args: &args::SyncViewArgs) -> Result<Value, HiveError> {
         if !matches!(self.phase, Phase::Owned { .. }) {
             return Err(unverified());
         }
