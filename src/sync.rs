@@ -1,0 +1,358 @@
+//! Explicit, operator-only sequential handoff. No host access from ordinary
+//! workspace operations. Each lifecycle call takes and drops its own lock.
+mod args;
+mod control;
+mod github;
+mod handoff;
+mod package;
+mod view;
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::cli::{Command, CommonOptions, Format, IssueCommand, IssueShowArgs};
+use crate::diagnostics::{self, Stage};
+use crate::dolt::{self, is_uuid};
+use crate::error::{ErrorCode, HiveError};
+use crate::workspace_runtime::{token as nonce, transfer};
+
+pub(crate) use args::SyncCommand;
+use args::{Device, Enrollment};
+use control::{Anchor, Attempt, Chain, Offer, Outcome, Pair, Published};
+use package::digest;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Phase {
+    // Never reuse an approval, even after a local abort at the same revisions.
+    Owned { nonce: String },
+    Waiting,
+    Frozen(Attempt),
+    Uploading(Attempt),
+    Publishing(Offer),
+    Offered(Published),
+    Received(Published),
+    Accepting(Published),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Journal {
+    pair: Pair,
+    device: Device,
+    root: Option<PathBuf>,
+    anchor: Anchor,
+    phase: Phase,
+}
+
+fn unverified() -> HiveError {
+    HiveError::new(
+        ErrorCode::AuthorityUnverified,
+        "Could not verify the handoff, exact local state or signed control history. Preserve all copies and inspect sync status.",
+    )
+}
+
+fn invalid(message: &'static str) -> HiveError {
+    HiveError::new(ErrorCode::InvalidArgument, message)
+}
+
+fn bytes(value: &impl Serialize) -> Result<Vec<u8>, HiveError> {
+    serde_json::to_vec(value).map_err(|_| unverified())
+}
+
+fn approve(expected: &str, actual: &str) -> Result<(), HiveError> {
+    if expected != actual {
+        return Err(HiveError::new(
+            ErrorCode::StaleRevision,
+            "Approval differs from the current selection. Review a fresh preview.",
+        ));
+    }
+    Ok(())
+}
+
+impl Journal {
+    fn load(id: &str) -> Result<Self, HiveError> {
+        if !is_uuid(id) {
+            return Err(invalid("Supply a canonical workspace UUID."));
+        }
+        let current = transfer::read(id)?.ok_or_else(|| {
+            HiveError::new(ErrorCode::NotFound, "This installation is not enrolled.")
+        })?;
+        let journal: Self = serde_json::from_str(&current).map_err(|_| unverified())?;
+        if journal.pair.workspace_id != id || journal.encode()? != current {
+            return Err(unverified());
+        }
+        Ok(journal)
+    }
+
+    fn encode(&self) -> Result<String, HiveError> {
+        serde_json::to_string(self).map_err(|_| unverified())
+    }
+
+    fn enroll(id: &str, root: Option<&Path>, args: &Enrollment) -> Result<Value, HiveError> {
+        if !is_uuid(id)
+            || !args.approve_pair
+            || args.source_key == args.receiver_key
+            || !crate::config_git::is_full_lowercase_oid(&args.seed)
+            || args.seed.len() != 40
+            || root.is_some() != (args.device == Device::Source)
+        {
+            return Err(invalid(
+                "Check the approved pair, keys and seed. Only the initial source requires --workspace.",
+            ));
+        }
+        if let Some(path) = root {
+            crate::local_path::json_path(path)?;
+            if !path.is_absolute()
+                || std::fs::canonicalize(path)
+                    .map_err(|_| unverified())?
+                    .as_os_str()
+                    != path.as_os_str()
+            {
+                return Err(invalid("Supply the canonical absolute workspace path."));
+            }
+        }
+        let pair = Pair {
+            workspace_id: id.to_owned(),
+            github: github::Github {
+                repo: args.repo.clone(),
+                repo_id: args.repo_id,
+                node_id: args.node_id.clone(),
+                account: args.account.clone(),
+                release_id: args.release_id,
+                control_branch: args.control_branch.clone(),
+            },
+            source_key: args.source_key.clone(),
+            receiver_key: args.receiver_key.clone(),
+            seed: args.seed.clone(),
+        };
+        package::check_keys(pair.key(args.device), pair.key(args.device.peer()))?;
+        if pair.github.preflight()? != pair.seed {
+            return Err(unverified());
+        }
+        let journal = Self {
+            pair,
+            device: args.device,
+            root: root.map(Path::to_owned),
+            anchor: Anchor {
+                owner: Device::Source,
+                generation: 0,
+                tip: args.seed.clone(),
+            },
+            phase: if root.is_some() {
+                Phase::Owned { nonce: nonce()? }
+            } else {
+                Phase::Waiting
+            },
+        };
+        let next = journal.encode()?;
+        match root {
+            Some(path) => transfer::enroll(id, path, &next)?,
+            None => transfer::reserve(id, &next)?,
+        }
+        journal.status(false)
+    }
+
+    fn root(&self) -> Result<&Path, HiveError> {
+        self.root.as_deref().ok_or_else(unverified)
+    }
+
+    fn next(&self, phase: Phase) -> Self {
+        Self {
+            phase,
+            ..self.clone()
+        }
+    }
+
+    fn advance(&self, phase: Phase) -> Result<Self, HiveError> {
+        let next = self.next(phase);
+        transfer::advance(&self.pair.workspace_id, &self.encode()?, &next.encode()?)?;
+        Ok(next)
+    }
+
+    fn chain(&self) -> Result<Chain, HiveError> {
+        Chain::read(&self.pair, &self.anchor)
+    }
+
+    fn activation_approval(&self, offer: &Published) -> Result<String, HiveError> {
+        Ok(digest(&bytes(&(
+            "activate",
+            &self.pair,
+            self.device,
+            self.root()?,
+            &self.anchor,
+            offer,
+        ))?))
+    }
+
+    fn status(&self, remote: bool) -> Result<Value, HiveError> {
+        let (phase, attempt, next) = match &self.phase {
+            Phase::Owned { .. } => (
+                "owned",
+                None,
+                "Start explicitly for local work or preview after verified stop.",
+            ),
+            Phase::Waiting => ("waiting", None, "Check sync status --remote for an offer."),
+            Phase::Frozen(tx) => (
+                "frozen",
+                Some(tx),
+                "Use sync cancel to reopen the unchanged source before publication.",
+            ),
+            Phase::Uploading(tx) => (
+                "uploading",
+                Some(tx),
+                "Use sync cancel to abort on the control branch. Preserve any uploaded attachment.",
+            ),
+            Phase::Publishing(offer) => (
+                "publishing",
+                Some(&offer.attempt),
+                "Check sync status --remote. Cancel by transfer ID or receive the verified offer on the peer.",
+            ),
+            Phase::Offered(p) => (
+                "offered",
+                Some(&p.offer.attempt),
+                "Check sync status --remote before cancelling or receiving a return offer.",
+            ),
+            Phase::Received(p) => (
+                "received",
+                Some(&p.offer.attempt),
+                "Review the restored root and offer before sync activate.",
+            ),
+            Phase::Accepting(p) => (
+                "accepting",
+                Some(&p.offer.attempt),
+                "Retry sync activate with the same target and approval.",
+            ),
+        };
+        let mut result = json!({
+            "workspace_id":self.pair.workspace_id,"device":self.device,"root":self.root,
+            "destination":self.pair.github,"phase":phase,"next":next,
+            "active":matches!(self.phase,Phase::Owned{..}),
+            "generation":attempt.map_or(self.anchor.generation, |tx| tx.generation),
+            "transfer_id":attempt.map(|tx| &tx.id),
+        });
+        if let Phase::Received(p) | Phase::Accepting(p) = &self.phase {
+            result["approval"] = self.activation_approval(p)?.into();
+            result["offer"] = json!(p.oid);
+            result["conversations_included"] = json!(p.offer.attempt.conversations);
+        }
+        if remote {
+            let chain = self.chain()?;
+            let (decision, tx) = if let Some(p) = &chain.pending {
+                ("offered", Some(&p.offer.attempt))
+            } else {
+                match &chain.outcome {
+                    Some(Outcome::Aborted(tx)) => ("aborted", Some(tx)),
+                    Some(Outcome::Cancelled(p)) => ("cancelled", Some(&p.offer.attempt)),
+                    Some(Outcome::Accepted(p)) => ("accepted", Some(&p.offer.attempt)),
+                    None => ("owned", None),
+                }
+            };
+            result["remote"] = json!({
+                "decision":decision,"tip":chain.tip(),"transfer_id":tx.map(|tx| &tx.id),
+                "generation":tx.map_or(chain.anchor.generation, |tx| tx.generation),
+                "owner":chain.pending.is_none().then_some(chain.anchor.owner)
+            });
+        }
+        Ok(result)
+    }
+
+    fn view(&self, args: &args::View) -> Result<Value, HiveError> {
+        if !matches!(self.phase, Phase::Owned { .. }) {
+            return Err(unverified());
+        }
+        let common = CommonOptions {
+            workspace: Some(self.root()?.to_owned()),
+            work_root: None,
+            project: None,
+            format: Some(Format::Json),
+        };
+        let request = Command::Issue(IssueCommand::Show(IssueShowArgs {
+            issue: args.issue.clone(),
+            target: Default::default(),
+        }));
+        let read = dolt::configured::dispatch(&request, &common, &mut Format::default())
+            .ok_or_else(unverified)?
+            .map_err(|failure| failure.error)?;
+        let revision = read.data["issue"]["revision"]
+            .as_str()
+            .ok_or_else(unverified)?;
+        let snippet = view::render(
+            &read,
+            revision,
+            &args.timestamp,
+            &args.progress,
+            &args.result,
+            &args.handoff,
+            &args.verification,
+        )?;
+        let github = &self.pair.github;
+        let (parent, markdown) = github.preview_readme(&snippet)?;
+        let approval = digest(&bytes(&(
+            "readme",
+            self,
+            &args.issue,
+            &read.context["db_commit"],
+            &parent,
+            &markdown,
+        ))?);
+        if let Some(token) = &args.approve {
+            approve(&approval, token)?;
+            let oid = github.publish_readme(&parent, &snippet)?;
+            Ok(json!({"published":true,"commit":oid}))
+        } else {
+            Ok(
+                json!({"published":false,"destination":github,"branch":"main","parent":parent,
+                "readme":markdown,"approval":approval,"warning":"Published text remains in Git history."}),
+            )
+        }
+    }
+}
+
+pub(crate) fn run(command: &SyncCommand, common: &CommonOptions) -> Result<Value, HiveError> {
+    use SyncCommand::*;
+    diagnostics::stage(Stage::Validation);
+    if common.project.is_some() || (common.workspace.is_some() && !matches!(command, Enroll { .. }))
+    {
+        return Err(invalid(
+            "Sync uses the entire workspace by enrolled UUID. Only initial source enrollment takes --workspace.",
+        ));
+    }
+    match command {
+        Enroll {
+            workspace_id,
+            enrollment,
+        } => Journal::enroll(workspace_id, common.workspace.as_deref(), enrollment),
+        Status {
+            workspace_id,
+            remote,
+        } => Journal::load(workspace_id)?.status(*remote),
+        Preview {
+            workspace_id,
+            scope,
+        } => Journal::load(workspace_id)?.offer(scope, None),
+        Offer {
+            workspace_id,
+            scope,
+            approve,
+        } => Journal::load(workspace_id)?.offer(scope, Some(approve)),
+        Receive {
+            workspace_id,
+            transfer_id,
+            target,
+            include_conversations,
+        } => Journal::load(workspace_id)?.receive(transfer_id, target, *include_conversations),
+        Activate {
+            workspace_id,
+            target,
+            approve,
+        } => Journal::load(workspace_id)?.activate(target, approve),
+        Cancel {
+            workspace_id,
+            transfer_id,
+        } => Journal::load(workspace_id)?.cancel(transfer_id),
+        View { workspace_id, view } => Journal::load(workspace_id)?.view(view),
+    }
+}

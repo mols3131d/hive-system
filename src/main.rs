@@ -6,6 +6,8 @@ mod dolt;
 mod error;
 mod local_path;
 mod output;
+#[cfg(target_os = "linux")]
+mod sync;
 mod upgrade;
 #[cfg(target_os = "linux")]
 mod workspace_backup;
@@ -85,6 +87,13 @@ fn dispatch(invocation: Invocation) -> ExitCode {
         let mut format = format;
         let result = dolt::draft::run(command, &invocation.common, invocation.role, &mut format);
         return finish_dolt(format, name, result);
+    }
+    #[cfg(target_os = "linux")]
+    if let Command::Sync(command) = &invocation.command {
+        return match sync::run(command, &invocation.common) {
+            Ok(data) => output::success(format, name, None, &data),
+            Err(error) => output::failure(format, Some(name), None, error),
+        };
     }
     if let Command::Upgrade { use_standard_build } = invocation.command {
         return match upgrade::run(use_standard_build) {

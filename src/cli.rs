@@ -131,6 +131,10 @@ pub(crate) fn is_slug(value: &str) -> bool {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    /// Hand off an entire stopped workspace between paired installations (operator only).
+    #[cfg(target_os = "linux")]
+    #[command(subcommand)]
+    Sync(crate::sync::SyncCommand),
     /// Upgrade a tracked Cargo Git branch installation (operator only).
     Upgrade {
         /// Consent to Hive's standard Cargo build procedure.
