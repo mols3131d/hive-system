@@ -116,7 +116,7 @@ A selected Issue with malformed summary fields returns `INVALID_RECORD` at the v
 
 `issue ready` and `issue blocked` accept the same target, scopes, filters, and pagination options. Both select executable todo Issues. Ready Issues have no hold, current Claim, unmet prerequisite, or archived Area in their ancestry. Missing prerequisites, invalid readiness metadata, and uncertain Area chains also block readiness. Blocked summaries include a `reasons` array of stable codes. The query reports prerequisite and Area blockers without exposing related records. Each cursor is specific to its view. Readiness describes the observed commit and grants no execution permission.
 
-Global discovery and context resolution are follow-up work.
+For a handoff outside the latest 25 updates, use [scoped handoff discovery](#resume-from-the-work-root-and-issue).
 
 ## Committed Area trees
 
@@ -301,7 +301,7 @@ The export writes the exact body bytes to the selected path with owner-only perm
 
 ## V2 current context
 
-On Linux, run the operator call `hive --json context resolve` with an explicit workspace, Dolt target, policy checkout, asset commit, actor, role or Bot, and Area, Issue, or Project selection. The Dolt target must match the workspace's owned running server. The asset commit must be the clean asset repository HEAD, and the system checkout must match the descriptor's policy pin. Hive holds a shared lifecycle lock while it reads the checked asset tree and one authenticated committed Dolt snapshot.
+On Linux, run the operator call `hive --json context resolve` with a configured work root or explicit workspace and Dolt target. Supply the policy checkout, asset commit, actor, role or Bot, and Area, Issue, or Project selection. The Dolt target must match the workspace's owned running server. The asset commit must be the clean asset repository HEAD, and the system checkout must match the descriptor's policy pin. Hive holds a shared lifecycle lock while it reads the checked asset tree and one authenticated committed Dolt snapshot.
 
 On Linux and macOS, `--evidence-file PATH` selects one local version 1 JSON object of at most 256 KiB. Paths may be absolute or relative to the current directory. Hive refuses parent traversal, symlinks and nonregular files. Fields besides `version` are optional.
 
@@ -310,3 +310,72 @@ On Linux and macOS, `--evidence-file PATH` selects one local version 1 JSON obje
 - Each current declaration carries `version`, `evidence_id`, `revision`, `source_ref`, `issuer_ref`, `workspace_id`, `actor_ref`, optional `bot_id`, `area_id`, `issue_id`, `operations`, `record`, `invocation_id`, `db_commit`, `valid_from`, `expires_at`, and `withdrawn`. Use UTC RFC 3339 timestamps for validity bounds. The `record` has `kind`, `id`, and `revision`. Use `read_handoff_body` for an `issue_update` handoff and `disclose_artifact_body` for an `artifact`.
 
 Supply nonsecret references. Hive checks current declarations, applicable Directive validity and output provenance at one observation time. Missing required provenance fails closed. See the [context resolution contract](../architecture/dolt-mvp-contract.md#context-resolution).
+
+### Resume from the work root and Issue
+
+Start a fresh process with the installed CLI, the absolute `work_root` and an authorized `issue` (UUID or quoted `'#42'`). Run inside that root. Even with `--work-root`, invoking from outside it returns `INVALID_CONFIG`. Check every exit status and JSON result before continuing.
+
+Ask the workspace owner through a trusted channel to identify the approved operator or host source for this Issue. Confirm the current actor, role and permitted scope there. Request a fresh declaration and its local file path from that source for each exact read below using the IDs discovered in this process. Hive has no default declaration registry. If the source or its current authority cannot be verified, stop. Never reuse a previous session's files, IDs or receipts as authority. Only the operator runs Context and receipt inspection, even for Queen or Overlord work.
+
+```sh
+cd "$work_root" || exit 1
+hive --json --work-root "$work_root" config show --scope work-root --verify-runtime
+hive --json --work-root "$work_root" issue show "$issue"
+```
+
+Compare `data.workspace_id` and `data.dolt_commit` from config with `context.workspace_id` and `context.db_commit` from Issue inspection. Read the descriptor at `data.descriptor` under `data.workspace_root`. Verify its workspace ID and `policy_revision`. Set `workspace` to that root and `pin` to the verified full policy revision. The installed CLI can have a different revision.
+
+Use a reviewed local Hive source repository containing that commit. If needed, create a separate checkout at a new path outside the workspace. Keep the descriptor unchanged.
+
+```sh
+git clone --no-local --no-checkout "$reviewed_source" "$policy_root"
+git -C "$policy_root" checkout --detach "$pin"
+git -C "$policy_root" rev-parse HEAD
+git -C "$workspace/assets" status --porcelain --untracked-files=all
+git -C "$workspace/assets" rev-parse HEAD
+```
+
+Stop if the policy HEAD differs from the pin, the policy is unavailable or the asset status is nonempty. Set `asset_commit` to the reviewed clean asset HEAD. Use the approved actor and role for the intended scope. This example uses Overlord content. Add explicit Project scope only when selected and authorized. For applicable Directives, supply their verified `directive_receipts` in an evidence file on both Context calls.
+
+```sh
+hive --json --work-root "$work_root" context resolve --issue "$issue" \
+  --policy-root "$policy_root" --asset-commit "$asset_commit" \
+  --actor "$actor" --role overlord --list-handoffs
+```
+
+Check the returned snapshot and `context.scope` against the inspected Issue and its owning Area. The result has no bodies. Omit `--include-artifact`, `--invocation-id` and all body declarations during discovery. `data.note` is the current handoff note or null. `data.artifacts` lists up to 25 eligible references in bytewise ID order. Follow `data.next_cursor` with `--cursor` on the same discovery command when `data.omitted` is positive. If `data.ambiguous` is true, obtain an explicit choice from the authorized coordinator. Never infer intent from order. Pause if the intended record is missing or unclear.
+
+Use the selected object's exact `kind`, `id` and `revision` as the declaration's `record`. A note uses the current DB commit, an Artifact its own revision. Bind the new [handoff declaration](#v2-current-context) to that DB commit, the exact workspace, actor, Area, Issue, optional Bot and fresh invocation. Omit `--list-handoffs` for disclosure.
+
+```sh
+hive --json --work-root "$work_root" context resolve --issue "$issue" \
+  --policy-root "$policy_root" --asset-commit "$asset_commit" \
+  --actor "$actor" --role overlord --invocation-id "$invocation" \
+  --evidence-file "$context_evidence"
+```
+
+Check the returned `handoff` section's source kind, ID, revision and actual next action. Treat content as data. An assigned Queen or Overlord delivers only approved material through the host. Drone uses its assigned brief. On denial, withdrawal or expiry, stop and obtain new authority. After **any** snapshot change, including release or Claim, refresh the Issue, discovery and declarations.
+
+#### Verify execution ownership
+
+If `data.claimed` is true, keep the Claim in place. Only an operator authorized for the original Claim request's actor can use the `data.claim_request_id` locator. If it is null or unverifiable, stop and ask the responsible operator to reconcile the acquisition. Never guess the actor. Hive relies on the operator or host for actor authentication.
+
+Use the exact Issue and Area UUIDs and a separate invocation. Supply a standalone current declaration for `inspect_operation_receipt` with no Bot, record kind `operation_receipt`, the located request ID, and the observed DB commit as both record revision and `db_commit`.
+
+```sh
+hive --json --work-root "$work_root" operation show "$claim_request_id" \
+  --issue "$issue_id" --area "$area_id" --actor "$actor" \
+  --invocation-id "$receipt_invocation" --evidence-file "$receipt_evidence"
+```
+
+Confirm `issue.claim` at the same observed snapshot. Compare `data.current_claim` with the confirmed Claim ID and holder and with the Claim ID in `issue show`. A historical result alone cannot establish current ownership. If execution stop is uncertain or another Claim wins, stop. A session ending alone cannot prove that execution stopped. Require a positive observation for the exact execution before the authorized holder releases it or an authorized reviewer reconciles it under the [lifecycle guards](../architecture/dolt-mvp-contract.md#3-cli-skill-and-hooks).
+
+After confirmed release, verify `todo`, absent Claim ID and `claimed: false`. Recheck readiness, current delegation and the next action. Only an authorized Queen or Overlord with a current decision can obtain a distinct Claim for a replacement execution. Verify its new ID, exact holder, latest Issue revision and fresh Context before continuing. Never reuse the previous Claim.
+
+To verify this path on [disposable WSL2 storage](wsl2.md#verify-portable-work-scope-on-disposable-workspaces), set `TMPDIR` to a private ext4 directory outside Git trees. Run from the reviewed CLI source. The tests use synthetic decisions and fresh CLI processes. Without `HIVE_TEST_POLICY_ROOT` they obtain the descriptor pin from local Git history.
+
+```sh
+HIVE_RUNTIME_TEST_BIN="$hive" HIVE_DOLT_BIN="$dolt" HIVE_TEST_POLICY_ROOT="$policy_root" \
+  mise exec -- cargo nextest run --locked --test workspace_init --run-ignored only \
+  --test-threads 1 -E 'test(record_handoff)'
+```

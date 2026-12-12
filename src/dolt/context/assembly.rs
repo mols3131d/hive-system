@@ -50,6 +50,8 @@ pub(super) struct Inputs<'a> {
     pub(super) activation_receipts: &'a BTreeMap<&'a str, &'a str>,
     pub(super) artifacts: &'a [SelectedArtifact<'a>],
     pub(super) budget: Option<usize>,
+    #[cfg(target_os = "linux")]
+    pub(super) list_handoffs: bool,
     pub(super) cursor: Option<&'a str>,
     pub(super) evidence_fingerprint: &'a str,
 }
@@ -83,8 +85,12 @@ pub(super) fn assemble(
             "Select each exact Artifact ID at most once.",
         ));
     }
+    // The inline budget applies only to bodies returned in full Context.
     let mut remaining = max;
-    let identity = identity(snapshot, inputs, &mut remaining)?;
+    let inline = Some(&mut remaining);
+    #[cfg(target_os = "linux")]
+    let inline = inline.filter(|_| !inputs.list_handoffs);
+    let identity = identity(snapshot, inputs, inline)?;
     let candidates = directives::collect(snapshot, scope, inputs.request.observed_at)?;
     let applicable: BTreeSet<_> = candidates
         .iter()
@@ -106,6 +112,12 @@ pub(super) fn assemble(
             .activation_receipts
             .get(candidate.id.as_str())
             .ok_or_else(workflow::unverified)?;
+        #[cfg(target_os = "linux")]
+        if inputs.list_handoffs {
+            directives::validate_approved(snapshot, &candidate, request_id)
+                .map_err(|error| error.context_limit_ref("directive", &candidate.id))?;
+            continue;
+        }
         let body = directives::read_approved(snapshot, &candidate, request_id, remaining)
             .map_err(|error| error.context_limit_ref("directive", &candidate.id))?;
         charge(&mut remaining, body.len())
@@ -117,6 +129,41 @@ pub(super) fn assemble(
             "activation_request_id": request_id,
             "valid_from": candidate.valid_from, "expires_at": candidate.expires_at
         }));
+    }
+    let observed_at = workflow::format_observed_at(inputs.request.observed_at);
+    let context = json!({
+        "workspace_id": snapshot.workspace_id, "db_commit": snapshot.commit,
+        "asset_commit": inputs.asset_commit, "policy_revision": inputs.policy_revision, "observed_at": observed_at,
+        "scope": {
+            "area_id": scope.ancestry.first().map(|area| &area.id),
+            "issue_id": scope.issue.as_ref().map(|issue| issue.id()),
+            "project_id": scope.project.as_ref().map(|project| &project.id)
+        }
+    });
+    #[cfg(target_os = "linux")]
+    if inputs.list_handoffs {
+        let issue = scope.issue.as_ref().ok_or_else(workflow::unverified)?;
+        let binding = json!([
+            "context-handoffs-v1",
+            snapshot.workspace_id,
+            snapshot.commit,
+            inputs.asset_commit,
+            inputs.policy_revision,
+            context["scope"],
+            inputs.request.actor_ref,
+            inputs.request.bot_id,
+            inputs.role.policy_name(),
+            max,
+            inputs.evidence_fingerprint,
+        ]);
+        let data = resume::list_handoffs(
+            snapshot,
+            issue,
+            inputs.request.actor_ref,
+            inputs.cursor,
+            &binding,
+        )?;
+        return Ok(DoltSuccess { context, data });
     }
     let work = collect_work(snapshot, scope, Some(remaining)).map_err(|error| {
         if let Some(issue) = &scope.issue {
@@ -201,16 +248,6 @@ pub(super) fn assemble(
     })
     .collect();
     let data = json!({"inline_bytes": max - remaining, "sections": sections});
-    let observed_at = workflow::format_observed_at(inputs.request.observed_at);
-    let context = json!({
-        "workspace_id": snapshot.workspace_id, "db_commit": snapshot.commit,
-        "asset_commit": inputs.asset_commit, "policy_revision": inputs.policy_revision, "observed_at": observed_at,
-        "scope": {
-            "area_id": scope.ancestry.first().map(|area| &area.id),
-            "issue_id": work.as_ref().map(|work| &work.issue.id),
-            "project_id": scope.project.as_ref().map(|project| &project.id)
-        }
-    });
     if crate::output::context_json_bytes(&context, &data)? > MAX_JSON_BYTES {
         return Err(serialized_limit(inputs.role));
     }
@@ -252,7 +289,7 @@ pub(super) fn assemble(
 fn identity(
     snapshot: &mut Snapshot,
     inputs: &Inputs<'_>,
-    remaining: &mut usize,
+    mut remaining: Option<&mut usize>,
 ) -> Result<Value, HiveError> {
     let role = &inputs.role_body;
     if !crate::config_git::is_full_oid(inputs.asset_commit)
@@ -266,12 +303,15 @@ fn identity(
             "The required Role body does not match the selected policy revision.",
         ));
     }
-    charge(remaining, role.body.len())
-        .map_err(|error| error.context_limit_ref("role", role.role.policy_name()))?;
-    let mut identity = json!({"role": {
-        "kind": "role", "trust": "policy", "id": role.role.policy_name(),
-        "revision": role.policy_revision, "body": role.body
-    }});
+    let mut identity = Value::Null;
+    if let Some(remaining) = remaining.as_deref_mut() {
+        charge(remaining, role.body.len())
+            .map_err(|error| error.context_limit_ref("role", role.role.policy_name()))?;
+        identity = json!({"role": {
+            "kind": "role", "trust": "policy", "id": role.role.policy_name(),
+            "revision": role.policy_revision, "body": role.body
+        }});
+    }
     match (inputs.request.bot_id, &inputs.soul) {
         (None, None) => {}
         (Some(id), Some(soul))
@@ -298,13 +338,15 @@ fn identity(
             if matches.as_slice() != [true] {
                 return Err(workflow::unverified());
             }
-            charge(remaining, soul.body.len())
-                .map_err(|error| error.context_limit_ref("soul", id))?;
-            identity["soul"] = json!({
-                "kind": "soul", "trust": "data", "id": id,
-                "path": format!("assets/bots/{}/SOUL.md", soul.bot_slug),
-                "revision": soul.asset_commit, "registry_revision": soul.registry_revision, "body": soul.body
-            });
+            if let Some(remaining) = remaining {
+                charge(remaining, soul.body.len())
+                    .map_err(|error| error.context_limit_ref("soul", id))?;
+                identity["soul"] = json!({
+                    "kind": "soul", "trust": "data", "id": id,
+                    "path": format!("assets/bots/{}/SOUL.md", soul.bot_slug),
+                    "revision": soul.asset_commit, "registry_revision": soul.registry_revision, "body": soul.body
+                });
+            }
         }
         _ => return Err(workflow::unverified()),
     }

@@ -95,6 +95,64 @@ pub(super) fn read_required(
     }))
 }
 
+/// Discovery stops before body selection. A note and an Artifact can both
+/// be current, even when only one Artifact remains on a continuation page.
+#[cfg(target_os = "linux")]
+pub(super) fn list_handoffs(
+    snapshot: &mut Snapshot,
+    issue: &super::SelectedIssue,
+    actor: &str,
+    cursor: Option<&str>,
+    binding: &serde_json::Value,
+) -> Result<serde_json::Value, HiveError> {
+    use crate::dolt::{issue_transition::Claim, resource};
+    use serde_json::json;
+
+    let work = super::collect_work_metadata(snapshot, issue)
+        .map_err(|error| error.context_limit_ref("issue", issue.id()))?;
+    let stale = || {
+        HiveError::new(
+            ErrorCode::StaleCursor,
+            "Restart handoff discovery for this Issue and current snapshot.",
+        )
+    };
+    let offset = cursor
+        .map(|key| {
+            resource::decode_cursor(key, binding)
+                .filter(|n| *n > 0)
+                .ok_or_else(stale)
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let page = artifact_candidates(snapshot, issue.id(), None, Some(offset))?;
+    if offset > 0 && page.items.is_empty() {
+        return Err(stale());
+    }
+    let next = offset + page.items.len() as u64;
+    let note = work.handoff.as_ref().map(|entry| {
+        json!({
+            "kind": "issue_update", "id": entry.id, "revision": snapshot.commit,
+        })
+    });
+    let artifacts: Vec<_> = page
+        .items
+        .into_iter()
+        .map(|(id, revision)| json!({"kind": "artifact", "id": id, "revision": revision}))
+        .collect();
+    let claim_request_id = if work.claimed {
+        Claim::request_id(snapshot, issue.area_id(), issue.id(), actor)?
+    } else {
+        None
+    };
+    Ok(json!({
+        "note": note, "artifacts": artifacts,
+        "ambiguous": page.total > 1 || (note.is_some() && page.total != 0),
+        "omitted": page.total.saturating_sub(next),
+        "next_cursor": (next < page.total).then(|| resource::encode_cursor(next, binding)),
+        "claimed": work.claimed, "claim_request_id": claim_request_id,
+    }))
+}
+
 fn select_handoff(
     snapshot: &mut Snapshot,
     work: &Work,
@@ -121,7 +179,8 @@ fn select_handoff(
         let id = declaration.record.id.as_str();
         let selected = match declaration.record.kind {
             RecordKind::IssueUpdate => note.filter(|(_, latest, _)| latest == id),
-            RecordKind::Artifact => artifact_candidates(snapshot, &work.issue.id, Some(id))?
+            RecordKind::Artifact => artifact_candidates(snapshot, &work.issue.id, Some(id), None)?
+                .items
                 .into_iter()
                 .next()
                 .map(|(id, revision)| (RecordKind::Artifact, id, revision)),
@@ -135,7 +194,7 @@ fn select_handoff(
         });
     }
 
-    let artifacts = artifact_candidates(snapshot, &work.issue.id, None)?;
+    let artifacts = artifact_candidates(snapshot, &work.issue.id, None, None)?.items;
     match (note, artifacts.as_slice()) {
         (note, []) => Ok(note),
         (None, [(id, revision)]) => Ok(Some((RecordKind::Artifact, id.clone(), revision.clone()))),
@@ -229,31 +288,53 @@ type ArtifactCandidateRow = (
     Option<String>,
     bool,
     bool,
+    u64,
 );
+
+struct ArtifactCandidates {
+    items: Vec<(String, String)>,
+    total: u64,
+}
 
 fn artifact_candidates(
     snapshot: &mut Snapshot,
     issue: &str,
     selected: Option<&str>,
-) -> Result<Vec<(String, String)>, HiveError> {
+    page_offset: Option<u64>,
+) -> Result<ArtifactCandidates, HiveError> {
+    // Exact selection and ambiguity checks need at most two rows.
+    let (count, limit) = if page_offset.is_some() {
+        ("COUNT(*) OVER ()", super::REFERENCE_LIMIT)
+    } else {
+        ("0", 2)
+    };
     let rows: Vec<ArtifactCandidateRow> = snapshot.exec_rows(
         |commit| {
             format!(
                 "SELECT l.artifact_id, l.issue_id, a.id, a.kind, a.revision,
-                    a.archived_at IS NOT NULL, a.archive_reason IS NOT NULL
+                    a.archived_at IS NOT NULL, a.archive_reason IS NOT NULL, {count}
                  FROM artifact_issues AS OF '{commit}' AS l
                  LEFT JOIN artifacts AS OF '{commit}' AS a ON a.id = l.artifact_id
                  WHERE (l.issue_id = ? OR CAST(LOWER(l.issue_id) AS BINARY) = ?)
                  AND (? IS NULL OR CAST(l.artifact_id AS BINARY) = ?)
                  AND (a.id IS NULL OR LOWER(a.kind) = 'handoff')
                  AND (a.archived_at IS NULL OR a.archive_reason IS NULL)
-                 ORDER BY CAST(l.artifact_id AS BINARY) LIMIT 2"
+                 ORDER BY CAST(l.artifact_id AS BINARY) LIMIT ? OFFSET ?"
             )
         },
-        (issue, issue, selected, selected),
+        (
+            issue,
+            issue,
+            selected,
+            selected,
+            limit,
+            page_offset.unwrap_or_default(),
+        ),
     )?;
-    rows.into_iter()
-        .map(|(id, owner, actual, kind, revision, archived, reason)| {
+    let total = rows.first().map_or(0, |row| row.7);
+    let items = rows
+        .into_iter()
+        .map(|(id, owner, actual, kind, revision, archived, reason, _)| {
             let Some(revision) = revision.filter(|value| workflow::valid_ref(value)) else {
                 return Err(invalid_record(
                     "An applicable handoff Artifact has invalid revision provenance.",
@@ -272,7 +353,8 @@ fn artifact_candidates(
             }
             Ok((id, revision))
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok(ArtifactCandidates { items, total })
 }
 
 fn checked_body(

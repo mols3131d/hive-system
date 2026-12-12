@@ -627,7 +627,7 @@ fn race_slug_assignments(
     }
 }
 
-fn init(device: &Device, root: &Path) -> String {
+pub(super) fn init(device: &Device, root: &Path) -> String {
     let init = device.hive(
         &device.repo,
         &[
@@ -681,7 +681,7 @@ fn restore(device: &Device, snapshot: &Path, target: &Path) -> Value {
     )
 }
 
-fn with_running<T>(device: &Device, root: &Path, test: impl FnOnce(&str) -> T) -> T {
+pub(super) fn with_running<T>(device: &Device, root: &Path, test: impl FnOnce(&str) -> T) -> T {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port().to_string();
     drop(listener);

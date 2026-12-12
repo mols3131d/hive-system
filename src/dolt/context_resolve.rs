@@ -56,6 +56,7 @@ struct ValidatedRequest<'a> {
     area: Option<&'a str>,
     project: Option<&'a str>,
     issue: Option<&'a str>,
+    list_handoffs: bool,
     artifacts: &'a [String],
     evidence_file: Option<&'a Path>,
     invocation_id: Option<&'a str>,
@@ -90,6 +91,15 @@ fn validate_request<'a>(
     }
     if let Some(issue) = &args.issue {
         super::issue::parse_selector(issue)?;
+    }
+    if args.list_handoffs
+        && (args.issue.is_none()
+            || !args.include_artifact.is_empty()
+            || args.invocation_id.is_some())
+    {
+        return Err(invalid(
+            "Use --list-handoffs with --issue and without body selections or --invocation-id.",
+        ));
     }
     if args.include_artifact.len() > crate::cli::MAX_CONTEXT_ARTIFACTS {
         return Err(HiveError::new(
@@ -162,6 +172,7 @@ fn validate_request<'a>(
         area: args.area.as_deref(),
         project,
         issue: args.issue.as_deref(),
+        list_handoffs: args.list_handoffs,
         artifacts: &args.include_artifact,
         evidence_file: args.evidence_file.as_deref(),
         invocation_id: args.invocation_id.as_deref(),
@@ -216,7 +227,7 @@ fn resolve_workspace(
         .and_then(|root| read_role(&root, policy_revision, request.role))
         .map_err(DoltFailure::without_context)?;
     let context = json!({"policy_revision": policy_revision});
-    if policy.len() > request.budget {
+    if !request.list_handoffs && policy.len() > request.budget {
         return Err(DoltFailure::with_context(
             context,
             HiveError::new(
@@ -269,6 +280,7 @@ fn resolve_workspace(
                         area: request.area,
                         project: request.project,
                         issue: request.issue,
+                        list_handoffs: request.list_handoffs,
                         actor_ref: request.actor_ref,
                         bot_id: request.bot_id,
                         invocation_id: request.invocation_id.unwrap_or_default(),

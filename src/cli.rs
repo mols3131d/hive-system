@@ -262,6 +262,9 @@ pub(crate) struct ContextResolveArgs {
     pub(crate) area: Option<String>,
     #[arg(long, value_name = "UUID-OR-#NUMBER")]
     pub(crate) issue: Option<String>,
+    /// Inspect current Issue handoff references without resolving bodies.
+    #[arg(long)]
+    pub(crate) list_handoffs: bool,
     /// Exact UUIDv7 of an Artifact body to include. Repeat up to 25 times.
     #[arg(long, value_name = "UUID")]
     pub(crate) include_artifact: Vec<String>,

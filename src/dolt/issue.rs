@@ -28,6 +28,7 @@ type IssueMetaRow = (
     String,
     String,
     u64,
+    u8,
 );
 
 type IssueTextRow = (
@@ -119,22 +120,31 @@ impl SelectedIssue {
         &self.meta.2
     }
 
+    pub(super) fn parent_id(&self) -> Option<&str> {
+        self.meta.3.as_deref()
+    }
+
     pub(super) fn read_context_detail(
         &self,
         snapshot: &mut Snapshot,
         byte_limit: usize,
-    ) -> Result<(IssueDetail, bool), HiveError> {
-        let issue = load_issue_detail(snapshot, self.meta.clone(), byte_limit)?;
+    ) -> Result<IssueDetail, HiveError> {
+        load_issue_detail(snapshot, self.meta.clone(), byte_limit)
+    }
+
+    /// Validate the selected Issue and return whether it has a current Claim.
+    pub(super) fn validate_context(&self, snapshot: &mut Snapshot) -> Result<bool, HiveError> {
         let mut diagnostics = Diagnostics::default();
-        validate_issue(&issue, &mut diagnostics);
-        let claimed = load_claim_id(snapshot, &issue, &mut diagnostics)?.is_some();
-        if !diagnostics.items.is_empty() || issue.revision.trim().is_empty() {
+        validate_issue(&self.meta, &mut diagnostics);
+        let claimed = load_claim_id(snapshot, &self.meta, &mut diagnostics)?.is_some();
+        let revision = &self.meta.7;
+        if !diagnostics.items.is_empty() || revision.trim().is_empty() {
             return Err(HiveError::new(
                 ErrorCode::InvalidRecord,
                 "The selected Issue or its current Claim is invalid.",
             ));
         }
-        Ok((issue, claimed))
+        Ok(claimed)
     }
 }
 
@@ -184,11 +194,11 @@ pub(super) fn show_selected(
 
 fn show_in_snapshot(snapshot: &mut Snapshot, selector: &IssueSelector) -> Result<Value, HiveError> {
     let meta = load_issue_meta(snapshot, selector)?;
-    let issue = load_issue_detail(snapshot, meta, MAX_INLINE_BYTES)?;
+    let issue = load_issue_detail(snapshot, meta.clone(), MAX_INLINE_BYTES)?;
     let mut diagnostics = Diagnostics::default();
-    validate_issue(&issue, &mut diagnostics);
+    validate_issue(&meta, &mut diagnostics);
 
-    let claim_id = load_claim_id(snapshot, &issue, &mut diagnostics)?;
+    let claim_id = load_claim_id(snapshot, &meta, &mut diagnostics)?;
     let children = load_child_ids(snapshot, &issue.id, &mut diagnostics)?;
     let prerequisites = load_relation_ids(
         snapshot,
@@ -313,6 +323,7 @@ fn load_issue_detail(
         created_at,
         updated_at,
         inline_bytes,
+        _,
     ) = meta;
 
     if inline_bytes > byte_limit as u64 {
@@ -386,7 +397,8 @@ fn load_issue_meta(
         COALESCE(OCTET_LENGTH(title), 0) + COALESCE(OCTET_LENGTH(body), 0) \
         + COALESCE(OCTET_LENGTH(acceptance_criteria), 0) \
         + COALESCE(OCTET_LENGTH(hold_reason), 0) \
-        + COALESCE(OCTET_LENGTH(resolution_note), 0)";
+        + COALESCE(OCTET_LENGTH(resolution_note), 0), \
+        (closed_at IS NOT NULL) + (closed_by_ref IS NOT NULL) + (resolution_note IS NOT NULL)";
     let mut rows: Vec<IssueMetaRow> = match selector {
         IssueSelector::Uuid(id) => snapshot.exec_rows(
             |commit| format!("SELECT {columns} FROM issues AS OF '{commit}' WHERE id = ? LIMIT 2"),
@@ -446,10 +458,11 @@ fn not_found() -> HiveError {
     )
 }
 
-fn validate_issue(issue: &IssueDetail, diagnostics: &mut Diagnostics) {
-    let id = issue.id.as_str();
+fn validate_issue(meta: &IssueMetaRow, diagnostics: &mut Diagnostics) {
+    let (id, number, area_id, parent_id, kind, status, priority, .., closure_fields) = meta;
+    let id = id.as_str();
     diagnostics.check_id("issues", id, &[]);
-    if issue.number == 0 {
+    if *number == 0 {
         diagnostics.add(
             "INVALID_ISSUE_NUMBER",
             "issues",
@@ -457,10 +470,10 @@ fn validate_issue(issue: &IssueDetail, diagnostics: &mut Diagnostics) {
             "Issue numbers must be positive and unique within the workspace.",
         );
     }
-    if !is_uuid_v7(&issue.area_id) {
-        diagnostics.check_id("issues", &issue.area_id, &[id]);
+    if !is_uuid_v7(area_id) {
+        diagnostics.check_id("issues", area_id, &[id]);
     }
-    if let Some(parent_id) = issue.parent_id.as_deref() {
+    if let Some(parent_id) = parent_id.as_deref() {
         if !is_uuid_v7(parent_id) {
             diagnostics.check_id("issues", parent_id, &[id]);
         } else if parent_id == id {
@@ -472,7 +485,7 @@ fn validate_issue(issue: &IssueDetail, diagnostics: &mut Diagnostics) {
             );
         }
     }
-    if !is_issue_type(&issue.kind) {
+    if !is_issue_type(kind) {
         diagnostics.add(
             "INVALID_ISSUE_TYPE",
             "issues",
@@ -480,7 +493,7 @@ fn validate_issue(issue: &IssueDetail, diagnostics: &mut Diagnostics) {
             "Use a canonical lowercase Issue type.",
         );
     }
-    let Some(status) = IssueStatus::parse(&issue.status) else {
+    let Some(status) = IssueStatus::parse(status) else {
         diagnostics.add(
             "INVALID_ISSUE_STATUS",
             "issues",
@@ -489,8 +502,8 @@ fn validate_issue(issue: &IssueDetail, diagnostics: &mut Diagnostics) {
         );
         return;
     };
-    if let Some(priority) = issue.priority
-        && !(0..=3).contains(&priority)
+    if let Some(priority) = priority
+        && !(0..=3).contains(priority)
     {
         diagnostics.add(
             "INVALID_ISSUE_PRIORITY",
@@ -499,12 +512,8 @@ fn validate_issue(issue: &IssueDetail, diagnostics: &mut Diagnostics) {
             "Issue priority must be between 0 and 3 when set.",
         );
     }
-    let closure_present = [
-        issue.closed_at.is_some(),
-        issue.closed_by_ref.is_some(),
-        issue.resolution_note.is_some(),
-    ];
-    if closure_present != [status.is_terminal(); 3] {
+    let required_fields = if status.is_terminal() { 3 } else { 0 };
+    if *closure_fields != required_fields {
         diagnostics.add(
             "INVALID_ISSUE_CLOSURE",
             "issues",
@@ -516,9 +525,10 @@ fn validate_issue(issue: &IssueDetail, diagnostics: &mut Diagnostics) {
 
 fn load_claim_id(
     snapshot: &mut Snapshot,
-    issue: &IssueDetail,
+    meta: &IssueMetaRow,
     diagnostics: &mut Diagnostics,
 ) -> Result<Option<String>, HiveError> {
+    let (id, _, _, _, kind, status, ..) = meta;
     let rows: Vec<(String, String)> = snapshot.exec_rows(
         |commit| {
             format!(
@@ -526,21 +536,21 @@ fn load_claim_id(
                  WHERE issue_id = ? ORDER BY claim_id ASC LIMIT 2"
             )
         },
-        (&issue.id,),
+        (id,),
     )?;
     for (owner_id, claim_id) in &rows {
-        if owner_id != &issue.id {
-            diagnostics.check_id("issue_claims", owner_id, &[&issue.id]);
+        if owner_id != id {
+            diagnostics.check_id("issue_claims", owner_id, &[id]);
         }
-        diagnostics.check_id("issue_claims", claim_id, &[&issue.id]);
+        diagnostics.check_id("issue_claims", claim_id, &[id]);
     }
     let claimed = !rows.is_empty();
-    let in_progress = IssueStatus::parse(&issue.status) == Some(IssueStatus::InProgress);
-    if rows.len() > 1 || claimed != in_progress || (issue.kind == "epic" && in_progress) {
+    let in_progress = IssueStatus::parse(status) == Some(IssueStatus::InProgress);
+    if rows.len() > 1 || claimed != in_progress || (kind == "epic" && in_progress) {
         diagnostics.add(
             "INVALID_CLAIM_STATE",
             "issue_claims",
-            &[&issue.id],
+            &[id],
             "An active Claim is required exactly when a non-epic Issue is in progress.",
         );
     }
