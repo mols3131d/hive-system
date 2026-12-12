@@ -24,6 +24,38 @@ Record the reviewed source revision with the binary version. Use the installed e
 
 For Codex sessions, follow the [consumer setup and native discovery steps](codex-cli.md), including the optional Bash reader helper for repeated scoped reads.
 
+## Review one write as an operator
+
+On Linux, start with the registered running workspace. A root Area and a Project need no existing work-root selection. Use the following Bash examples separately. Set `hive` to the installed CLI, `workspace` to the local data root and `actor` to the actual workflow actor. Choose one fresh UUID per intended change and retain it through retries. Keep the inputs and preview private.
+
+```bash
+change=(area create --slug trial --name Trial --actor "$actor" --request-id "$area_request")
+"$hive" --workspace "$workspace" "${change[@]}" --preview
+```
+
+Check the workspace UUID, operation, actor, request ID, exact scope, expected revisions, content and effect. A root has null parent and expected parent revision. Preview verifies the selected runtime and normalizes the request. It grants nothing and does not check whether the change will succeed. Save the inspected `review_id` in a shell variable of the same name or read `data.review_id` from the same `--json` result. Keep that value with the original arguments. The receipt fingerprint alone excludes the request ID.
+
+Only an authorized operator or trusted host can declare a current decision. For a refusal or withdrawal, stop or supply `--review-id "$review_id" --decision deny` or `--decision withdrawn` with that ID. Both return `AUTHORITY_UNVERIFIED` and leave no decision record. Hive does not manage revocation. If allowing this exact change, supply nonsecret references for the authorization, evidence and revision, source and issuer, plus an RFC 3339 validity interval. The following command **executes the write**.
+
+```bash
+"$hive" --json --workspace "$workspace" "${change[@]}" \
+  --review-id "$review_id" --decision allow \
+  --authorization "$authorization" --evidence-id "$evidence_id" \
+  --evidence-revision "$revision" --source-ref "$source" --issuer-ref "$issuer" \
+  --valid-from "$valid_from" --expires-at "$expires_at"
+```
+
+Check the result and retain the Area ID and revision. Repeat the review and decision with new inputs for the Project. This creates no slug or membership.
+
+```bash
+change=(project create --name Trial --actor "$actor" --request-id "$project_request")
+"$hive" --workspace "$workspace" "${change[@]}" --preview
+```
+
+Keep using `--evidence-file PATH` for existing decisions. Choose just one of preview, inline decision and evidence file. Agent invocations retain their role restrictions and cannot use inline decisions. Host identity and permissions remain the operator's responsibility. Supply only nonsecret metadata on the command line, which can appear in shell history and process listings.
+
+If interrupted, preview refuses a pending writer and never runs recovery. Retry the original command with the retained review ID and current decision or matching evidence file. The writer reconciles before publishing and returns the original result on replay. If proof is unavailable, stop and follow [workspace recovery](../architecture/dolt-workspace-contract.md#workspace-start-stop-and-recovery). Never change the request ID to bypass uncertainty.
+
 ## Select a work root
 
 From the intended project or linked worktree on Linux, select an already running, registered workspace. Starting the workspace and selecting a work scope are separate steps. [WSL2 runtime procedure](wsl2.md#start-inspect-and-stop)

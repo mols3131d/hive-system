@@ -165,13 +165,23 @@ pub(in crate::dolt) fn write_resolved(
         actor: &args.actor,
         parent,
     };
-    let create = Create {
-        args,
-        scope,
+    let (parent_id, expected_parent_revision) = parent.unzip();
+    writes::review::Request {
+        kind: Kind::AreaCreate,
+        actor: scope.actor,
+        request_id: &args.request_id,
         fingerprint: scope.fingerprint(&args.slug, &args.name),
-        decision: writes::read_decision(&args.evidence_file)?,
-    };
-    writes::execute(workspace, target, &create)
+        scope: json!({"parent_id": parent_id, "expected_parent_revision": expected_parent_revision}),
+        content: json!({"slug": args.slug, "name": args.name}),
+        effect: if parent.is_some() {
+            "Create one active child Area and advance the parent revision."
+        } else {
+            "Create one active root Area."
+        },
+    }
+    .run(workspace, target, &args.review, |fingerprint, decision| {
+        writes::execute(workspace, target, &Create { args, scope, fingerprint, decision })
+    })
 }
 
 impl Mutation for Create<'_> {

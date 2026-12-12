@@ -68,9 +68,10 @@ impl AgentRole {
                 | DoltArtifactCommand::Create(_)
                 | DoltArtifactCommand::Update(_),
             ) => true,
-            Command::ProjectWrite(ProjectWrite::Create(_) | ProjectWrite::SetSlug(_)) => {
-                self.project_write()
+            Command::ProjectWrite(ProjectWrite::Create(args)) => {
+                self.project_write() && args.review.decision.is_none()
             }
+            Command::ProjectWrite(ProjectWrite::SetSlug(_)) => self.project_write(),
             Command::ProjectWrite(ProjectWrite::AddIssue(_)) => {
                 self.project_write() && self.issue_write()
             }

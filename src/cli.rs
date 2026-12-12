@@ -1,5 +1,6 @@
 mod conversation;
 mod project;
+mod review;
 mod role;
 
 use std::ffi::OsString;
@@ -19,6 +20,9 @@ pub(crate) use conversation::{ConversationImportArgs, ConversationListArgs};
 #[cfg(target_os = "linux")]
 pub(crate) use project::ProjectAddIssueArgs;
 pub(crate) use project::{ProjectRead, ProjectWrite};
+#[cfg(target_os = "linux")]
+pub(crate) use review::Decision as ReviewDecision;
+pub(crate) use review::WriteReview;
 pub(crate) use role::AgentRole;
 
 pub(crate) struct Invocation {
@@ -690,9 +694,8 @@ pub(crate) struct AreaCreateArgs {
     pub(crate) actor: String,
     #[arg(long)]
     pub(crate) request_id: String,
-    /// Current request-bound operator decision.
-    #[arg(long)]
-    pub(crate) evidence_file: PathBuf,
+    #[command(flatten)]
+    pub(crate) review: Box<WriteReview>,
     #[command(flatten)]
     pub(crate) target: DoltTargetArgs,
 }

@@ -112,7 +112,7 @@ pub(super) fn write(
         request: &request.request_id,
         fingerprint: scope.fingerprint(workspace_id, &request.actor),
         scope,
-        decision: writes::read_decision(&request.evidence_file)?,
+        decision: writes::read_decision(&args.evidence_file)?,
     };
     writes::execute(workspace, target, &mutation)
 }
