@@ -17,13 +17,14 @@ type ManualFixture = Pick<
 
 export async function manualHive(
   sandbox: ManualFixture,
-  role: string,
+  role: "overlord" | "queen" | undefined,
   argv: string[],
   diagnostics = false,
 ): Promise<CommandResult> {
   const flags: Record<string, string[]> = {
     "area show": [],
     "project show": [],
+    "issue show": [],
     "artifact list": [],
     "artifact show": ["--scope"],
     "artifact create": [
@@ -41,7 +42,7 @@ export async function manualHive(
   const allowed = flags[pair.join(" ")];
   if (!allowed)
     throw new QAError(
-      "This QA entry point supports Area/Project show and Artifact list/show/create.",
+      "This QA entry point supports Area/Project/Issue show and Artifact list/show/create.",
     );
   const forwarded = [];
   for (let index = 2; index < argv.length; index++) {
@@ -79,8 +80,7 @@ export async function manualHive(
       sandbox.hive,
       "--json",
       "--agent",
-      "--agent-role",
-      role,
+      ...(role ? ["--agent-role", role] : []),
       "--work-root",
       sandbox.work,
       "--workspace",

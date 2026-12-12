@@ -10,7 +10,7 @@ const help = `Usage: node tools/hive-qa/hive-wsl-qa.ts [--workspaces-root PATH] 
   status
   stop
   clean
-  hive [--diagnostics] --role overlord|queen <Hive fixture command>
+  hive [--diagnostics] [--role overlord|queen] <Hive fixture command>
 
 Requires an FFI-enabled Node.js build (26.1.0 or newer).
 Run with node --experimental-ffi on 64-bit Ubuntu WSL2.`;
@@ -58,12 +58,14 @@ async function main(argv: string[]): Promise<number> {
     throw new QAError(`Unexpected option for ${command}.`);
   const diagnostics = command === "hive" && args[0] === "--diagnostics";
   if (diagnostics) args.shift();
-  const role = args[1];
-  if (
-    command === "hive" &&
-    (args[0] !== "--role" || !["overlord", "queen"].includes(role))
-  ) {
-    throw new QAError("Select --role overlord or queen.");
+  let role: "overlord" | "queen" | undefined;
+  if (command === "hive" && args[0] === "--role") {
+    if (args[1] !== "overlord" && args[1] !== "queen")
+      throw new QAError(
+        "Select --role overlord or queen, or omit it for Drone.",
+      );
+    role = args[1];
+    args.splice(0, 2);
   }
   process.umask(0o077);
   platform(base);
@@ -132,7 +134,7 @@ async function main(argv: string[]): Promise<number> {
           const [code, stdout, stderr] = await manualHive(
             sandbox,
             role,
-            args.slice(2),
+            args,
             diagnostics,
           );
           if (diagnostics) {

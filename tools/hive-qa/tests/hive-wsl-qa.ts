@@ -122,6 +122,22 @@ try {
       second.project_id,
     ]).ok,
   );
+  for (const [label, role] of [
+    ["empty", ""],
+    ["drone", "drone"],
+    ["unknown", "admin"],
+  ]) {
+    assert.match(
+      invoke(
+        `explicit-${label}-role-rejected`,
+        "alpha",
+        ["hive", "--role", role, "project", "show"],
+        1,
+      ),
+      /Select --role/,
+    );
+  }
+  assert.ok(invoke("drone-default", "alpha", ["hive", "project", "show"]).ok);
   for (const [label, args, exit] of [
     ["read", ["project", "show"], 0],
     ["denial", ["area", "show", first.area_id], 6],
