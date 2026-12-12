@@ -548,19 +548,38 @@ fn readiness_fails_closed_on_committed_validation_errors() {
 #[test]
 #[ignore = "requires pinned Dolt, the policy commit, Git, local TCP and Linux pidfds"]
 fn readiness_refuses_unclaimable_issue_metadata() {
-    let seed = format!(
+    let mut seed = format!(
         "UPDATE issues SET title='   ';
          INSERT INTO issues (id, number, area_id, title, type, status, revision, created_at, updated_at)
          VALUES ('{BUG}', 2, '{AREA}', 'Synthetic bug', 'bug', 'todo', ' invalid', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6));
          INSERT INTO project_issues VALUES ('{PROJECT}', '{ISSUE}'), ('{PROJECT}', '{BUG}');
-         UPDATE workspace_counters SET next_value=3 WHERE name='issue_number';"
+         UPDATE workspace_counters SET next_value=9 WHERE name='issue_number';"
     );
+    let bad_revision = "01900000-0000-7000-8000-000000000021";
+    let bad_reviewer = "01900000-0000-7000-8000-000000000022";
+    for (number, dependent, revision, reviewer) in [
+        (3, bad_revision, " invalid", "reviewer"),
+        (4, bad_reviewer, REV, " reviewer"),
+        (5, FEATURE, REV, "reviewer"),
+    ] {
+        let prerequisite = format!("01900000-0000-7000-8000-00000000003{number}");
+        let done_number = number + 3;
+        seed.push_str(&format!(
+            "INSERT INTO issues (id, number, area_id, title, type, status, revision, created_at, updated_at, closed_at, closed_by_ref, resolution_note)
+             VALUES ('{dependent}', {number}, '{AREA}', 'Dependent', 'feature', 'todo', '{REV}', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), NULL, NULL, NULL),
+                    ('{prerequisite}', {done_number}, '{AREA}', 'Done', 'task', 'done', '{revision}', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), '{reviewer}', 'Complete');
+             INSERT INTO project_issues VALUES ('{PROJECT}', '{dependent}');
+             INSERT INTO issue_dependencies VALUES ('{dependent}', '{prerequisite}');"
+        ));
+    }
     record_handoff::fixture(&seed, |device, root, policy, _| {
         let config = device.hive(&device.repo, &["config", "show", "--scope", "work-root"], 0);
         let id = config["data"]["workspace_id"].as_str().unwrap();
         let assets = asset_commit(device, root);
         let request = args(device, root, id, policy, assets.trim());
-        for issue in [ISSUE, BUG] {
+        let positive = device.hive(&device.repo, &replace(&request, "--issue", FEATURE), 0);
+        check(&positive["data"], "pass", None);
+        for issue in [ISSUE, BUG, bad_revision, bad_reviewer] {
             let result = device.hive(&device.repo, &replace(&request, "--issue", issue), 4);
             check(&result["context"], "fail", Some("issue_ready"));
             assert_eq!(result["error"]["code"], "INVALID_RECORD");

@@ -78,8 +78,42 @@ impl Readiness {
                 ));
             }
         }
-        let reasons = Self::default().reasons(snapshot, std::iter::once((issue, area)))?;
-        Ok(reasons.get(issue).is_some_and(Vec::is_empty))
+        let mut readiness = Self::default();
+        let reasons = readiness.reasons(snapshot, std::iter::once((issue, area)))?;
+        if !reasons.get(issue).is_some_and(Vec::is_empty) {
+            return Ok(false);
+        }
+
+        // The ready view checks nonblank closure fields. Claim additionally
+        // validates each completed prerequisite's revision and reviewer.
+        let count = readiness.prerequisites_read;
+        if count != 0 {
+            let references: Vec<(String, String)> = snapshot.exec_rows(
+                |commit| {
+                    format!(
+                        "SELECT p.revision, p.closed_by_ref
+                     FROM issue_dependencies AS OF '{commit}' AS d
+                     JOIN issues AS OF '{commit}' AS p
+                       ON p.id = d.prerequisite_id
+                      AND CAST(p.id AS BINARY) = CAST(d.prerequisite_id AS BINARY)
+                     WHERE d.issue_id = ? AND CAST(d.issue_id AS BINARY) = ? LIMIT ?"
+                    )
+                },
+                (issue, issue, count as u64 + 1),
+            )?;
+            if references.len() != count
+                || references.iter().any(|(revision, reviewer)| {
+                    !super::writes::valid_revision(revision)
+                        || !super::context_workflow::valid_ref(reviewer)
+                })
+            {
+                return Err(HiveError::new(
+                    ErrorCode::InvalidRecord,
+                    "A prerequisite has invalid Claim metadata.",
+                ));
+            }
+        }
+        Ok(true)
     }
 
     pub(super) fn reasons<'a>(

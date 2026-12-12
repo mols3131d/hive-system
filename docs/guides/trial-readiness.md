@@ -77,7 +77,7 @@ Inspect the v2 `workspace readiness` envelope. A successful observation is in `d
 | `working_set` | The selected main HEAD matches the snapshot with clean staged and working changes |
 | `validation` | The committed workspace validator reports no violations |
 | `context` | The exact Issue belongs to the Area and Project, and reference discovery succeeds under the pinned Role, assets and applicable receipts |
-| `issue_ready` | This exact `todo` feature, task or bug has valid Claim metadata and no ready-query blockers. Epics cannot be claimed |
+| `issue_ready` | The exact `todo` feature, task or bug has no ready-query blockers. The Issue and its completed prerequisites pass Claim metadata checks. Epics cannot be claimed |
 | `stability` | The selected root and scope, clean HEAD, launch and pending state survive final checks under the shared lifecycle lock |
 
 A successful `workspace status` or authenticated `workspace doctor` can still report unknown state or unverified ownership. Inspect these separately if needed. A stopped runtime and wrong port can both yield `AUTHORITY_UNVERIFIED`. Keep the cause unverified without further evidence. An independently confirmed stop is a blocker. Separate reads can match across a same-port restart, including the commit. An empty ready page or a UUID in another title proves nothing about the target.
