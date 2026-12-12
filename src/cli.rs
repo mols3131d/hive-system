@@ -70,7 +70,7 @@ struct CommonArgs {
     /// Select the Hive workspace.
     #[arg(long, value_name = "PATH")]
     workspace: Vec<PathBuf>,
-    /// Select the working directory root for configuration, Artifact, or ordinary Issue commands.
+    /// Select the work root for configuration, draft, Artifact, or ordinary Issue commands.
     #[arg(long, value_name = "PATH")]
     work_root: Vec<PathBuf>,
     /// Select a Project.
@@ -141,6 +141,13 @@ pub(crate) enum Command {
     #[command(subcommand)]
     Config(ConfigCommand),
     /// Draft, inspect and apply worktree Issue and Artifact files.
+    ///
+    /// An operator connects the work root. Agents use --agent (Drone by default).
+    /// Agents need an assigned Overlord or Queen role to preview or apply Issue
+    /// writes and new Issue links. A Drone can edit an Issue-linked Artifact body.
+    ///
+    /// Renaming a Markdown file within its folder preserves the request ID.
+    /// Removing a file leaves the Hive record intact.
     #[command(subcommand)]
     Draft(draft::DraftCommand),
     #[command(skip)]
