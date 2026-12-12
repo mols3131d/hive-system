@@ -166,7 +166,10 @@ fn committed_scope_and_resume() {
          ('01900000-0000-7000-8000-000000000073', 'area', '{ROOT}', NULL, 1, 'Root cascade', 'fixture', 'proposed', 'issuer', 'source', NULL, 'draft-r1', '{AT}', '{AT}'),
          ('01900000-0000-7000-8000-000000000074', 'area', '{AREA}', NULL, 0, 'Exact Area', 'fixture', 'proposed', 'issuer', 'source', NULL, 'draft-r1', '{AT}', '{AT}'),
          ('01900000-0000-7000-8000-000000000075', 'project', NULL, '{PROJECT}', 0, 'Project', 'fixture', 'proposed', 'issuer', 'source', NULL, 'draft-r1', '{AT}', '{AT}'),
-         ('01900000-0000-7000-8000-000000000076', 'workspace', NULL, NULL, 0, 'Upcoming', 'fixture', 'active', 'issuer', 'source', 'approval', 'r1', '{AT}', '{AT}');
+         ('01900000-0000-7000-8000-000000000076', 'workspace', NULL, NULL, 0, 'Upcoming', 'fixture', 'active', 'issuer', 'source', 'approval', 'r1', '{AT}', '{AT}'),
+         ('01900000-0000-7000-8000-000000000077', 'project', NULL, '{UNRELATED}', 0, 'Blank', '\u{200a}\u{3000}', 'proposed', 'issuer', 'source', NULL, 'draft-r1', '{AT}', '{AT}'),
+         ('01900000-0000-7000-8000-000000000078', 'project', NULL, '{UNRELATED}', 0, 'NUL', CONCAT('a', CHAR(0), 'b'), 'proposed', 'issuer', 'source', NULL, 'draft-r1', '{AT}', '{AT}'),
+         ('01900000-0000-7000-8000-000000000079', 'project', NULL, '{UNRELATED}', 0, 'Large', REPEAT('x', 65537), 'proposed', 'issuer', 'source', NULL, 'draft-r1', '{AT}', '{AT}');
          UPDATE directives SET valid_from = '2027-01-01' WHERE id = '01900000-0000-7000-8000-000000000076';
          INSERT INTO operation_receipts
              (request_id, kind, fingerprint, actor_ref, authorization_ref,
@@ -235,6 +238,12 @@ fn committed_scope_and_resume() {
         },
     ]
     .into_iter()
+    .chain(std::iter::repeat_n(
+        activation_receipt::DirectiveScope::Project {
+            id: UNRELATED.to_owned(),
+        },
+        3,
+    ))
     .enumerate()
     {
         use std::fmt::Write as _;
@@ -524,6 +533,28 @@ fn read_synthetic_snapshot() {
         directives::read_approved(&mut snapshot, &candidates[0], &first_activation, 128).unwrap(),
         "fixture"
     );
+    #[cfg(target_os = "linux")]
+    {
+        let other = resolve_scope(&mut snapshot, None, Some(UNRELATED), None).unwrap();
+        let candidates = directives::collect(&mut snapshot, &other, request.observed_at).unwrap();
+        for index in 4..=6 {
+            let (id, receipt) = approval_ids(index);
+            let candidate = candidates.iter().find(|d| d.id == id).unwrap();
+            let metadata = directives::validate_approved(&mut snapshot, candidate, &receipt);
+            let body =
+                directives::read_approved(&mut snapshot, candidate, &receipt, MAX_INLINE_BYTES);
+            if index == 6 {
+                metadata.unwrap();
+                assert!(matches!(body.unwrap_err().code, ErrorCode::ContextLimit));
+            } else {
+                assert!(matches!(
+                    metadata.unwrap_err().code,
+                    ErrorCode::InvalidRecord
+                ));
+                assert!(matches!(body.unwrap_err().code, ErrorCode::InvalidRecord));
+            }
+        }
+    }
     for (id, expected) in [
         (LATE_RECEIPT, ErrorCode::AuthorityUnverified),
         (INVALID_BASE_RECEIPT, ErrorCode::InvalidRecord),
@@ -865,7 +896,7 @@ fn activation_receipt_sql(
 }
 
 fn approval_ids(index: usize) -> (String, String) {
-    let directive_suffix = [1, 3, 4, 5][index];
+    let directive_suffix = [1, 3, 4, 5, 7, 8, 9][index];
     (
         format!("01900000-0000-7000-8000-00000000007{directive_suffix}"),
         format!("01900000-0000-7000-8000-00000000009{index}"),
@@ -1023,6 +1054,7 @@ fn assert_required_assembly(snapshot: &mut Snapshot, scope: &Scope) {
     #[cfg(target_os = "linux")]
     {
         inputs.list_handoffs = true;
+        inputs.budget = Some(1);
         inputs.artifacts = &[];
         inputs.request.invocation_id = "";
         inputs.activation_receipts = &wrong;

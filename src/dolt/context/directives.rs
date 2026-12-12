@@ -273,12 +273,11 @@ fn verify_activation(
     Ok(())
 }
 
-pub(super) fn read_approved(
+fn verify_provenance(
     snapshot: &mut Snapshot,
     candidate: &Candidate,
     request_id: &str,
-    remaining: usize,
-) -> Result<String, HiveError> {
+) -> Result<(), HiveError> {
     let receipt = lookup_activation_receipt(snapshot, candidate, request_id)?;
     verify_receipt(candidate, &receipt, &snapshot.workspace_id, request_id)?;
     let introduced_at = receipt_introduction(snapshot, request_id, &receipt)?;
@@ -286,7 +285,47 @@ pub(super) fn read_approved(
     let before = directive_version(snapshot, &candidate.id, &receipt.base_commit)?;
     let introduced = directive_version(snapshot, &candidate.id, &introduced_at)?;
     let observed = directive_version(snapshot, &candidate.id, &observed_at)?;
-    verify_activation(&before, &introduced, &observed, &candidate.revision)?;
+    verify_activation(&before, &introduced, &observed, &candidate.revision)
+}
+
+// Apply the same nonblank and NUL checks without fetching Directive bodies
+// during discovery. The verified activation digest covers the entire body.
+#[cfg(target_os = "linux")]
+pub(super) fn validate_approved(
+    snapshot: &mut Snapshot,
+    candidate: &Candidate,
+    request_id: &str,
+) -> Result<(), HiveError> {
+    verify_provenance(snapshot, candidate, request_id)?;
+    let rows: Vec<bool> = snapshot.exec_rows(
+        |commit| {
+            format!(
+                "SELECT body REGEXP ? AND NOT (body REGEXP ?)
+             FROM directives AS OF '{commit}' WHERE CAST(id AS BINARY) = ?
+               AND CAST(revision AS BINARY) = ? AND CAST(status AS BINARY) = 'active' LIMIT 2"
+            )
+        },
+        (
+            super::NON_WHITESPACE,
+            r"\x{0000}",
+            &candidate.id,
+            &candidate.revision,
+        ),
+    )?;
+    match rows.as_slice() {
+        [true] => Ok(()),
+        [false] => Err(invalid_record("An applicable Directive body is invalid.")),
+        _ => Err(workflow::unverified()),
+    }
+}
+
+pub(super) fn read_approved(
+    snapshot: &mut Snapshot,
+    candidate: &Candidate,
+    request_id: &str,
+    remaining: usize,
+) -> Result<String, HiveError> {
+    verify_provenance(snapshot, candidate, request_id)?;
     let rows: Vec<Option<String>> = snapshot.exec_rows(
         |commit| {
             format!(

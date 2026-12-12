@@ -100,7 +100,7 @@ pub(super) fn read_required(
 #[cfg(target_os = "linux")]
 pub(super) fn list_handoffs(
     snapshot: &mut Snapshot,
-    work: &Work,
+    issue: &super::SelectedIssue,
     actor: &str,
     cursor: Option<&str>,
     binding: &serde_json::Value,
@@ -108,6 +108,8 @@ pub(super) fn list_handoffs(
     use crate::dolt::{issue_transition::Claim, resource};
     use serde_json::json;
 
+    let work = super::collect_work_metadata(snapshot, issue)
+        .map_err(|error| error.context_limit_ref("issue", issue.id()))?;
     let stale = || {
         HiveError::new(
             ErrorCode::StaleCursor,
@@ -122,7 +124,7 @@ pub(super) fn list_handoffs(
         })
         .transpose()?
         .unwrap_or_default();
-    let page = artifact_candidates(snapshot, &work.issue.id, None, Some(offset))?;
+    let page = artifact_candidates(snapshot, issue.id(), None, Some(offset))?;
     if offset > 0 && page.items.is_empty() {
         return Err(stale());
     }
@@ -138,7 +140,7 @@ pub(super) fn list_handoffs(
         .map(|(id, revision)| json!({"kind": "artifact", "id": id, "revision": revision}))
         .collect();
     let claim_request_id = if work.claimed {
-        Claim::request_id(snapshot, &work.issue.area_id, &work.issue.id, actor)?
+        Claim::request_id(snapshot, issue.area_id(), issue.id(), actor)?
     } else {
         None
     };

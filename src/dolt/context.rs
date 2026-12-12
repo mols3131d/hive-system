@@ -227,10 +227,43 @@ fn collect_work(
     let Some(selected_issue) = &scope.issue else {
         return Ok(None);
     };
-    let (mut issue, claimed) = selected_issue.read_context_detail(snapshot, budget)?;
+    let mut issue = selected_issue.read_context_detail(snapshot, budget)?;
     let inline_bytes = issue.inline_bytes();
-    let (prerequisites, prerequisite_blocked) = load_prerequisites(snapshot, &issue)?;
-    if let Some(id) = &issue.parent_id {
+    let metadata = collect_work_metadata(snapshot, selected_issue)?;
+    if !metadata.parent_visible {
+        issue.parent_id = None;
+    }
+    // Closure author is unnecessary for resume.
+    issue.omit_closure_author();
+    Ok(Some(Work {
+        db_commit: snapshot.commit.clone(),
+        issue,
+        inline_bytes,
+        prerequisites: metadata.prerequisites,
+        prerequisite_blocked: metadata.prerequisite_blocked,
+        claimed: metadata.claimed,
+        archived_ancestry: scope.ancestry.iter().any(|area| area.archived),
+        handoff: metadata.handoff,
+    }))
+}
+
+struct WorkMetadata {
+    claimed: bool,
+    prerequisites: Vec<String>,
+    prerequisite_blocked: bool,
+    parent_visible: bool,
+    handoff: Option<UpdateRef>,
+}
+
+// Discovery and full Context validate the same committed record and links.
+fn collect_work_metadata(
+    snapshot: &mut Snapshot,
+    issue: &SelectedIssue,
+) -> Result<WorkMetadata, HiveError> {
+    let claimed = issue.validate_context(snapshot)?;
+    let (prerequisites, prerequisite_blocked) = load_prerequisites(snapshot, issue)?;
+    let mut parent_visible = false;
+    if let Some(id) = issue.parent_id() {
         let rows: Vec<(String,)> = snapshot.exec_rows(
             |commit| format!("SELECT area_id FROM issues AS OF '{commit}' WHERE id = ? AND CAST(id AS BINARY) = ? LIMIT 2"),
             (id, id),
@@ -245,30 +278,23 @@ fn collect_work(
                 "The selected Issue has an invalid parent Area.",
             ));
         }
-        if area != &issue.area_id {
-            issue.parent_id = None;
-        }
+        parent_visible = area == issue.area_id();
     }
-    let (handoff, _) = load_updates(snapshot, &issue.id, true, 0)?;
-    // Closure author is unnecessary for resume.
-    issue.omit_closure_author();
-    Ok(Some(Work {
-        db_commit: snapshot.commit.clone(),
-        issue,
-        inline_bytes,
+    let (handoff, _) = load_updates(snapshot, issue.id(), true, 0)?;
+    Ok(WorkMetadata {
+        claimed,
         prerequisites,
         prerequisite_blocked,
-        claimed,
-        archived_ancestry: scope.ancestry.iter().any(|area| area.archived),
+        parent_visible,
         handoff: handoff.into_iter().next(),
-    }))
+    })
 }
 
 type PrerequisiteRow = (String, Option<String>, Option<String>, Option<String>, bool);
 
 fn load_prerequisites(
     snapshot: &mut Snapshot,
-    issue: &IssueDetail,
+    issue: &SelectedIssue,
 ) -> Result<(Vec<String>, bool), HiveError> {
     let rows: Vec<PrerequisiteRow> = snapshot.exec_rows(
         |commit| {
@@ -290,11 +316,11 @@ fn load_prerequisites(
             NON_WHITESPACE,
             NON_WHITESPACE,
             NON_WHITESPACE,
-            &issue.id,
-            &issue.id,
+            issue.id(),
+            issue.id(),
         ),
     )?;
-    summarize_prerequisites(rows, &issue.id, &issue.area_id)
+    summarize_prerequisites(rows, issue.id(), issue.area_id())
 }
 
 fn summarize_prerequisites(

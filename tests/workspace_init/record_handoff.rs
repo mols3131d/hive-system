@@ -624,6 +624,90 @@ fn record_handoff_from_work_root_and_issue() {
 
 #[test]
 #[ignore = "requires pinned Dolt, the policy commit, Git, local TCP and Linux pidfds"]
+fn record_handoff_large_issue_keeps_discovery_separate_from_body_limits() {
+    let extra = format!(
+        "UPDATE issues SET title = 'Big issue', body = REPEAT('x', 65500),
+         acceptance_criteria = 'Validate' WHERE id = '{ISSUE}';"
+    );
+    fixture(&extra, |device, _, policy, _| {
+        let open = || Session::open(device, policy, "#1");
+        let session = open();
+        let shown = session.show();
+        assert_eq!(text(&shown["data"]["issue"]["body"]).len(), 65_500);
+        let claim = session.claim(text(&shown["data"]["issue"]["revision"]), ORIGINAL, 0);
+        let result = &claim["data"]["result"];
+        let note = session.note(
+            ORIGINAL,
+            text(&result["claim_id"]),
+            text(&result["issue_revision"]),
+            "handoff",
+            NEXT,
+            0,
+        );
+        for active in [true, false] {
+            let session = open();
+            let shown = session.show();
+            let found = session.context(COORDINATOR, &["--list-handoffs", "--budget", "65536"], 0);
+            let data = &found["data"];
+            assert_eq!(found["context"]["db_commit"], shown["context"]["db_commit"]);
+            assert_eq!(
+                data,
+                &json!({
+                    "note": {"kind":"issue_update", "id":note["data"]["result"]["note_id"],
+                             "revision":found["context"]["db_commit"]},
+                    "artifacts":[], "ambiguous":false, "omitted":0, "next_cursor":null,
+                    "claimed":active, "claim_request_id":data["claim_request_id"],
+                })
+            );
+            assert_eq!(data["claim_request_id"].is_string(), active);
+            assert_eq!(
+                session.context(COORDINATOR, &["--list-handoffs", "--budget", "1"], 0)["data"],
+                *data
+            );
+            let e = session.declaration(&found, &data["note"], "read_handoff_body");
+            let disclosure = session.with_evidence(json!({"version":1,"handoff":e}), |file| {
+                session.context(
+                    COORDINATOR,
+                    &[
+                        "--budget",
+                        "65536",
+                        "--invocation-id",
+                        text(&e["invocation_id"]),
+                        "--evidence-file",
+                        file,
+                    ],
+                    2,
+                )
+            });
+            let full = session.context(COORDINATOR, &["--budget", "65536"], 2);
+            for failure in [&full, &disclosure] {
+                assert_eq!(failure["error"]["code"], "CONTEXT_LIMIT");
+                assert_eq!(failure["error"]["details"]["kind"], "issue");
+            }
+            for reply in [&found, &full, &disclosure] {
+                for hidden in ["Big issue", "xxxxxxxx", "Validate", NEXT, ORIGINAL] {
+                    assert!(!reply.to_string().contains(hidden));
+                }
+            }
+            if active {
+                let current = session.current_claim(&found);
+                assert_eq!(current["holder_ref"], ORIGINAL);
+                session.release(
+                    text(&current["claim_id"]),
+                    text(&shown["data"]["issue"]["revision"]),
+                    true,
+                );
+            } else {
+                assert_eq!(shown["data"]["issue"]["status"], "todo");
+                assert!(shown["data"].get("claim_id").is_none());
+                assert!(data["claim_request_id"].is_null());
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, the policy commit, Git, local TCP and Linux pidfds"]
 fn record_handoff_requires_explicit_selection_across_pages() {
     use std::fmt::Write;
 
@@ -689,6 +773,11 @@ fn record_handoff_requires_explicit_selection_across_pages() {
         assert!(last["data"]["next_cursor"].is_null());
         assert_eq!(
             session.context("another-actor", &continuation, 5)["error"]["code"],
+            "STALE_CURSOR"
+        );
+        let changed_budget = [&continuation[..], &["--budget", "1"]].concat();
+        assert_eq!(
+            session.context(COORDINATOR, &changed_budget, 5)["error"]["code"],
             "STALE_CURSOR"
         );
         let refused = session.context(COORDINATOR, &[], 2);

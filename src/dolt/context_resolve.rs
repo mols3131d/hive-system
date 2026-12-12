@@ -227,7 +227,7 @@ fn resolve_workspace(
         .and_then(|root| read_role(&root, policy_revision, request.role))
         .map_err(DoltFailure::without_context)?;
     let context = json!({"policy_revision": policy_revision});
-    if policy.len() > request.budget {
+    if !request.list_handoffs && policy.len() > request.budget {
         return Err(DoltFailure::with_context(
             context,
             HiveError::new(
