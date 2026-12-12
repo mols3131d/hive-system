@@ -1641,16 +1641,12 @@ fn parse_dolt_artifact(
     let probe = recover_common(strict.clone()).mut_subcommand("artifact", |artifact| {
         artifact.mut_subcommands(|leaf| {
             if matches!(leaf.get_name(), "create" | "update") {
-                return extended_error_options(leaf).mut_args(|arg| match arg.get_id().as_str() {
-                    "area" | "if_match" | "kind" | "title" | "file" | "actor" | "request_id"
-                    | "evidence_file" | "database" | "workspace_id" | "port" => {
-                        recover_value(arg).required(false)
+                return write_error_options(leaf).mut_args(|arg| {
+                    if arg.get_id() == "id" {
+                        arg.num_args(0..=1)
+                    } else {
+                        arg
                     }
-                    "id" => arg
-                        .value_parser(OsStringValueParser::new())
-                        .required(false)
-                        .num_args(0..=1),
-                    _ => arg,
                 });
             }
             if !matches!(leaf.get_name(), "list" | "show") {
@@ -2391,6 +2387,28 @@ fn retry_conversation_failure(
     (command == format!("conversation {action}")).then_some(matches)
 }
 
+// Only recover output flags. Keep the strict parser's error even when a
+// malformed decision would normally require or conflict with other options.
+fn write_error_options(command: clap::Command) -> clap::Command {
+    use clap::builder::Resettable::Reset;
+    extended_error_options(command).mut_args(|arg| {
+        if (arg.get_long().is_some() || arg.is_positional())
+            && !matches!(
+                arg.get_id().as_str(),
+                "format" | "json" | "extended_help_probe"
+            )
+        {
+            arg.required(false)
+                .required_unless_present(Reset)
+                .requires(Reset)
+                .conflicts_with(Reset)
+                .value_parser(OsStringValueParser::new())
+        } else {
+            arg
+        }
+    })
+}
+
 fn retry_write_failure(
     cli: &clap::Command,
     args: &[OsString],
@@ -2409,32 +2427,14 @@ fn retry_write_failure(
     ) {
         return None;
     }
-    let recover_values = |command| {
-        extended_error_options(command).mut_args(|arg| {
-            if (arg.get_long().is_some() || arg.is_positional())
-                && !matches!(
-                    arg.get_id().as_str(),
-                    "format" | "json" | "extended_help_probe"
-                )
-            {
-                // A reviewable writer conditionally requires the decision file.
-                // Relax that too when recovering only the original output format.
-                arg.required(false)
-                    .required_unless_present(clap::builder::Resettable::Reset)
-                    .value_parser(OsStringValueParser::new())
-            } else {
-                arg
-            }
-        })
-    };
-    let retry = recover_values(cli.clone().disable_help_subcommand(true)).mut_subcommand(
+    let retry = write_error_options(cli.clone().disable_help_subcommand(true)).mut_subcommand(
         domain,
         |command| {
             extended_help_probe(command).mut_subcommands(|leaf| {
                 if !actions.contains(&leaf.get_name()) {
                     return leaf;
                 }
-                recover_values(leaf).arg(
+                write_error_options(leaf).arg(
                     Arg::new("write_error_extra_values")
                         .num_args(0..)
                         .action(ArgAction::Append)

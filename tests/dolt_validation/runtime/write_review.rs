@@ -2,6 +2,63 @@
 use super::*;
 use serde_json::json;
 
+fn trial_binary() -> PathBuf {
+    std::env::var_os("HIVE_RUNTIME_TEST_BIN")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_hive").into())
+        .into()
+}
+
+#[test]
+fn write_review_errors_preserve_output_flags_and_literal_values() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(trial_binary())
+            .env_clear()
+            .env("HOME", root.path())
+            .current_dir(root.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        output
+    };
+    for input in [
+        "area create --decision invalid",
+        "issue create --decision invalid",
+        "project create --decision invalid",
+        "artifact create --decision invalid --review-id id",
+        "artifact update id --request-id one --request-id two",
+        "issue cancel i --actor a --request-id r --if-match i=v --reason reason --preview",
+        "area create --name n --slug s --actor a --request-id r --preview --review-id stale",
+        "area create --name n --slug s --actor a --request-id r --evidence-file file --review-id stale --issuer-ref issuer",
+    ] {
+        let args = input.split_whitespace().collect::<Vec<_>>();
+        let early = run(&[&["--json"][..], &args].concat());
+        for flags in [&["--json"][..], &["--format", "json"]] {
+            let late = run(&[&args[..], flags].concat());
+            assert_eq!(early.stdout, late.stdout, "{input}");
+            assert!(early.stderr.is_empty() && late.stderr.is_empty(), "{input}");
+        }
+        let report: Value = serde_json::from_slice(&early.stdout).unwrap();
+        assert_eq!(report["command"], args[..2].join(" "));
+        assert_eq!(report["error"]["code"], "INVALID_ARGUMENT");
+    }
+    for domain in ["area", "project", "issue", "artifact"] {
+        let output = run(&[
+            domain,
+            "create",
+            "--decision",
+            "invalid",
+            "--review-id=--json",
+        ]);
+        assert!(
+            output.stdout.is_empty() && !output.stderr.is_empty(),
+            "{domain}"
+        );
+    }
+    assert!(fs::read_dir(root.path()).unwrap().next().is_none());
+}
+
 struct Trial {
     fixture: Fixture,
     binary: PathBuf,
@@ -23,9 +80,7 @@ impl Trial {
             .to_string();
         let trial = Self {
             fixture,
-            binary: std::env::var_os("HIVE_RUNTIME_TEST_BIN")
-                .unwrap_or_else(|| env!("CARGO_BIN_EXE_hive").into())
-                .into(),
+            binary: trial_binary(),
             state,
             port,
         };

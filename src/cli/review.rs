@@ -14,11 +14,24 @@ pub(crate) enum Decision {
 #[derive(Args, Default)]
 pub(crate) struct WriteReview {
     /// Existing workflow evidence file.
-    #[arg(long, required_unless_present_any = ["preview", "decision"], conflicts_with_all = ["preview", "decision"])]
+    #[arg(long, required_unless_present_any = ["preview", "decision"], conflicts_with_all = ["preview", "inline_decision"])]
     pub(crate) evidence_file: Option<PathBuf>,
     /// Inspect this exact request without granting, writing or recovering.
-    #[arg(long, conflicts_with = "decision")]
+    #[arg(long, conflicts_with = "inline_decision")]
     pub(crate) preview: bool,
+    #[command(flatten)]
+    pub(crate) inline: InlineDecision,
+}
+
+impl WriteReview {
+    pub(super) fn permits_agent(&self) -> bool {
+        self.inline.decision.is_none()
+    }
+}
+
+#[derive(Args, Default)]
+#[group(id = "inline_decision", multiple = true)]
+pub(crate) struct InlineDecision {
     /// Operator or trusted host only. Allow executes the reviewed request.
     #[arg(long, value_enum, requires = "review_id")]
     pub(crate) decision: Option<Decision>,
@@ -49,7 +62,7 @@ pub(crate) struct WriteReview {
 pub(super) fn file_only(command: clap::Command) -> clap::Command {
     let review = command
         .get_groups()
-        .find(|group| Some(group.get_id()) == WriteReview::group_id().as_ref())
+        .find(|group| Some(group.get_id()) == InlineDecision::group_id().as_ref())
         .expect("transition includes write review")
         .get_args()
         .cloned()
@@ -59,7 +72,10 @@ pub(super) fn file_only(command: clap::Command) -> clap::Command {
             arg.required(true)
                 .required_unless_present(clap::builder::Resettable::Reset)
         } else if review.contains(arg.get_id())
-            || matches!(arg.get_id().as_str(), "stop_source_ref" | "stopped_at")
+            || matches!(
+                arg.get_id().as_str(),
+                "preview" | "stop_source_ref" | "stopped_at"
+            )
         {
             arg.hide(true)
         } else {
@@ -70,7 +86,7 @@ pub(super) fn file_only(command: clap::Command) -> clap::Command {
 
 #[cfg(test)]
 mod tests {
-    use crate::cli::{ParseFailure, parse_args};
+    use crate::cli::{Format, ParseFailure, parse_args};
 
     #[test]
     fn only_trial_transitions_offer_inline_review() {
@@ -93,7 +109,52 @@ mod tests {
             let text = help.to_string();
             assert_eq!(text.contains("--preview"), supported, "{action}");
             assert_eq!(text.contains("--decision"), supported, "{action}");
+            assert_eq!(text.contains("--review-id"), supported, "{action}");
             assert!(text.contains("--evidence-file"));
+        }
+    }
+
+    #[test]
+    fn file_only_transitions_require_legacy_evidence_during_parse() {
+        for (action, fields) in [
+            ("cancel", "--reason reason"),
+            ("reopen", "--reason reason"),
+            (
+                "recover",
+                "--reason reason --holder h --claim c --stop-evidence s",
+            ),
+            ("submit-epic", "--file f --evidence e"),
+            (
+                "request-changes",
+                "--file f --submission s --approval approval",
+            ),
+        ] {
+            let parse = |mode| {
+                format!("hive issue {action} i --actor a --request-id r --if-match i=v {fields} {mode} --json")
+                    .split_whitespace()
+                    .map(Into::into)
+                    .collect()
+            };
+            assert!(
+                parse_args(parse("--evidence-file file")).is_ok(),
+                "{action}"
+            );
+            for mode in [
+                "--preview",
+                "--decision allow --review-id id",
+                "--evidence-file file --review-id id",
+            ] {
+                assert!(
+                    matches!(
+                        parse_args(parse(mode)),
+                        Err(ParseFailure::Invalid {
+                            format: Format::Json,
+                            ..
+                        })
+                    ),
+                    "{action} {mode}"
+                );
+            }
         }
     }
 }

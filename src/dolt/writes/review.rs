@@ -91,6 +91,7 @@ impl Request<'_> {
             });
         }
 
+        let input = &input.inline;
         if input.review_id.as_ref() != Some(&review_id)
             || input.decision != Some(ReviewDecision::Allow)
         {

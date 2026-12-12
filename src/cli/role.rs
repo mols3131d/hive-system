@@ -65,22 +65,18 @@ impl AgentRole {
             | Command::DoltArtifact(DoltArtifactCommand::List(_) | DoltArtifactCommand::Show(_)) => {
                 true
             }
-            Command::DoltArtifact(DoltArtifactCommand::Create(args)) => {
-                args.review.decision.is_none()
-            }
-            Command::DoltArtifact(DoltArtifactCommand::Update(args)) => {
-                args.review.decision.is_none()
-            }
+            Command::DoltArtifact(DoltArtifactCommand::Create(args)) => args.review.permits_agent(),
+            Command::DoltArtifact(DoltArtifactCommand::Update(args)) => args.review.permits_agent(),
             Command::ProjectWrite(ProjectWrite::Create(args)) => {
-                self.project_write() && args.review.decision.is_none()
+                self.project_write() && args.review.permits_agent()
             }
             Command::ProjectWrite(ProjectWrite::SetSlug(_)) => self.project_write(),
             Command::ProjectWrite(ProjectWrite::AddIssue(args)) => {
-                self.project_write() && self.issue_write() && args.review.decision.is_none()
+                self.project_write() && self.issue_write() && args.review.permits_agent()
             }
-            Command::IssueNote(args) => self.issue_write() && args.review.decision.is_none(),
-            Command::IssueCreate(args) => self.issue_write() && args.review.decision.is_none(),
-            Command::IssueUpdate(args) => self.issue_write() && args.review.decision.is_none(),
+            Command::IssueNote(args) => self.issue_write() && args.review.permits_agent(),
+            Command::IssueCreate(args) => self.issue_write() && args.review.permits_agent(),
+            Command::IssueUpdate(args) => self.issue_write() && args.review.permits_agent(),
             Command::IssueSelect(_)
             | Command::IssueClaim(_)
             | Command::IssueCancel(_)
@@ -93,7 +89,7 @@ impl AgentRole {
                 self.issue_write()
                     && command
                         .issue_transition_args()
-                        .is_some_and(|args| args.review.decision.is_none())
+                        .is_some_and(|args| args.review.permits_agent())
             }
             Command::IssueDependency(..) | Command::IssueParent(_) => self.issue_write(),
             Command::Upgrade { .. }
