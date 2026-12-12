@@ -33,6 +33,8 @@ pub(crate) struct ProjectCreateArgs {
     #[arg(long)]
     pub(crate) name: String,
     #[command(flatten)]
+    pub(crate) review: Box<super::WriteReview>,
+    #[command(flatten)]
     pub(crate) request: ProjectRequestArgs,
 }
 
@@ -49,6 +51,8 @@ pub(crate) struct ProjectAddIssueArgs {
     #[arg(long, required = true)]
     pub(crate) if_match: Vec<String>,
     #[command(flatten)]
+    pub(crate) review: Box<super::WriteReview>,
+    #[command(flatten)]
     pub(crate) request: ProjectRequestArgs,
 }
 
@@ -63,6 +67,9 @@ pub(crate) struct ProjectSetSlugArgs {
     /// Expected Project revision UUIDv7.
     #[arg(long)]
     pub(crate) if_match: String,
+    /// Current request-bound operator decision.
+    #[arg(long)]
+    pub(crate) evidence_file: PathBuf,
     #[command(flatten)]
     pub(crate) request: ProjectRequestArgs,
 }
@@ -73,9 +80,6 @@ pub(crate) struct ProjectRequestArgs {
     pub(crate) actor: String,
     #[arg(long)]
     pub(crate) request_id: String,
-    /// Current request-bound operator decision.
-    #[arg(long)]
-    pub(crate) evidence_file: PathBuf,
     #[command(flatten)]
     pub(crate) target: DoltTargetArgs,
 }

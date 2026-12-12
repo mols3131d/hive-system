@@ -1,6 +1,7 @@
 use std::path::Path;
 
 mod reconcile;
+mod write_review;
 
 use mysql::{Transaction, prelude::Queryable};
 use serde::{Deserialize, Serialize};
@@ -418,6 +419,7 @@ pub(in crate::dolt) struct Record {
     effect: Effect,
 }
 
+#[derive(Clone, Copy)]
 struct Request<'a> {
     operation: Operation,
     workspace: &'a str,
@@ -521,40 +523,48 @@ impl Request<'_> {
             return Err(workflow::unverified());
         }
         if let Some(stopped) = self.stopped {
-            let stop = &stopped.stop;
-            if stop.version != 1
-                || stop.workspace_id != self.workspace
-                || stop.issue_id != self.issue
-                || Some(stop.holder_ref.as_str()) != self.holder
-                || !is_uuid_v7(&stop.claim_id)
-                || ![&stop.holder_ref, &stop.source_ref, &stop.evidence_ref]
-                    .into_iter()
-                    .all(|value| workflow::valid_ref(value))
-                || self
-                    .result_evidence_ref
-                    .is_some_and(|value| !workflow::valid_ref(value) || value == stop.evidence_ref)
-                || !valid_sha256(&stopped.body_sha256)
-            {
-                return Err(workflow::unverified());
-            }
-            let observed =
-                workflow::parse_time(&stop.observed_at).ok_or_else(workflow::unverified)?;
-            if observed > now {
-                return Err(workflow::unverified());
-            }
+            let observed = self.verify_observation(stopped, now)?;
             match (self.operation, &evidence.recovery_review) {
                 (Operation::Recover, Some(review))
                     if review.reviewer_ref == evidence.issuer_ref
                         && workflow::parse_time(&review.reviewed_at)
                             .is_some_and(|time| observed <= time && time <= now) => {}
-                (Operation::Release | Operation::Submit, None) if self.actor == stop.holder_ref => {
-                }
+                (Operation::Release | Operation::Submit, None)
+                    if self.actor == stopped.stop.holder_ref => {}
                 _ => return Err(workflow::unverified()),
             }
         } else if evidence.recovery_review.is_some() {
             return Err(workflow::unverified());
         }
         Ok(())
+    }
+
+    fn verify_observation(
+        &self,
+        stopped: &Stopped,
+        now: OffsetDateTime,
+    ) -> Result<OffsetDateTime, HiveError> {
+        let stop = &stopped.stop;
+        if stop.version != 1
+            || stop.workspace_id != self.workspace
+            || stop.issue_id != self.issue
+            || Some(stop.holder_ref.as_str()) != self.holder
+            || !is_uuid_v7(&stop.claim_id)
+            || ![&stop.holder_ref, &stop.source_ref, &stop.evidence_ref]
+                .into_iter()
+                .all(|value| workflow::valid_ref(value))
+            || self
+                .result_evidence_ref
+                .is_some_and(|value| !workflow::valid_ref(value) || value == stop.evidence_ref)
+            || !valid_sha256(&stopped.body_sha256)
+        {
+            return Err(workflow::unverified());
+        }
+        let observed = workflow::parse_time(&stop.observed_at).ok_or_else(workflow::unverified)?;
+        if observed > now {
+            return Err(workflow::unverified());
+        }
+        Ok(observed)
     }
 }
 
@@ -608,9 +618,7 @@ pub(super) fn dispatch(
         Command::IssueSubmit(args) => submit(selection, args),
         Command::IssueSubmitEpic(args) => submit_epic(selection, args),
         Command::IssueRequestChanges(args) => review(selection, args, None),
-        Command::IssueAccept(args) => {
-            review(selection, &args.review, Some(&args.ack_cancelled_child))
-        }
+        Command::IssueAccept(args) => review(selection, &args.review, Some(args)),
         _ => unreachable!("Issue transition command"),
     }
 }
@@ -633,6 +641,7 @@ enum Input<'a> {
         body: String,
         binding: ReviewBinding,
         approval: &'a str,
+        acceptance: Option<&'a crate::cli::IssueAcceptArgs>,
     },
 }
 
@@ -658,9 +667,9 @@ fn submit_epic(
 fn review(
     selection: Selection<'_>,
     args: &IssueReviewArgs,
-    acknowledged: Option<&[String]>,
+    acceptance: Option<&crate::cli::IssueAcceptArgs>,
 ) -> Result<DoltSuccess, HiveError> {
-    let operation = if acknowledged.is_some() {
+    let operation = if acceptance.is_some() {
         Operation::Accept
     } else {
         Operation::RequestChanges
@@ -671,7 +680,9 @@ fn review(
         ));
     }
     let body = read_body(&args.file, operation.body_limit())?;
-    let mut cancelled_child_ids = acknowledged.unwrap_or_default().to_vec();
+    let mut cancelled_child_ids = acceptance
+        .map(|args| args.ack_cancelled_child.clone())
+        .unwrap_or_default();
     cancelled_child_ids.sort_unstable();
     let binding = ReviewBinding {
         submission_id: args.submission.clone(),
@@ -692,6 +703,7 @@ fn review(
             body,
             binding,
             approval: &args.approval,
+            acceptance,
         },
     )
 }
@@ -810,7 +822,16 @@ fn execute(
         .filter(|(issue, rev)| *issue == args.issue && valid_revision(rev))
         .map(|(_, rev)| rev)
         .ok_or_else(|| invalid("Supply one Issue revision as --if-match ISSUE=REV."))?;
-    let decision: Decision<Evidence> = writes::read_decision(&args.evidence_file)?;
+    // A file can also supply the observation needed to normalize a stopped
+    // request. Read it exactly once, before deriving the fingerprint.
+    let decision: Option<Decision<Evidence>> = args
+        .review
+        .evidence_file
+        .as_deref()
+        .map(writes::read_decision)
+        .transpose()?;
+    let mut acceptance = None;
+    let mut required_approval = None;
     let mut stopped = None;
     let mut result_evidence_ref = None;
     let mut epic = None;
@@ -829,16 +850,21 @@ fn execute(
                     "Supply an exact Claim UUIDv7 and a valid stop evidence reference.",
                 ));
             }
-            let stop = decision
-                .evidence
-                .stop
-                .as_ref()
-                .filter(|stop| {
-                    stop.evidence_ref == args.stop_evidence && stop.claim_id == args.claim
-                })
-                .ok_or_else(workflow::unverified)?;
+            let stop = if let Some(decision) = &decision {
+                decision
+                    .evidence
+                    .stop
+                    .as_ref()
+                    .filter(|stop| {
+                        stop.evidence_ref == args.stop_evidence && stop.claim_id == args.claim
+                    })
+                    .ok_or_else(workflow::unverified)?
+                    .clone()
+            } else {
+                write_review::observation(workspace.workspace_id(), args)?
+            };
             stopped = Some(Stopped {
-                stop: stop.clone(),
+                stop,
                 body_sha256: digest(input.body.as_bytes()),
             });
             result_evidence_ref = input.result_evidence_ref;
@@ -855,10 +881,10 @@ fn execute(
             body,
             binding,
             approval,
+            acceptance: reviewed,
         } => {
-            if decision.evidence.authorization_ref != approval {
-                return Err(workflow::unverified());
-            }
+            acceptance = reviewed;
+            required_approval = Some(approval);
             review = Some(binding);
             body
         }
@@ -878,14 +904,27 @@ fn execute(
         review: review.as_ref(),
         reason_sha256: reason_sha256.as_deref(),
     };
-    let transition = Transition {
-        area_source,
-        fingerprint: request.fingerprint(),
-        request,
-        decision,
-        body,
+    let fingerprint = request.fingerprint();
+    let execute = |fingerprint, decision: Decision<Evidence>| {
+        if required_approval.is_some_and(|approval| approval != decision.evidence.authorization_ref)
+        {
+            return Err(workflow::unverified());
+        }
+        let transition = Transition {
+            area_source,
+            fingerprint,
+            request,
+            decision,
+            body,
+        };
+        writes::execute(workspace, target, &transition)
     };
-    writes::execute(workspace, target, &transition)
+    if let Some(decision) = decision {
+        return execute(fingerprint, decision);
+    }
+    request
+        .for_review(fingerprint, acceptance)?
+        .run(workspace, target, &args.review, execute)
 }
 
 impl Transition<'_> {

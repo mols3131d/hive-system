@@ -265,20 +265,48 @@ pub(in crate::dolt) fn write_resolved(
         area,
         expected,
     };
-    let create = Create {
-        args,
-        scope,
-        fingerprint: scope.fingerprint(&args.kind, &args.title, &digest(body.as_bytes())),
-        body,
-        authorization: match args.delegation_source.as_deref() {
-            Some(source) => Authorization::Delegated {
-                reference: read_delegation(&args.evidence_file)?,
+    let body_sha256 = digest(body.as_bytes());
+    let fingerprint = scope.fingerprint(&args.kind, &args.title, &body_sha256);
+    let execute = |fingerprint, authorization| {
+        let create = Create {
+            args,
+            scope,
+            fingerprint,
+            body,
+            authorization,
+        };
+        writes::execute(workspace, target, &create)
+    };
+    if let Some(source) = args.delegation_source.as_deref() {
+        let path = args
+            .review
+            .evidence_file
+            .as_deref()
+            .ok_or_else(workflow::unverified)?;
+        return execute(
+            fingerprint,
+            Authorization::Delegated {
+                reference: read_delegation(path)?,
                 source,
             },
-            None => Authorization::Reviewed(Box::new(writes::read_decision(&args.evidence_file)?)),
+        );
+    }
+    writes::review::Request {
+        kind: Kind::ArtifactCreate,
+        actor: &args.actor,
+        request_id: &args.request_id,
+        fingerprint,
+        scope: json!({"area_id": area, "expected_area_revision": expected}),
+        content: json!({"kind": args.kind, "title": args.title, "body_sha256": body_sha256}),
+        effect: if area.is_some() {
+            "Create one Artifact, link it directly to the Area and advance the Area revision."
+        } else {
+            "Create one standalone Artifact."
         },
-    };
-    writes::execute(workspace, target, &create)
+    }
+    .run(workspace, target, &args.review, |fingerprint, decision| {
+        execute(fingerprint, Authorization::Reviewed(Box::new(decision)))
+    })
 }
 
 impl Mutation for Create<'_> {
@@ -642,7 +670,10 @@ mod tests {
             file: scratch.path().join("artifact.md"),
             actor: scope.actor.into(),
             request_id: "01900000-0000-7000-8000-000000000003".into(),
-            evidence_file: scratch.path().join("reference.json"),
+            review: Box::new(crate::cli::WriteReview {
+                evidence_file: Some(scratch.path().join("reference.json")),
+                ..Default::default()
+            }),
             delegation_source: Some(source.clone()),
             target: Default::default(),
         };

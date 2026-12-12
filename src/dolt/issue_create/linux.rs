@@ -173,26 +173,34 @@ pub(in crate::dolt) fn write_resolved(
             String::from_utf8(bytes).map_err(|_| invalid("The Issue body must be UTF-8."))
         })
         .transpose()?;
-    let fingerprint = fingerprint(
-        workspace.workspace_id(),
-        area,
-        &args.actor,
-        &args.kind,
-        &args.title,
-        body.as_deref()
-            .map(|text| digest(text.as_bytes()))
-            .as_deref(),
-    );
-    let decision = writes::read_decision(&args.evidence_file)?;
-    let create = Create {
-        args,
-        area,
-        workspace: workspace.workspace_id(),
-        body,
-        fingerprint,
-        decision,
-    };
-    writes::execute(workspace, target, &create)
+    let body_sha256 = body.as_deref().map(|text| digest(text.as_bytes()));
+    writes::review::Request {
+        kind: Kind::Create,
+        actor: &args.actor,
+        request_id: &args.request_id,
+        fingerprint: fingerprint(
+            workspace.workspace_id(),
+            area,
+            &args.actor,
+            &args.kind,
+            &args.title,
+            body_sha256.as_deref(),
+        ),
+        scope: json!({"area_id": area}),
+        content: json!({"type": args.kind, "title": args.title, "body_sha256": body_sha256}),
+        effect: "Allocate one Issue number and create a backlog Issue in the selected Area.",
+    }
+    .run(workspace, target, &args.review, |fingerprint, decision| {
+        let create = Create {
+            args,
+            area,
+            workspace: workspace.workspace_id(),
+            body,
+            fingerprint,
+            decision,
+        };
+        writes::execute(workspace, target, &create)
+    })
 }
 
 fn fingerprint(

@@ -1,5 +1,6 @@
 mod conversation;
 mod project;
+mod review;
 mod role;
 
 use std::ffi::OsString;
@@ -19,6 +20,9 @@ pub(crate) use conversation::{ConversationImportArgs, ConversationListArgs};
 #[cfg(target_os = "linux")]
 pub(crate) use project::ProjectAddIssueArgs;
 pub(crate) use project::{ProjectRead, ProjectWrite};
+#[cfg(target_os = "linux")]
+pub(crate) use review::Decision as ReviewDecision;
+pub(crate) use review::WriteReview;
 pub(crate) use role::AgentRole;
 
 pub(crate) struct Invocation {
@@ -385,11 +389,10 @@ pub(crate) struct ArtifactCreateArgs {
     pub(crate) actor: String,
     #[arg(long)]
     pub(crate) request_id: String,
-    /// Request-bound operator decision, or a saved reference with --delegation-source.
-    #[arg(long)]
-    pub(crate) evidence_file: PathBuf,
-    /// Operator-selected local file holding the current direct-Area delegation.
-    #[arg(long)]
+    #[command(flatten)]
+    pub(crate) review: Box<WriteReview>,
+    /// Current direct-Area delegation. Requires its saved --evidence-file reference.
+    #[arg(long, requires = "evidence_file", conflicts_with_all = ["preview", "decision"])]
     pub(crate) delegation_source: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) target: DoltTargetArgs,
@@ -413,9 +416,8 @@ pub(crate) struct ArtifactUpdateArgs {
     pub(crate) actor: String,
     #[arg(long)]
     pub(crate) request_id: String,
-    /// Current request-bound operator decision.
-    #[arg(long)]
-    pub(crate) evidence_file: PathBuf,
+    #[command(flatten)]
+    pub(crate) review: Box<WriteReview>,
     #[command(flatten)]
     pub(crate) target: DoltTargetArgs,
 }
@@ -693,9 +695,8 @@ pub(crate) struct AreaCreateArgs {
     pub(crate) actor: String,
     #[arg(long)]
     pub(crate) request_id: String,
-    /// Current request-bound operator decision.
-    #[arg(long)]
-    pub(crate) evidence_file: PathBuf,
+    #[command(flatten)]
+    pub(crate) review: Box<WriteReview>,
     #[command(flatten)]
     pub(crate) target: DoltTargetArgs,
 }
@@ -834,9 +835,8 @@ pub(crate) struct IssueNoteArgs {
     /// UTF-8 Issue note file.
     #[arg(long)]
     pub(crate) file: PathBuf,
-    /// Fresh, request-bound operator decision file.
-    #[arg(long)]
-    pub(crate) evidence_file: PathBuf,
+    #[command(flatten)]
+    pub(crate) review: Box<WriteReview>,
     #[command(flatten)]
     pub(crate) target: DoltTargetArgs,
 }
@@ -861,9 +861,8 @@ pub(crate) struct IssueCreateArgs {
     /// Optional UTF-8 Issue body file.
     #[arg(long)]
     pub(crate) file: Option<PathBuf>,
-    /// Fresh, request-bound operator decision file.
-    #[arg(long)]
-    pub(crate) evidence_file: PathBuf,
+    #[command(flatten)]
+    pub(crate) review: Box<WriteReview>,
     #[command(flatten)]
     pub(crate) target: DoltTargetArgs,
 }
@@ -899,9 +898,8 @@ pub(crate) struct IssueUpdateArgs {
     pub(crate) if_match: String,
     #[arg(long)]
     pub(crate) request_id: String,
-    /// Fresh, request-bound operator decision file.
-    #[arg(long)]
-    pub(crate) evidence_file: PathBuf,
+    #[command(flatten)]
+    pub(crate) review: Box<WriteReview>,
     #[command(flatten)]
     pub(crate) target: DoltTargetArgs,
 }
@@ -922,9 +920,8 @@ pub(crate) struct IssueTransitionArgs {
     /// Exact request UUID.
     #[arg(long)]
     pub(crate) request_id: String,
-    /// Current request-bound operator decision file.
-    #[arg(long)]
-    pub(crate) evidence_file: PathBuf,
+    #[command(flatten)]
+    pub(crate) review: Box<WriteReview>,
     #[command(flatten)]
     pub(crate) target: DoltTargetArgs,
 }
@@ -1019,9 +1016,15 @@ pub(crate) struct IssueStopArgs {
     /// Exact current Claim UUIDv7.
     #[arg(long)]
     pub(crate) claim: String,
-    /// Reference selecting the stop attestation in the decision file.
+    /// Reference selecting the stop attestation.
     #[arg(long)]
     pub(crate) stop_evidence: String,
+    /// Source establishing the exact execution stopped (release or submit).
+    #[arg(long, conflicts_with = "evidence_file", requires = "stopped_at")]
+    pub(crate) stop_source_ref: Option<String>,
+    /// Actual RFC 3339 stop observation (release or submit).
+    #[arg(long, conflicts_with = "evidence_file", requires = "stop_source_ref")]
+    pub(crate) stopped_at: Option<String>,
 }
 
 #[derive(Args)]
@@ -1064,7 +1067,7 @@ pub(crate) struct IssueReviewArgs {
     /// Exact current submission transition UUIDv7.
     #[arg(long)]
     pub(crate) submission: String,
-    /// Authorization reference in the reviewed decision file.
+    /// Authorization reference in the reviewed decision.
     #[arg(long)]
     pub(crate) approval: String,
     /// UTF-8 Markdown review outcome.
@@ -1076,6 +1079,12 @@ pub(crate) struct IssueReviewArgs {
 pub(crate) struct IssueAcceptArgs {
     #[command(flatten)]
     pub(crate) review: IssueReviewArgs,
+    /// Independent reviewer of this submission. Must match actor and issuer.
+    #[arg(long, conflicts_with = "evidence_file", requires = "reviewed_at")]
+    pub(crate) reviewer_ref: Option<String>,
+    /// Actual RFC 3339 time of the independent review.
+    #[arg(long, conflicts_with = "evidence_file", requires = "reviewer_ref")]
+    pub(crate) reviewed_at: Option<String>,
     /// Exact cancelled immediate child acknowledged in this scope change. Repeat for each.
     #[arg(long)]
     pub(crate) ack_cancelled_child: Vec<String>,
@@ -1191,6 +1200,7 @@ fn command_tree() -> clap::Command {
         .subcommand_required(true)
         .mut_subcommands(add_leaf_options),
     )
+    .mut_subcommands(review::configure)
 }
 fn issue_commands(cli: clap::Command) -> clap::Command {
     cli.mut_subcommand("issue", |issue| {
@@ -1531,6 +1541,13 @@ pub(crate) fn parse_args(args: Vec<std::ffi::OsString>) -> Result<Invocation, Pa
                     .command
             }
         };
+        if command
+            .issue_transition_args()
+            .is_some_and(|args| args.review.evidence_file.is_none())
+            && review::inline_command(&matches).is_none()
+        {
+            return Err("This Issue transition requires --evidence-file.");
+        }
         command.validate(&common)?;
         Ok((common, command, role::resolve(&matches)?))
     };
@@ -1629,16 +1646,12 @@ fn parse_dolt_artifact(
     let probe = recover_common(strict.clone()).mut_subcommand("artifact", |artifact| {
         artifact.mut_subcommands(|leaf| {
             if matches!(leaf.get_name(), "create" | "update") {
-                return extended_error_options(leaf).mut_args(|arg| match arg.get_id().as_str() {
-                    "area" | "if_match" | "kind" | "title" | "file" | "actor" | "request_id"
-                    | "evidence_file" | "database" | "workspace_id" | "port" => {
-                        recover_value(arg).required(false)
+                return write_error_options(leaf).mut_args(|arg| {
+                    if arg.get_id() == "id" {
+                        arg.num_args(0..=1)
+                    } else {
+                        arg
                     }
-                    "id" => arg
-                        .value_parser(OsStringValueParser::new())
-                        .required(false)
-                        .num_args(0..=1),
-                    _ => arg,
                 });
             }
             if !matches!(leaf.get_name(), "list" | "show") {
@@ -1692,8 +1705,15 @@ fn parse_dolt_artifact(
                     .mut_subcommand("list", |list| list.mut_arg("extra", |arg| arg.last(true)))
                     .mut_subcommand("show", |show| show.mut_arg("id", |arg| arg.num_args(0..=1)))
             });
-            let matches =
-                recover_unknown_long(&retry, args, &partial, &error, "artifact").unwrap_or(partial);
+            let matches = retry_write_failure(
+                &strict,
+                args,
+                error.kind(),
+                "artifact",
+                &["create", "update"],
+            )
+            .or_else(|| recover_unknown_long(&retry, args, &partial, &error, "artifact"))
+            .unwrap_or(partial);
             (matches, Some(error.kind()))
         }
         Err(_) => return None,
@@ -2379,6 +2399,28 @@ fn retry_conversation_failure(
     (command == format!("conversation {action}")).then_some(matches)
 }
 
+// Only recover output flags. Keep the strict parser's error even when a
+// malformed decision would normally require or conflict with other options.
+fn write_error_options(command: clap::Command) -> clap::Command {
+    use clap::builder::Resettable::Reset;
+    extended_error_options(command).mut_args(|arg| {
+        if (arg.get_long().is_some() || arg.is_positional())
+            && !matches!(
+                arg.get_id().as_str(),
+                "format" | "json" | "extended_help_probe"
+            )
+        {
+            arg.required(false)
+                .required_unless_present(Reset)
+                .requires(Reset)
+                .conflicts_with(Reset)
+                .value_parser(OsStringValueParser::new())
+        } else {
+            arg
+        }
+    })
+}
+
 fn retry_write_failure(
     cli: &clap::Command,
     args: &[OsString],
@@ -2397,28 +2439,14 @@ fn retry_write_failure(
     ) {
         return None;
     }
-    let recover_values = |command| {
-        extended_error_options(command).mut_args(|arg| {
-            if (arg.get_long().is_some() || arg.is_positional())
-                && !matches!(
-                    arg.get_id().as_str(),
-                    "format" | "json" | "extended_help_probe"
-                )
-            {
-                arg.required(false).value_parser(OsStringValueParser::new())
-            } else {
-                arg
-            }
-        })
-    };
-    let retry = recover_values(cli.clone().disable_help_subcommand(true)).mut_subcommand(
+    let retry = write_error_options(cli.clone().disable_help_subcommand(true)).mut_subcommand(
         domain,
         |command| {
             extended_help_probe(command).mut_subcommands(|leaf| {
                 if !actions.contains(&leaf.get_name()) {
                     return leaf;
                 }
-                recover_values(leaf).arg(
+                write_error_options(leaf).arg(
                     Arg::new("write_error_extra_values")
                         .num_args(0..)
                         .action(ArgAction::Append)
@@ -2428,7 +2456,24 @@ fn retry_write_failure(
             })
         },
     );
-    let matches = retry.try_get_matches_from(args).ok()?;
+    let matches = match retry.clone().try_get_matches_from(args) {
+        Ok(matches) => matches,
+        Err(error) if error.kind() == ErrorKind::UnknownArgument => {
+            // A malformed review can also include unknown switches. Use the
+            // same bounded replay as transitions on this output-only parser.
+            let partial = retry
+                .clone()
+                .ignore_errors(true)
+                .try_get_matches_from(args)
+                .ok()?;
+            let (matched_domain, action) = review::inline_command(&partial)?;
+            if matched_domain != domain || !actions.contains(&action) {
+                return None;
+            }
+            replay_unknown_options(&retry, args, &error, (domain, action), true, false)?
+        }
+        Err(_) => return None,
+    };
     let (command, _) = matched_leaf(cli, &matches)?;
     let (actual_domain, action) = command.split_once(' ')?;
     (actual_domain == domain && actions.contains(&action)).then_some(matches)

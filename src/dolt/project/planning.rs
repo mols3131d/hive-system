@@ -170,16 +170,43 @@ pub(in crate::dolt) fn write_resolved(
     if !is_uuid(&args.request_id) || !workflow::valid_ref(&args.actor) {
         return Err(invalid("Supply a request UUID and an actor reference."));
     }
-    let intent = match command {
-        ProjectWrite::Create(args) => {
-            if !valid_title(&args.name) {
+    let workspace_id = workspace.workspace_id();
+    let execute = |intent, fingerprint, decision| {
+        let mutation = Planning {
+            workspace: workspace_id,
+            actor: &args.actor,
+            request: &args.request_id,
+            fingerprint,
+            intent,
+            decision,
+        };
+        writes::execute(workspace, target, &mutation)
+    };
+    match command {
+        ProjectWrite::Create(create) => {
+            if !valid_title(&create.name) {
                 return Err(invalid(
                     "Supply a nonblank Project name of up to 255 characters without control characters.",
                 ));
             }
-            Intent::Create(&args.name)
+            let intent = Intent::Create(&create.name);
+            writes::review::Request {
+                kind: intent.kind(),
+                actor: &args.actor,
+                request_id: &args.request_id,
+                fingerprint: intent.fingerprint(workspace_id, &args.actor),
+                scope: json!({"membership": null}),
+                content: json!({"name": create.name}),
+                effect: "Create one active Project without a slug or Issue membership.",
+            }
+            .run(
+                workspace,
+                target,
+                &create.review,
+                |fingerprint, decision| execute(intent, fingerprint, decision),
+            )
         }
-        ProjectWrite::AddIssue(args) => return add_issue::write(workspace, target, args),
+        ProjectWrite::AddIssue(args) => add_issue::write(workspace, target, args),
         ProjectWrite::SetSlug(args) => {
             let assignment = SlugAssignment {
                 project_id: args.project_id.clone(),
@@ -191,19 +218,15 @@ pub(in crate::dolt) fn write_resolved(
                     "Supply an exact Project UUIDv7, its expected revision UUIDv7, and a lowercase kebab-case slug of up to 100 characters.",
                 ));
             }
-            Intent::SetSlug(assignment)
+            let intent = Intent::SetSlug(assignment);
+            let fingerprint = intent.fingerprint(workspace_id, &args.request.actor);
+            execute(
+                intent,
+                fingerprint,
+                writes::read_decision(&args.evidence_file)?,
+            )
         }
-    };
-    let workspace_id = workspace.workspace_id();
-    let mutation = Planning {
-        workspace: workspace_id,
-        actor: &args.actor,
-        request: &args.request_id,
-        fingerprint: intent.fingerprint(workspace_id, &args.actor),
-        intent,
-        decision: writes::read_decision(&args.evidence_file)?,
-    };
-    writes::execute(workspace, target, &mutation)
+    }
 }
 
 impl Mutation for Planning<'_> {

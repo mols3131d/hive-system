@@ -30,6 +30,8 @@ mod issue_transition;
 mod issue_update;
 #[path = "runtime/project_planning.rs"]
 mod project_planning;
+#[path = "runtime/write_review.rs"]
+mod write_review;
 
 pub(super) type Receipt = (
     String,

@@ -1,5 +1,7 @@
 //! Exclusive publication and same-launch reconciliation for typed Dolt writes.
 
+pub(super) mod review;
+
 use std::path::Path;
 
 use mysql::{Transaction, TxOpts, prelude::Queryable};

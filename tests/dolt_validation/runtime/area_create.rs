@@ -117,6 +117,11 @@ fn area_create_guards_root_and_child_and_recovers() {
                     if_match = format!("{parent}={revision}");
                     args.extend(["--parent", parent, "--if-match", &if_match]);
                 }
+                if exit == 0 {
+                    // A valid file must never silently override an inline binding.
+                    let mixed = [&args[..], &["--review-id", "stale"]].concat();
+                    assert_eq!(run(&mixed, 2)["error"]["code"], "INVALID_ARGUMENT");
+                }
                 let report = run(&args, exit);
                 assert_eq!(report["command"], "area create");
                 report

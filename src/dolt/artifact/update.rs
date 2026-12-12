@@ -163,14 +163,28 @@ pub(in crate::dolt) fn write_resolved(
         actor: &args.actor,
         expected,
     };
-    let update = Update {
-        fingerprint: scope.fingerprint(&digest(body.as_bytes())),
-        scope,
-        request: &args.request_id,
-        body,
-        decision: writes::read_decision(&args.evidence_file)?,
-    };
-    writes::execute(workspace, target, &update)
+    let body_sha256 = digest(body.as_bytes());
+    writes::review::Request {
+        kind: Kind::ArtifactUpdate,
+        actor: &args.actor,
+        request_id: &args.request_id,
+        fingerprint: scope.fingerprint(&body_sha256),
+        scope: json!({
+            "area_id": area, "artifact_id": args.id, "expected_artifact_revision": expected,
+        }),
+        content: json!({"body_sha256": body_sha256}),
+        effect: "Replace the Artifact body and advance its revision without changing links.",
+    }
+    .run(workspace, target, &args.review, |fingerprint, decision| {
+        let update = Update {
+            fingerprint,
+            scope,
+            request: &args.request_id,
+            body,
+            decision,
+        };
+        writes::execute(workspace, target, &update)
+    })
 }
 
 impl Mutation for Update<'_> {

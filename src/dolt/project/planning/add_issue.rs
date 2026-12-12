@@ -106,15 +106,26 @@ pub(super) fn write(
     }
     let request = &args.request;
     let workspace_id = workspace.workspace_id();
-    let mutation = AddIssue {
-        workspace: workspace_id,
+    writes::review::Request {
+        kind: Kind::ProjectAddIssue,
         actor: &request.actor,
-        request: &request.request_id,
+        request_id: &request.request_id,
         fingerprint: scope.fingerprint(workspace_id, &request.actor),
-        scope,
-        decision: writes::read_decision(&request.evidence_file)?,
-    };
-    writes::execute(workspace, target, &mutation)
+        scope: json!({"membership": scope}),
+        content: json!({}),
+        effect: "Add one direct membership and advance both Project and Issue revisions.",
+    }
+    .run(workspace, target, &args.review, |fingerprint, decision| {
+        let mutation = AddIssue {
+            workspace: workspace_id,
+            actor: &request.actor,
+            request: &request.request_id,
+            fingerprint,
+            scope,
+            decision,
+        };
+        writes::execute(workspace, target, &mutation)
+    })
 }
 
 impl Mutation for AddIssue<'_> {

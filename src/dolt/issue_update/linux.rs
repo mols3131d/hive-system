@@ -242,19 +242,23 @@ pub(in crate::dolt) fn write_resolved(
     if values.iter().all(Value::is_null) {
         return Err(invalid("Supply at least one Issue edit."));
     }
-    let fingerprint = scope.fingerprint(expected, &values);
-    let decision = writes::read_decision(&args.evidence_file)?;
-    let update = Update {
-        scope,
-        expected,
-        args,
-        body,
-        acceptance,
-        values,
-        fingerprint,
-        decision,
-    };
-    writes::execute(workspace, target, &update)
+    let [title, body_sha256, acceptance_sha256, priority, hold_edit] = &values;
+    writes::review::Request {
+        kind: Kind::Update,
+        actor: scope.actor,
+        request_id: &args.request_id,
+        fingerprint: scope.fingerprint(expected, &values),
+        scope: json!({"area_id": area, "issue_id": args.issue, "expected_issue_revision": expected}),
+        content: json!({
+            "title": title, "body_sha256": body_sha256, "acceptance_sha256": acceptance_sha256,
+            "priority": priority, "hold_edit": hold_edit,
+        }),
+        effect: "Update specified fields and advance the Issue revision. Null keeps a field. A hold edit of [null] clears it.",
+    }
+    .run(workspace, target, &args.review, |fingerprint, decision| {
+        let update = Update { scope, expected, args, body, acceptance, values, fingerprint, decision };
+        writes::execute(workspace, target, &update)
+    })
 }
 
 fn read_file(path: Option<&Path>, limit: usize) -> Result<Option<String>, HiveError> {
