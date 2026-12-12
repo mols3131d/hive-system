@@ -11,6 +11,7 @@ import {
   acquireLock,
   canonical,
   equal,
+  hash,
   info,
   names,
   privateDir,
@@ -25,7 +26,14 @@ import {
   writeJson,
 } from "../src/sandbox/sandbox.ts";
 
-import { checkedOutput, requireOrder, written } from "./handoff-evidence.ts";
+import {
+  checkedOutput,
+  checkIssue,
+  phaseEvidence,
+  readPhase,
+  requireOrder,
+  written,
+} from "./handoff-evidence.ts";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -76,21 +84,22 @@ const qa = new Sandbox(path, "handoff", phase);
 const log = qa.log ?? assert.fail("Missing named evidence.");
 const overlord = ["--agent", "--agent-role", "overlord"];
 const drone = ["--agent"];
+const scopeArgs = [
+  "config",
+  "show",
+  "--scope",
+  "work-root",
+  "--verify-runtime",
+];
 
-async function call(
-  step: string,
-  args: string[],
-  expected: 0 | 2 | 6 | 7 = 0,
-): Promise<Product> {
-  const [exit, out] = await qa.invoke(
-    step,
-    [qa.hive, "--json", "--work-root", qa.work, ...args],
-    qa.work,
-  );
-  assert.equal(exit, expected, step);
-  const reply = JSON.parse(out.toString());
-  assert.equal(reply.ok, exit === 0);
-  if (exit === 0)
+type Exit = 0 | 2 | 6 | 7;
+
+function checkReply(reply: Product, args: string[], expected: Exit) {
+  const index = args[0] !== "--agent" ? 0 : args[1] === "--agent-role" ? 3 : 1;
+  assert.equal(reply.schema_version, 2);
+  assert.equal(reply.command, args.slice(index, index + 2).join(" "));
+  assert.equal(reply.ok, expected === 0);
+  if (expected === 0)
     assert.equal(
       reply.context?.workspace_id ?? reply.data.workspace_id,
       qa.meta.workspace_id,
@@ -101,11 +110,41 @@ async function call(
       6: "UNAUTHORIZED",
       7: "AUTHORITY_UNVERIFIED",
     };
-    assert.ok(expected !== 0);
     assert.equal(reply.error.code, errors[expected]);
     assert.ok(!("data" in reply));
   }
   return reply;
+}
+
+async function call(
+  step: string,
+  args: string[],
+  expected: Exit = 0,
+): Promise<Product> {
+  const [exit, out] = await qa.invoke(
+    step,
+    [qa.hive, "--json", "--work-root", qa.work, ...args],
+    qa.work,
+  );
+  assert.equal(exit, expected, step);
+  return checkReply(JSON.parse(out.toString()), args, expected);
+}
+
+// Replay only the original files. Never run a write or mint a declaration
+// when verifying a completed phase.
+function original(
+  dir: string,
+  step: string,
+  args: string[],
+  expected: Exit = 0,
+) {
+  const { command, exit, out } = checkedOutput(dir, step, []);
+  assert.equal(command.cwd, qa.work);
+  assert.ok(
+    equal(command.argv, [qa.hive, "--json", "--work-root", qa.work, ...args]),
+  );
+  assert.equal(exit, `${expected}\n`);
+  return checkReply(out, args, expected);
 }
 
 async function start() {
@@ -302,7 +341,7 @@ async function record(issue: Product) {
     "--scope",
     `area:${area}`,
   ]);
-  assert.equal(reviewed.data.artifact.body, body);
+  assert.ok(reviewed.data.artifact.body === body);
   const next = `Compare the totals for batch ${randomUUID()} against the reviewed count.`;
   for (const [kind, text] of [
     ["progress", "Collected the sample."],
@@ -379,8 +418,16 @@ async function cleanHead(dir: string) {
   return git("rev-parse", "HEAD");
 }
 
-async function inspect(issue: Product, scope: Product, assets: string) {
-  const resume = phase === "resume";
+async function inspect(
+  issue: Product,
+  scope: Product,
+  assets: string,
+  replay?: { dir: string; resume: boolean },
+) {
+  const resume = replay?.resume ?? phase === "resume";
+  const dir = replay?.dir ?? log;
+  const resolve = (step: string, args: string[], expected: Exit = 0) =>
+    replay ? original(dir, step, args, expected) : call(step, args, expected);
   const actor = resume ? "replacement" : "coordinator";
   const role = resume ? "drone" : "overlord";
   const args = [
@@ -409,7 +456,7 @@ async function inspect(issue: Product, scope: Product, assets: string) {
       project_id: scope.project_id,
     });
   };
-  const found = await call("candidates", [...args, "--list-handoffs"]);
+  const found = await resolve("candidates", [...args, "--list-handoffs"]);
   match(found);
   assert.equal(found.data.claimed, false);
   assert.equal(found.data.ambiguous, false);
@@ -420,27 +467,30 @@ async function inspect(issue: Product, scope: Product, assets: string) {
   if (resume) {
     assert.equal(record.kind, "issue_update");
     assert.equal(record.revision, scope.dolt_commit);
-    await call("missing-declaration", args, 7);
-    const invocation = randomUUID();
-    const file = join(log, "disclosure.json");
-    writeJson(file, {
+    await resolve("missing-declaration", args, 7);
+    const file = join(dir, "disclosure.json");
+    const saved = replay ? readJson(file).handoff : undefined;
+    const invocation = replay ? uuid(saved.invocation_id) : randomUUID();
+    const handoff = {
       version: 1,
-      handoff: {
-        version: 1,
-        workspace_id: scope.workspace_id,
-        area_id: issue.area_id,
-        issue_id: issue.id,
-        actor_ref: actor,
-        invocation_id: invocation,
-        db_commit: scope.dolt_commit,
-        operations: ["read_handoff_body"],
-        record,
-        ...provenance(),
-      },
-    });
+      workspace_id: scope.workspace_id,
+      area_id: issue.area_id,
+      issue_id: issue.id,
+      actor_ref: actor,
+      invocation_id: invocation,
+      db_commit: scope.dolt_commit,
+      operations: ["read_handoff_body"],
+      record,
+    };
+    if (replay) {
+      for (const [key, value] of Object.entries(handoff))
+        assert.ok(equal(saved[key], value));
+    } else {
+      writeJson(file, { version: 1, handoff: { ...handoff, ...provenance() } });
+    }
     args.push("--invocation-id", invocation, "--evidence-file", file);
   } else assert.equal(record, null);
-  const result = await call("context", args);
+  const result = await resolve("context", args);
   match(result);
   const section = (key: string) =>
     result.data.sections.find((item: Product) => item.section === key)?.content;
@@ -448,8 +498,7 @@ async function inspect(issue: Product, scope: Product, assets: string) {
   assert.equal(section("identity").role.revision, scope.policy_revision);
   assert.deepEqual(section("directives"), []);
   assert.equal(section("project").id, scope.project_id);
-  assert.equal(section("issue").record.id, issue.id);
-  assert.equal(section("issue").record.revision, issue.revision);
+  assert.ok(equal(section("issue").record, issue));
   assert.equal(section("issue").claimed, false);
   const handoff = section("handoff");
   if (resume) {
@@ -458,7 +507,7 @@ async function inspect(issue: Product, scope: Product, assets: string) {
     assert.equal(handoff.revision, record.revision);
     const batch = uuid(handoff.body.match(/batch ([a-f0-9-]+)/)?.[1]);
     for (const step of ["candidates", "missing-declaration"])
-      checkedOutput(log, step, [batch]);
+      checkedOutput(dir, step, [batch]);
   } else assert.equal(handoff, undefined);
   return {
     workspace_id: scope.workspace_id,
@@ -483,15 +532,7 @@ async function run() {
   });
   qa.validatePaths();
   await qa.verifyScope(qa.reader());
-  const scope = (
-    await call("scope", [
-      "config",
-      "show",
-      "--scope",
-      "work-root",
-      "--verify-runtime",
-    ])
-  ).data;
+  const scope = (await call("scope", scopeArgs)).data;
   assert.equal(await cleanHead(policy), scope.policy_revision);
   const assets = await cleanHead(join(qa.workspace, "assets"));
   const ready = await call("ready", ["issue", "ready"]);
@@ -500,17 +541,20 @@ async function run() {
   if (selected) assert.equal(issueId, selected);
   const shown = await call("assigned", ["issue", "show", issueId]);
   const issue = shown.data.issue;
-  assert.equal(issue.id, issueId);
-  assert.equal(issue.area_id, scope.area_id);
+  checkIssue(shown, {
+    workspace_id: qa.meta.workspace_id,
+    db_commit: scope.dolt_commit,
+    issue_id: issueId,
+    area_id: qa.fixture.area,
+    project_id: qa.fixture.project,
+    revision: ready.data.items[0].revision,
+  });
   assert.equal(issue.title, "QA sample issue");
-  assert.equal(issue.status, "todo");
-  assert.equal(shown.data.claim_id, undefined);
-  assert.equal(shown.context.db_commit, scope.dolt_commit);
   if (phase === "record") {
     assert.deepEqual(shown.data.updates, { items: [], truncated: false });
     return record(issue);
   }
-  if (phase === "verify") return verify(issue);
+  if (phase === "verify") return verify(issue, scope, assets);
   const before = await snapshot();
   assert.equal(before.committed.dolt_commit, scope.dolt_commit);
   const brief = await inspect(issue, scope, assets);
@@ -520,7 +564,9 @@ async function run() {
 
 try {
   const result = await run();
-  writeJson(join(log, "result.json"), { host: "unverified", ...result });
+  const proof =
+    phase === "verify" ? undefined : phaseEvidence(log, phase, qa.index).proof;
+  writeJson(join(log, "result.json"), { host: "unverified", ...result, proof });
   console.log(
     JSON.stringify(
       {
@@ -531,15 +577,18 @@ try {
       2,
     ),
   );
-} catch (error) {
+} catch {
   writeJson(join(log, "failure.json"), { phase, exit: 1 });
-  throw error;
+  // Parser and assertion errors can contain private record bodies.
+  if (phase === "verify")
+    throw new Error("Handoff evidence could not be verified.");
+  throw new Error(`Handoff ${phase} failed. Inspect the private evidence.`);
 } finally {
   unlock();
 }
 
 // This checks the actual Hive processes. It cannot tell who invoked the bridge.
-async function verify(issue: Product) {
+async function verify(issue: Product, scope: Product, assets: string) {
   const root = qa.evidence ?? assert.fail();
   const logs = (command: string) =>
     names(root)
@@ -548,35 +597,137 @@ async function verify(issue: Product) {
   function phaseLog(command: string) {
     const paths = logs(command);
     assert.equal(paths.length, 1, `Expected one ${command} phase`);
-    return paths[0];
+    return readPhase(paths[0], command);
   }
-  const result = (command: string) => join(phaseLog(command), "result.json");
-  const start = readJson(result("start")).brief;
-  const { artifact, next, revision, body } = readJson(result("record"));
-  const { brief, before } = readJson(result("resume"));
+  const initial = phaseLog("start");
+  const record = phaseLog("record");
+  const resume = phaseLog("resume");
+  const { artifact, next, revision, body } = record.result;
+  const { before } = resume.result;
+  const show = ["issue", "show", issue.id];
+  async function replay({ dir, result }: typeof initial, resume: boolean) {
+    const selected = original(dir, "scope", scopeArgs).data;
+    for (const key of [
+      "workspace_id",
+      "workspace_root",
+      "work_root",
+      "area_id",
+      "project_id",
+      "policy_revision",
+    ])
+      assert.equal(selected[key], scope[key]);
+    const shown = original(dir, "assigned", show);
+    const brief = await inspect(shown.data.issue, selected, assets, {
+      dir,
+      resume,
+    });
+    checkIssue(shown, brief);
+    assert.ok(equal(brief, result.brief));
+    assert.equal(brief.db_commit, result.before.committed.dolt_commit);
+    return brief;
+  }
+  const start = await replay(initial, false);
+  const brief = await replay(resume, true);
+  checkIssue(original(record.dir, "assigned", show), start);
+  checkIssue(original(record.dir, "released", show), brief);
+  assert.equal(brief.db_commit, scope.dolt_commit);
+  assert.equal(brief.revision, issue.revision);
+  assert.equal(brief.issue_id, issue.id);
+  assert.equal(start.issue_id, issue.id);
+  assert.equal(start.area_id, issue.area_id);
+  assert.equal(brief.area_id, issue.area_id);
+  assert.equal(brief.revision, revision);
+  assert.notEqual(start.db_commit, brief.db_commit);
+  const note = names(record.dir).filter((name) =>
+    /^\d+-handoff\.md$/.test(name),
+  );
+  assert.equal(note.length, 1);
+  const step = `note-${note[0].split("-")[0]}`;
+  const handoff = fs.readFileSync(canonical(join(record.dir, note[0])), "utf8");
+  assert.ok(
+    handoff === brief.handoff &&
+      handoff === `${next} Reviewed report ${artifact}.`,
+  );
+  const created = checkedOutput(record.dir, "report", []).out.data.result;
+  const review = original(record.dir, "review", [
+    ...overlord,
+    "artifact",
+    "show",
+    artifact,
+    "--scope",
+    `area:${issue.area_id}`,
+  ]).data.artifact;
+  assert.equal(created.artifact_id, artifact);
+  assert.equal(review.id, artifact);
+  assert.ok(
+    review.body === body &&
+      hash(body) ===
+        checkedOutput(record.dir, "report-preview", []).out.data.request.content
+          .body_sha256,
+  );
+  const preview = checkedOutput(record.dir, `${step}-preview`, []).out.data
+    .request;
+  assert.equal(preview.content.kind, "handoff");
+  assert.equal(preview.content.body_sha256, hash(handoff));
+  const saved = checkedOutput(record.dir, step, []).out.data;
+  assert.equal(saved.request_id, preview.binding.request_id);
+  assert.equal(saved.result.issue_id, issue.id);
+  assert.equal(
+    saved.result.note_id,
+    checkedOutput(resume.dir, "candidates", []).out.data.note.id,
+  );
+  assert.equal(
+    checkedOutput(record.dir, "release", []).out.data.confirmed_commit,
+    brief.db_commit,
+  );
   const hidden = [
     uuid(next.match(/batch ([a-f0-9-]+)/)?.[1]),
     uuid(body.match(/Sample ([a-f0-9-]+)/)?.[1]),
   ];
   for (const step of ["ready", "assigned", "candidates", "missing-declaration"])
-    checkedOutput(phaseLog("resume"), step, hidden);
-  assert.equal(brief.handoff, `${next} Reviewed report ${artifact}.`);
-  assert.equal(issue.revision, revision);
-  assert.equal(brief.revision, revision);
-  assert.notEqual(start.db_commit, brief.db_commit);
+    checkedOutput(resume.dir, step, hidden);
   const calls = logs("hive")
-    .map((dir) => checkedOutput(dir, "agent-hive", hidden))
+    .map((dir) => {
+      const commands = names(dir).filter((name) =>
+        name.endsWith(".command.json"),
+      );
+      assert.ok(
+        equal(commands, [
+          "01-config-verify.command.json",
+          "02-agent-hive.command.json",
+        ]),
+      );
+      assert.ok(!info(join(dir, "failure.json")));
+      const selected = original(dir, "config-verify", [
+        ...scopeArgs,
+        ...qa.target().map(String),
+      ]).data;
+      const call = checkedOutput(dir, "agent-hive", hidden);
+      assert.equal(selected.dolt_commit, call.out.context.db_commit);
+      assert.equal(selected.scope, "work-root");
+      assert.equal(selected.policy_revision, scope.policy_revision);
+      assert.equal(selected.work_root, qa.work);
+      assert.equal(selected.workspace_root, qa.workspace);
+      assert.equal(selected.area_id, issue.area_id);
+      assert.equal(selected.project_id, brief.project_id);
+      return { ...call, first: written(join(dir, "01-config-verify.exit")) };
+    })
     .sort((a, b) => Number(a.written - b.written));
   assert.equal(calls.length, 3);
   requireOrder(
-    written(result("start")),
+    initial.end,
+    calls[0].first,
     calls[0].written,
-    written(result("record")),
-    written(result("resume")),
+    record.first,
+    record.end,
+    resume.first,
+    resume.end,
+    calls[1].first,
     calls[1].written,
+    calls[2].first,
     calls[2].written,
   );
-  function observed(role: string[], args: string[], exit: number) {
+  function observed(role: string[], args: string[], exit: 0 | 6) {
     const expected = [
       qa.hive,
       "--json",
@@ -595,21 +746,14 @@ async function verify(issue: Product) {
       "Incorrect agent command or order.",
     );
     assert.equal(call.exit, `${exit}\n`);
-    assert.equal(call.out.ok, exit === 0);
-    assert.equal(call.out.command, args.slice(0, 2).join(" "));
+    checkReply(call.out, args, exit);
     return call;
   }
   for (const [role, context] of [
     [overlord, start],
     [drone, brief],
   ] as const) {
-    const { out } = observed(role, ["issue", "show", issue.id], 0);
-    assert.equal(out.context.workspace_id, qa.meta.workspace_id);
-    assert.equal(out.context.db_commit, context.db_commit);
-    assert.equal(out.data.issue.id, issue.id);
-    assert.equal(out.data.issue.area_id, context.area_id);
-    assert.equal(out.data.issue.revision, context.revision);
-    assert.equal(out.data.claim_id, undefined);
+    checkIssue(observed(role, show, 0).out, context);
   }
   const denied = observed(
     drone,

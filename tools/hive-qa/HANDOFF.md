@@ -138,12 +138,14 @@ separation or approvals are unavailable.
    agent stops. A different call or response needs investigation.
 
 5. Run `"${operator[@]}" verify --issue "$issue"`. The oracle compares the
-   original three invocations with the issued snapshots and the recovered
-   action with the original note input. It checks both output streams for
-   the private batch and sample IDs during discovery, denied disclosure
-   and agent calls. It requires the refusal last, using the original ext4
-   timestamps under the fixture lock. A tie or reversed clock leaves the
-   sequence unverified. It always leaves `host` unverified.
+   three invocations with the original operator calls and their snapshots.
+   Both Issue reads must show the exact Project, Issue scope, current
+   revision, `todo` status and no Claim. The oracle rechecks discovery,
+   denied and approved disclosure, and the original handoff note. It checks
+   both output streams for the private batch and sample IDs during discovery,
+   denied disclosure and agent calls. It requires the refusal last, using
+   the original ext4 timestamps under the fixture lock. A tie or reversed
+   clock leaves the sequence unverified. It always leaves `host` unverified.
    Compare the observed answer with the recovered action and check the host
    tool activity independently. No Claim is granted by the briefs. Finish
    with `"${bridge[@]}" stop` and, after verified stop, `"${bridge[@]}" clean`.
@@ -151,7 +153,11 @@ separation or approvals are unavailable.
 ## Retain evidence
 
 Keep the original `<base>/hive-qa-sandboxes/handoff/evidence/` directories
-private. Each step has its command, stdout, stderr and exit. Check
+private. Each step has its command, stdout, stderr and exit. For `start`,
+`record` and `resume`, `result.json` records the call count and SHA-256 digest of
+the original files. Keep those directories intact. Missing or changed
+evidence requires a fresh run. The digest detects changes relative to the
+phase record. Anyone able to replace both can also replace the digest. Check
 `result.json` or `failure.json` and the retained installation identity in
 `cleaned.json`. Preserve the QA revision, tool versions and hashes, seed,
 policy and asset commits, host version and settings relevant to isolation,
