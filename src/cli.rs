@@ -70,7 +70,7 @@ struct CommonArgs {
     /// Select the Hive workspace.
     #[arg(long, value_name = "PATH")]
     workspace: Vec<PathBuf>,
-    /// Select the work root for configuration, draft, Artifact, or ordinary Issue commands.
+    /// Select the enclosing work root for configuration, drafts and other supported commands.
     #[arg(long, value_name = "PATH")]
     work_root: Vec<PathBuf>,
     /// Select a Project.
