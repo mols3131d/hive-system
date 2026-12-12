@@ -1044,7 +1044,7 @@ pub(super) fn encode(value: &impl Serialize, kind: Kind) -> Result<String, HiveE
         )
     })
 }
-fn require_clean(db: &mut impl Queryable, base: &str) -> Result<(), HiveError> {
+pub(super) fn require_clean(db: &mut impl Queryable, base: &str) -> Result<(), HiveError> {
     let status: Option<(String, String, bool)> = db
         .query_first(
             "SELECT ACTIVE_BRANCH(), DOLT_HASHOF('HEAD'), EXISTS(SELECT 1 FROM dolt_status)",

@@ -135,6 +135,26 @@ fn dispatch(invocation: Invocation) -> ExitCode {
             WorkspaceAction::Doctor { target, endpoint } => {
                 workspace_doctor::observe(&invocation.common, target.as_deref(), endpoint)
             }
+            WorkspaceAction::Readiness(args) => {
+                #[cfg(target_os = "linux")]
+                return match dolt::readiness::observe(&invocation.common, args) {
+                    Ok(data) => output::success(format, name, None, &data),
+                    Err(failure) => {
+                        output::failure(format, Some(name), failure.context.as_ref(), failure.error)
+                    }
+                };
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let _ = args;
+                    (
+                        format,
+                        Err(HiveError::new(
+                            ErrorCode::NotImplemented,
+                            "Workspace readiness requires the owned Linux runtime.",
+                        )),
+                    )
+                }
+            }
             WorkspaceAction::Runtime(WorkspaceCommand::Status(target)) => {
                 workspace_status::observe(&invocation.common, target)
             }

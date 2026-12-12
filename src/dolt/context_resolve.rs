@@ -239,59 +239,27 @@ fn resolve_workspace(
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        use super::context_evidence::{EvidenceFile, Selection};
+        use super::context_evidence::EvidenceFile;
 
         let evidence = request
             .evidence_file
             .map(EvidenceFile::read)
             .transpose()
             .map_err(|error| DoltFailure::with_context(context.clone(), error))?;
-        let selection = Selection {
-            workspace_id: workspace.workspace_id(),
-            actor_ref: request.actor_ref,
-            bot_id: request.bot_id,
-            invocation_id: request.invocation_id,
-            issue: request.issue,
-            area: request.area,
-            artifacts: request.artifacts,
-        };
+        let selection = request.selection(workspace);
         if let Some(file) = &evidence {
             file.preflight(&selection)
                 .map_err(|error| DoltFailure::with_context(context.clone(), error))?;
         }
         #[cfg(target_os = "linux")]
         if let Some(asset_commit) = request.asset_commit {
-            use super::context::{SnapshotInputs, resolve_snapshot};
-
             return crate::workspace_runtime::with_owned_snapshot(workspace, target, |snapshot| {
-                // Capture freshness only after the runtime lock, ownership
-                // checks and authenticated snapshot acquisition have succeeded.
-                let observed_at = observe_time()?;
-                let checked = evidence
-                    .as_ref()
-                    .map(|file| file.validate(&selection, observed_at))
-                    .transpose()?
-                    .unwrap_or_default();
-                resolve_snapshot(
+                request.resolve_at(
                     snapshot,
-                    &workspace.root,
+                    workspace,
                     asset_commit,
-                    &SnapshotInputs {
-                        area: request.area,
-                        project: request.project,
-                        issue: request.issue,
-                        list_handoffs: request.list_handoffs,
-                        actor_ref: request.actor_ref,
-                        bot_id: request.bot_id,
-                        invocation_id: request.invocation_id.unwrap_or_default(),
-                        role: request.role,
-                        policy_revision,
-                        role_body: &policy,
-                        budget: request.budget,
-                        cursor: request.cursor,
-                        observed_at,
-                        evidence: checked,
-                    },
+                    &policy,
+                    evidence.as_ref(),
                 )
             })
             .map_err(|error| DoltFailure::with_context(context, error));
@@ -314,6 +282,104 @@ fn resolve_workspace(
             "Current context requires verified pairing of the workspace DB endpoint and asset commit.",
         ),
     ))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl ValidatedRequest<'_> {
+    fn selection<'a>(
+        &'a self,
+        workspace: &'a crate::workspace_config::Candidate,
+    ) -> super::context_evidence::Selection<'a> {
+        super::context_evidence::Selection {
+            workspace_id: workspace.workspace_id(),
+            actor_ref: self.actor_ref,
+            bot_id: self.bot_id,
+            invocation_id: self.invocation_id,
+            issue: self.issue,
+            area: self.area,
+            artifacts: self.artifacts,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn resolve_at(
+        &self,
+        snapshot: &mut super::Snapshot,
+        workspace: &crate::workspace_config::Candidate,
+        asset_commit: &str,
+        policy: &str,
+        evidence: Option<&super::context_evidence::EvidenceFile>,
+    ) -> Result<DoltSuccess, HiveError> {
+        // Freshness is checked under the runtime lock on the authenticated snapshot.
+        let observed_at = observe_time()?;
+        let checked = evidence
+            .map(|file| file.validate(&self.selection(workspace), observed_at))
+            .transpose()?
+            .unwrap_or_default();
+        super::context::resolve_snapshot(
+            snapshot,
+            &workspace.root,
+            asset_commit,
+            &super::context::SnapshotInputs {
+                area: self.area,
+                project: self.project,
+                issue: self.issue,
+                list_handoffs: self.list_handoffs,
+                actor_ref: self.actor_ref,
+                bot_id: self.bot_id,
+                invocation_id: self.invocation_id.unwrap_or_default(),
+                role: self.role,
+                policy_revision: workspace.policy_revision(),
+                role_body: policy,
+                budget: self.budget,
+                cursor: self.cursor,
+                observed_at,
+                evidence: checked,
+            },
+        )
+    }
+}
+
+/// Use only the existing reference discovery path. It checks exact membership,
+/// the Role, optional Queen, pinned assets and applicable Directive receipts.
+/// No invocation or body selection is supplied or returned.
+#[cfg(target_os = "linux")]
+pub(super) fn verify_references(
+    snapshot: &mut super::Snapshot,
+    workspace: &crate::workspace_config::Candidate,
+    common: &CommonOptions,
+    args: &crate::cli::ReadinessArgs,
+) -> Result<(), HiveError> {
+    let context = ContextResolveArgs {
+        policy_root: Some(args.policy_root.clone()),
+        actor: Some(args.actor.clone()),
+        role: Some(args.role),
+        bot: args.bot.clone(),
+        area: Some(args.area.clone()),
+        issue: Some(args.issue.clone()),
+        asset_commit: Some(args.asset_commit.clone()),
+        list_handoffs: true,
+        evidence_file: args.evidence_file.clone(),
+        ..Default::default()
+    };
+    let request = validate_request(common, &context)?;
+    let policy = read_role(
+        request.policy_root,
+        workspace.policy_revision(),
+        request.role,
+    )?;
+    let evidence = request
+        .evidence_file
+        .map(super::context_evidence::EvidenceFile::read)
+        .transpose()?;
+    request.resolve_at(
+        snapshot,
+        workspace,
+        &args.asset_commit,
+        &policy,
+        evidence.as_ref(),
+    )?;
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

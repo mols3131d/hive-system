@@ -116,6 +116,11 @@ impl SelectedIssue {
         &self.meta.0
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn is_todo(&self) -> bool {
+        self.meta.5 == "todo"
+    }
+
     pub(super) fn area_id(&self) -> &str {
         &self.meta.2
     }
