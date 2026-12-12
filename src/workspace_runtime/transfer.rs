@@ -193,7 +193,7 @@ struct Locked {
 }
 
 impl Locked {
-    fn open(id: &str) -> Result<Self, HiveError> {
+    fn observe(id: &str) -> Result<Self, HiveError> {
         let state = lookup_state(id, None)?.ok_or_else(refused)?;
         require_private_dir(&state)?;
         require_local_filesystem(&state)?;
@@ -206,6 +206,11 @@ impl Locked {
             record,
         };
         locked.check(id)?;
+        Ok(locked)
+    }
+
+    fn open(id: &str) -> Result<Self, HiveError> {
+        let locked = Self::observe(id)?;
         // A killed update can only leave uncommitted bytes at this private
         // name. Never interpret them as intent or as authority.
         if let Some(staged) = locked.state.open_regular(OsStr::new(STAGED))? {
@@ -565,6 +570,15 @@ pub(crate) fn incoming(
         return Err(refused());
     }
     locked.replace(id, Access::Incoming(copy), next)
+}
+
+/// Recover the received preview without granting authority or inspecting a
+/// potentially changed target. Both acceptance and activation revalidate it.
+pub(crate) fn incoming_pins(id: &str, expected: &str) -> Result<Pins, HiveError> {
+    match Locked::observe(id)?.expect(expected)? {
+        Access::Incoming(copy) => Ok(copy.pins.clone()),
+        _ => Err(refused()),
+    }
 }
 
 pub(crate) fn reopen(root: &Path, expected: &str, next: &str) -> Result<(), HiveError> {

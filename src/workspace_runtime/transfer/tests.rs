@@ -175,6 +175,8 @@ fn frozen_restart_and_return() {
         assert!(reopen(&root, OFFERED, ACTIVATED).is_err());
         let dirty = target.join("assets/untracked");
         fs::write(&dirty, b"changed").unwrap();
+        assert_eq!(incoming_pins(id, RECEIVED).unwrap(), pins);
+        assert!(incoming_pins(id, OFFERED).is_err());
         assert!(advance(id, RECEIVED, ACCEPTING).is_err());
         fs::remove_file(&dirty).unwrap();
         advance(id, RECEIVED, ACCEPTING).unwrap();
@@ -184,6 +186,7 @@ fn frozen_restart_and_return() {
         fs::remove_file(&dirty).unwrap();
         activate(&target, ACCEPTING, ACTIVATED).unwrap();
         assert!(activate(&target, ACCEPTING, ACTIVATED).is_err());
+        assert!(incoming_pins(id, ACTIVATED).is_err());
         blocked(&root);
         assert_eq!(preview(&target, true).unwrap(), pins);
     });
