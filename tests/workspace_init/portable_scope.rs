@@ -943,6 +943,8 @@ fn portable_scope_installed_worktree_and_inactive_restore() {
     assert!(!b_root.join(".local").exists());
 }
 
+#[path = "first_ready.rs"]
+mod first_ready;
 #[path = "project_slug.rs"]
 mod project_slug;
 #[path = "record_handoff.rs"]

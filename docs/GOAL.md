@@ -8,6 +8,12 @@ Hive is an agent-native, user-owned personal work management system. It enables 
 
 Dolt v2 is the adopted MVP development baseline, reconciled with the product identity, role, authority, and continuity decisions in [#34](https://github.com/mols3131d/hive-system/issues/34).
 
+## Collaboration through records
+
+People and agents can inspect, review and hand off personal work through Hive Artifacts and other durable records of progress, results and evidence. They can do this even if the agents never communicate directly or share host chat transcripts. See [#132](https://github.com/mols3131d/hive-system/issues/132) for Drone reporting to an Overlord and the CLI access rules.
+
+The orchestrator and agent development environment (ADE) coordinate execution and direct agent communication under user and team instructions. Hive context leaves those instructions intact, including any host requirement to communicate directly.
+
 ## Outcomes
 
 - Own the individual's personal work records, direction, artifacts, reports, decisions, verification evidence, and handoffs while minimizing human operational and cognitive overhead.
@@ -23,7 +29,7 @@ Dolt v2 is the adopted MVP development baseline, reconciled with the product ide
 - Keep Hive records and harness assets outside external projects by default. Using Hive to manage personal work must not require a project to adopt Hive, install its tooling, or change its repository.
 - Use one authoritative local Dolt database per workspace for structured collaboration records and their revision history, with Git-tracked Markdown for `SOUL.md`. Give each Issue one owning Area in a recursive hierarchy, allow purpose-based Projects across Areas, and confirm Issue number allocation and exclusive Claims against the selected workspace authority.
 - Minimize repeated parameters through explicit configuration and optional local bindings. Reuse existing per-repository Git identity and authentication for Git assets.
-- Deliver an independent Rust CLI and Hive Skill for repeatable, safe workspace operations, using host-native orchestration rather than a competing orchestration engine.
+- Provide an independent Rust CLI that people and agents can use directly for repeatable, safe workspace operations with host-native orchestration.
 - Separate reusable system software and policies from user collaboration data. Use synthetic fixtures; no private workspace contents or history belong in the public system.
 
 ## Non-goals
