@@ -136,19 +136,17 @@ async function main(argv: string[]): Promise<number> {
             diagnostics,
           );
           if (diagnostics) {
-            const { diagnosticSummary } = await import(
-              "./src/platform/diagnostics.ts"
-            );
-            const step = String(sandbox.index).padStart(2, "0");
             try {
+              const { diagnosticSummary } = await import(
+                "./src/platform/diagnostics.ts"
+              );
+              const step = String(sandbox.index).padStart(2, "0");
               writeJson(join(log, "diagnostics.json"), {
                 stderr: `${step}-agent-hive.stderr`,
                 ...diagnosticSummary(stderr),
               });
             } catch {
-              console.error(
-                "Diagnostic summary unavailable. Inspect the original evidence.",
-              );
+              // A missing summary must preserve both streams and the Hive exit.
             }
           }
           process.stdout.write(stdout);

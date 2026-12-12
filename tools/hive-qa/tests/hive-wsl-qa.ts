@@ -34,10 +34,19 @@ const install = [
   resolve(dirname(configPath), tools.dolt),
 ];
 
-function invoke(label: string, sandbox: string, args: string[], expected = 0) {
+function invoke(
+  label: string,
+  sandbox: string,
+  args: string[],
+  expected = 0,
+  hook?: string,
+) {
   const command = [
     "--experimental-ffi",
     "--disable-warning=ExperimentalWarning",
+    ...(hook
+      ? ["--import", `data:text/javascript,${encodeURIComponent(hook)}`]
+      : []),
     cli,
     "--workspaces-root",
     base,
@@ -168,6 +177,45 @@ try {
       return out;
     };
     assert.equal(call(false), call(true));
+  }
+  // Capture a synthetic uncertain exit through the real sandbox before
+  // failing only the optional summary. Never induce a real uncertain write.
+  const sandboxModule = new URL("../src/sandbox/sandbox.ts", import.meta.url);
+  for (const fault of ["import", "write"]) {
+    const hook = `
+      import { registerHooks } from "node:module";
+      import { mkdirSync } from "node:fs";
+      import { Sandbox } from "${sandboxModule}";
+      const invoke = Sandbox.prototype.invoke;
+      Sandbox.prototype.invoke = async function (name, argv, ...args) {
+        if (name !== "agent-hive") return invoke.call(this, name, argv, ...args);
+        const child = [process.execPath, "-e",
+          'console.log(JSON.stringify({ok:false,error:{code:"COMMIT_UNCERTAIN"}})); console.error("raw stderr"); process.exitCode=8'];
+        const raw = await invoke.call(this, name, child, ...args);
+        if ("${fault}" === "write") mkdirSync(this.log + "/diagnostics.json");
+        else registerHooks({load(url, context, next) {
+          if (url.endsWith("/platform/diagnostics.ts")) throw new Error("EIO");
+          return next(url, context);
+        }});
+        return raw;
+      };
+    `;
+    const label = `summary-${fault}-failure`;
+    const stderr = invoke(
+      label,
+      "alpha",
+      ["hive", "--diagnostics", "--role", "queen", "project", "show"],
+      8,
+      hook,
+    );
+    const log = /^Private evidence: (.+)\nraw stderr\n$/.exec(stderr)?.[1];
+    assert.ok(log, stderr);
+    assert.ok(!info(join(log, "failure.json")));
+    assert.ok(!info(join(log, "diagnostics.json"))?.isFile());
+    assert.equal(
+      fs.readFileSync(join(proof, `${label}.stdout`), "utf8"),
+      '{"ok":false,"error":{"code":"COMMIT_UNCERTAIN"}}\n',
+    );
   }
   for (const sandbox of ["port-conflict", "invalid-env"])
     fs.mkdirSync(join(sandboxes, sandbox), { mode: 0o700 });
