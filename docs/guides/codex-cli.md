@@ -12,7 +12,7 @@ A fresh installation needs no Skill or Rulesync configuration. Check the paths a
 
 ### Operator inspection
 
-From inside the configured work root, use the installed executable and the [runbook's `as_reader` function](wsl2.md#start-inspect-and-stop) for the selected launch. Check the exit and JSON result at each step.
+Use the [WSL2 launch variables and `as_reader` function](wsl2.md#start-inspect-and-stop). Keep `hive` set to the verified executable's absolute path and `ws` to the selected workspace. Set `work_root` to the absolute configured root and `issue` to the authorized Issue UUID or quoted number. Check the exit and JSON result at each step.
 
 ```bash
 cd "$work_root" || exit 1

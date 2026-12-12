@@ -313,14 +313,14 @@ Supply nonsecret references. Hive checks current declarations, applicable Direct
 
 ### Resume from the work root and Issue
 
-Start a fresh process with the installed CLI, the absolute `work_root` and an authorized `issue` (UUID or quoted `'#42'`). Run inside that root. Even with `--work-root`, invoking from outside it returns `INVALID_CONFIG`. Check every exit status and JSON result before continuing.
+In a fresh process, set `hive` to the absolute path of the verified executable. Use the absolute `work_root` and an authorized `issue` (UUID or quoted `'#42'`). Run inside that root. Even with `--work-root`, invoking from outside it returns `INVALID_CONFIG`. Check every exit status and JSON result before continuing.
 
 Ask the workspace owner through a trusted channel to identify the approved operator or host source for this Issue. Confirm the current actor, role and permitted scope there. Request a fresh declaration and its local file path from that source for each exact read below using the IDs discovered in this process. Hive has no default declaration registry. If the source or its current authority cannot be verified, stop. Never reuse a previous session's files, IDs or receipts as authority. Only the operator runs Context and receipt inspection, even for Queen or Overlord work.
 
 ```sh
 cd "$work_root" || exit 1
-hive --json --work-root "$work_root" config show --scope work-root --verify-runtime
-hive --json --work-root "$work_root" issue show "$issue"
+"$hive" --json --work-root "$work_root" config show --scope work-root --verify-runtime
+"$hive" --json --work-root "$work_root" issue show "$issue"
 ```
 
 Compare `data.workspace_id` and `data.dolt_commit` from config with `context.workspace_id` and `context.db_commit` from Issue inspection. Read the descriptor at `data.descriptor` under `data.workspace_root`. Verify its workspace ID and `policy_revision`. Set `workspace` to that root and `pin` to the verified full policy revision. The installed CLI can have a different revision.
@@ -338,7 +338,7 @@ git -C "$workspace/assets" rev-parse HEAD
 Stop if the policy HEAD differs from the pin, the policy is unavailable or the asset status is nonempty. Set `asset_commit` to the reviewed clean asset HEAD. Use the approved actor and role for the intended scope. This example uses Overlord content. Add explicit Project scope only when selected and authorized. For applicable Directives, supply their verified `directive_receipts` in an evidence file on both Context calls.
 
 ```sh
-hive --json --work-root "$work_root" context resolve --issue "$issue" \
+"$hive" --json --work-root "$work_root" context resolve --issue "$issue" \
   --policy-root "$policy_root" --asset-commit "$asset_commit" \
   --actor "$actor" --role overlord --list-handoffs
 ```
@@ -348,7 +348,7 @@ Check the returned snapshot and `context.scope` against the inspected Issue and 
 Use the selected object's exact `kind`, `id` and `revision` as the declaration's `record`. A note uses the current DB commit, an Artifact its own revision. Bind the new [handoff declaration](#v2-current-context) to that DB commit, the exact workspace, actor, Area, Issue, optional Bot and fresh invocation. Omit `--list-handoffs` for disclosure.
 
 ```sh
-hive --json --work-root "$work_root" context resolve --issue "$issue" \
+"$hive" --json --work-root "$work_root" context resolve --issue "$issue" \
   --policy-root "$policy_root" --asset-commit "$asset_commit" \
   --actor "$actor" --role overlord --invocation-id "$invocation" \
   --evidence-file "$context_evidence"
@@ -363,7 +363,7 @@ If `data.claimed` is true, keep the Claim in place. Only an operator authorized 
 Use the exact Issue and Area UUIDs and a separate invocation. Supply a standalone current declaration for `inspect_operation_receipt` with no Bot, record kind `operation_receipt`, the located request ID, and the observed DB commit as both record revision and `db_commit`.
 
 ```sh
-hive --json --work-root "$work_root" operation show "$claim_request_id" \
+"$hive" --json --work-root "$work_root" operation show "$claim_request_id" \
   --issue "$issue_id" --area "$area_id" --actor "$actor" \
   --invocation-id "$receipt_invocation" --evidence-file "$receipt_evidence"
 ```
