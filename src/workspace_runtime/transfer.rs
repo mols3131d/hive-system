@@ -371,6 +371,7 @@ fn inspect(
     let db = fd_path(store.db.directory_file());
     let schema = workspace.storage_schema_version();
     let revision = verify_db(&installed, &db, id, schema)?;
+    crate::dolt::offline_maintenance::verify_transfer_history(&installed, &db, &revision)?;
     let slug = if schema == PROJECT_SLUG_SCHEMA_VERSION {
         "slug"
     } else {

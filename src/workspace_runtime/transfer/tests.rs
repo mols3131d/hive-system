@@ -188,3 +188,61 @@ fn frozen_restart_and_return() {
         assert_eq!(preview(&target, true).unwrap(), pins);
     });
 }
+
+#[test]
+#[ignore = "requires pinned Dolt, Git and a local filesystem"]
+fn retained_history() {
+    isolated("retained_history", true, |base| {
+        let scratch = File::open(base).unwrap();
+        let installed = Installed::check(&scratch).unwrap();
+        for (index, change) in [
+            "UPDATE issues SET title='Edited'",
+            "UPDATE issues SET number=2",
+            "DELETE FROM issues",
+            "UPDATE operation_receipts SET result_json='{\"edited\":true}'",
+            "DELETE FROM operation_receipts",
+            "UPDATE workspace_counters SET next_value=2",
+            // The diff looks complete and empty, but SHOW WARNINGS marks a gap.
+            "RENAME TABLE operation_receipts TO old_receipts;
+             CALL DOLT_COMMIT('-Am', 'interrupt history');
+             CREATE TABLE operation_receipts LIKE old_receipts;
+             DROP TABLE old_receipts",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let db = base.join(format!("store{index}"));
+            fs::create_dir(&db).unwrap();
+            installed.initialize_db(&db, ID).unwrap();
+            let commit = |sql: &str| {
+                installed.dolt(&db, &["sql", "-q", sql], None).unwrap();
+                installed
+                    .dolt(&db, &["commit", "-Am", "synthetic"], None)
+                    .unwrap();
+            };
+            commit(&format!(
+                "INSERT INTO areas (id,slug,name,revision) VALUES ('{ID}','sample','Sample','{ID}');
+                 INSERT INTO issues (id,number,area_id,title,type,status,revision,created_at,updated_at)
+                 VALUES ('{ID}',1,'{ID}','Sample','task','backlog','{ID}',NOW(),NOW());
+                 UPDATE workspace_counters SET next_value=3;
+                 INSERT INTO operation_receipts VALUES
+                 ('{ID}','synthetic',REPEAT('a',64),'sample','sample','{{}}',DOLT_HASHOF('HEAD'),'{{}}',NOW());"
+            ));
+            commit(change);
+            let head = crate::dolt::offline_maintenance::store_revisions(&installed, &db)
+                .unwrap()
+                .head;
+            let result =
+                crate::dolt::offline_maintenance::verify_transfer_history(&installed, &db, &head);
+            if index == 0 {
+                result.unwrap();
+            } else {
+                let error = result.unwrap_err();
+                assert!(
+                    matches!(error.code, ErrorCode::AuthorityUnverified),
+                    "{change}: {error}"
+                );
+            }
+        }
+    });
+}
