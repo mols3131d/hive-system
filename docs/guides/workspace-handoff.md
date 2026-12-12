@@ -78,6 +78,8 @@ sync_hive preview --stop-evidence "$evidence"
 
 Check the recipient, destination, options and pinned revisions. Review **all Projects and committed history**, including historical receipts and Soul Git ancestors. The preview identifies scope and revisions. It cannot screen historical content for secrets. If anything falls outside approval, stop. Local settings, credentials, drafts and external checkouts stay behind. Allow space for staging and restoration. The uncompressed archive is limited to 128 MiB minus 64 KiB and the ciphertext to 128 MiB.
 
+Hive checks the asset tree before approving an offer and again before checkout. Each file or symbolic link counts its full Git blob size at every path, even for identical content. The handoff allows up to 128 MiB in total, 2,048 file and link paths and 2,048 parent directories. Git attributes that expand content through CRLF conversion, identifier substitution or working-tree encoding can block the move. Ordinary local backup and restore retain their existing limits.
+
 Only after review, set `offer_approval` from `data.approval` and repeat the same options. This disables writes on A, uploads a unique encrypted release attachment and publishes a signed offer after reading back the bytes. The control branch retains transfer IDs, generation, decision metadata and digests. Keep evidence references opaque.
 
 ```bash

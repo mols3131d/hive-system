@@ -11,7 +11,12 @@ pub(crate) fn run(
 ) -> Result<Value, HiveError> {
     #[cfg(target_os = "linux")]
     {
-        linux::restore(source, target, include_conversations)
+        linux::restore(
+            source,
+            target,
+            include_conversations,
+            crate::config_git::AssetCheckout::Local,
+        )
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -21,6 +26,20 @@ pub(crate) fn run(
             "Backup restoration is supported only on Linux.",
         ))
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn handoff(
+    source: &Path,
+    target: &Path,
+    include_conversations: bool,
+) -> Result<Value, HiveError> {
+    linux::restore(
+        source,
+        target,
+        include_conversations,
+        crate::config_git::AssetCheckout::Handoff,
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -79,6 +98,7 @@ mod linux {
         source: &Path,
         target: &Path,
         include_conversations: bool,
+        checkout: crate::config_git::AssetCheckout,
     ) -> Result<Value, HiveError> {
         let source = ScopedDirectory::open_absolute(&absolute_path(source)?)?;
         require_local_filesystem(&source)?;
@@ -155,6 +175,7 @@ mod linux {
             || installed.git_command(&assets),
             &format!("{snapshot_path}/assets.bundle"),
             &manifest.asset_git_commit,
+            checkout,
         )?
         .into_iter()
         .map(|link| Path::new("assets").join(link))
