@@ -70,6 +70,12 @@ fn dispatch(invocation: Invocation) -> ExitCode {
             ),
         );
     }
+    #[cfg(target_os = "linux")]
+    if let Command::Draft(command) = &invocation.command {
+        let mut format = format;
+        let result = dolt::draft::run(command, &invocation.common, invocation.role, &mut format);
+        return finish_dolt(format, name, result);
+    }
     if let Command::Upgrade { use_standard_build } = invocation.command {
         return match upgrade::run(use_standard_build) {
             Ok(data) => output::success(format, name, None, &data),

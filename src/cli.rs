@@ -1,4 +1,5 @@
 mod conversation;
+pub(crate) mod draft;
 mod project;
 mod review;
 mod role;
@@ -139,6 +140,9 @@ pub(crate) enum Command {
     /// Inspect workspace configuration and its provenance.
     #[command(subcommand)]
     Config(ConfigCommand),
+    /// Draft, inspect and apply worktree Issue and Artifact files.
+    #[command(subcommand)]
+    Draft(draft::DraftCommand),
     #[command(skip)]
     ProjectRead(ProjectRead),
     #[command(skip)]
@@ -2662,6 +2666,7 @@ impl Command {
             && !matches!(
                 self,
                 Self::Config(_)
+                    | Self::Draft(_)
                     | Self::Issue(_)
                     | Self::IssueCreate(_)
                     | Self::IssueUpdate(_)

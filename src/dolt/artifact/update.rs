@@ -140,6 +140,16 @@ pub(in crate::dolt) fn write_resolved(
     args: &ArtifactUpdateArgs,
     area: Option<&str>,
 ) -> Result<DoltSuccess, HiveError> {
+    write_content(workspace, target, args, area, || read_body(&args.file))
+}
+
+pub(in crate::dolt) fn write_content(
+    workspace: &crate::workspace_config::Candidate,
+    target: crate::workspace_runtime::RuntimeTarget<'_>,
+    args: &ArtifactUpdateArgs,
+    area: Option<&str>,
+    read: impl FnOnce() -> Result<String, HiveError>,
+) -> Result<DoltSuccess, HiveError> {
     if !is_uuid_v7(&args.id) || area.is_some_and(|id| !is_uuid_v7(id)) {
         return Err(invalid(
             "Supply exact lowercase UUIDv7 Artifact and optional Area IDs.",
@@ -155,7 +165,13 @@ pub(in crate::dolt) fn write_resolved(
         return Err(invalid("Supply a request UUID and an actor reference."));
     }
 
-    let body = read_body(&args.file)?;
+    let body = read()?;
+    if body.len() > MAX_BODY_BYTES as usize {
+        return Err(HiveError::new(
+            ErrorCode::ContextLimit,
+            "The Artifact body exceeds 64 KiB.",
+        ));
+    }
     let scope = Scope {
         workspace: workspace.workspace_id(),
         area,

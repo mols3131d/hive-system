@@ -13,7 +13,7 @@ use time::OffsetDateTime;
 use super::{
     DoltSuccess, Snapshot,
     area::create as area_create,
-    artifact::{create as artifact_create, update as artifact_update},
+    artifact::{create as artifact_create, linked, update as artifact_update},
     bot::{register as bot_register, retire as bot_retire},
     context_evidence::read_evidence_bytes,
     context_resolve::observe_time,
@@ -61,6 +61,8 @@ pub(super) enum Kind {
     BotRetire,
     #[serde(untagged)]
     Transition(issue_transition::Operation),
+    #[serde(untagged)]
+    Linked(linked::Operation),
 }
 
 impl Kind {
@@ -69,6 +71,7 @@ impl Kind {
             Self::Note => super::issue_note_fingerprint::KIND,
             Self::Create => issue_create::KIND,
             Self::Update => issue_update::KIND,
+            Self::Linked(op) => op.name(),
             Self::ArtifactCreate => artifact_create::KIND,
             Self::ArtifactUpdate => artifact_update::KIND,
             Self::AreaCreate => area_create::KIND,
@@ -89,6 +92,7 @@ impl Kind {
             Self::Note => "Issue note",
             Self::Create => "Issue create",
             Self::Update => "Issue update",
+            Self::Linked(op) => op.name(),
             Self::ArtifactCreate => "Artifact create",
             Self::ArtifactUpdate => "Artifact update",
             Self::AreaCreate => "Area create",
@@ -110,6 +114,7 @@ impl Kind {
     fn grants(self, area: Option<&str>) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::Transition(operation) => operation.grants(),
+            Self::Linked(op) => op.grants(),
             Self::Note => &[
                 ("issues", "UPDATE"),
                 ("issue_updates", "INSERT"),
@@ -339,7 +344,9 @@ impl Pending {
             | Kind::DependencyAdd
             | Kind::DependencyRemove
             | Kind::SetParent) => (2, Some(kind)),
-            kind @ (Kind::ArtifactCreate | Kind::ArtifactUpdate) => (3, Some(kind)),
+            kind @ (Kind::ArtifactCreate | Kind::ArtifactUpdate | Kind::Linked(_)) => {
+                (3, Some(kind))
+            }
             kind @ (Kind::AreaCreate
             | Kind::ProjectCreate
             | Kind::ProjectAddIssue
@@ -351,7 +358,7 @@ impl Pending {
         let area_scope = request.area_id.map(str::to_owned);
         let (area_id, parent_id, issue_id, artifact_id, project_id, bot_id) = match request.kind {
             Kind::AreaCreate => (Some(record_id), area_scope, None, None, None, None),
-            Kind::ArtifactCreate | Kind::ArtifactUpdate => {
+            Kind::ArtifactCreate | Kind::ArtifactUpdate | Kind::Linked(_) => {
                 (area_scope, None, None, Some(record_id), None, None)
             }
             Kind::ProjectCreate | Kind::ProjectAddIssue | Kind::ProjectSetSlug => {
@@ -439,6 +446,7 @@ impl Pending {
                 None,
                 None,
             ) => Ok(kind),
+            (3, Some(kind @ Kind::Linked(_)), Some(_), None, Some(_), None, None, None) => Ok(kind),
             (4, Some(Kind::AreaCreate), Some(area), None, None, parent, None, None)
                 if parent.as_ref() != Some(area) =>
             {
@@ -484,7 +492,9 @@ impl Pending {
     fn record_id(&self, kind: Kind) -> Option<&str> {
         match kind {
             Kind::AreaCreate => self.area_id.as_deref(),
-            Kind::ArtifactCreate | Kind::ArtifactUpdate => self.artifact_id.as_deref(),
+            Kind::ArtifactCreate | Kind::ArtifactUpdate | Kind::Linked(_) => {
+                self.artifact_id.as_deref()
+            }
             Kind::ProjectCreate | Kind::ProjectAddIssue | Kind::ProjectSetSlug => {
                 self.project_id.as_deref()
             }
@@ -544,6 +554,7 @@ pub(super) fn execute<'a>(
                 request.kind,
                 Kind::ArtifactCreate
                     | Kind::ArtifactUpdate
+                    | Kind::Linked(_)
                     | Kind::AreaCreate
                     | Kind::BotRegister
                     | Kind::BotRetire
@@ -569,6 +580,9 @@ pub(super) fn execute<'a>(
             }
             if let ScopedReceipt::ArtifactCreate(scoped) = &scoped {
                 artifact_create::check_current_scope(snapshot, scoped)?;
+            }
+            if let ScopedReceipt::Linked(scoped) = &scoped {
+                scoped.check_current_scope(snapshot)?;
             }
             if let ScopedReceipt::AreaCreate(scoped) = &scoped {
                 area_create::check_current_scope(snapshot, scoped)?;
@@ -744,7 +758,7 @@ fn open_verified_writer(
             "SELECT GRANTEE, TABLE_NAME, PRIVILEGE_TYPE FROM information_schema.TABLE_PRIVILEGES
          WHERE TABLE_SCHEMA = 'db' AND GRANTEE = ?
          AND TABLE_NAME IN ('issues', 'issue_updates', 'workspace_counters', 'operation_receipts',
-                            'artifacts', 'artifact_areas', 'areas', 'projects', 'project_issues', 'issue_dependencies', 'bots', 'issue_claims')",
+                            'artifacts', 'artifact_areas', 'artifact_issues', 'areas', 'projects', 'project_issues', 'issue_dependencies', 'bots', 'issue_claims')",
             (&grantee,),
         )
         .map_err(read_error)?;
@@ -816,6 +830,7 @@ enum ScopedReceipt {
     Note(Box<issue_note_receipt::ScopedNote>),
     Create(issue_create::CreateResult),
     Update(Box<issue_update::ScopedUpdate>),
+    Linked(Box<linked::Receipt>),
     ArtifactCreate(artifact_create::ScopedCreate),
     ArtifactUpdate(artifact_update::ScopedUpdate),
     AreaCreate(area_create::ScopedCreate),
@@ -922,6 +937,13 @@ impl ScopedReceipt {
                 .map(|parent| Self::Parent(Box::new(parent)))
                 .map_err(|_| uncertain())
             }
+            Kind::Linked(op) => {
+                if receipt.kind != op.name() {
+                    return Err(conflict(kind));
+                }
+                linked::check_receipt(snapshot, op, request, area, record, actor, receipt)
+                    .map(|row| Self::Linked(Box::new(row)))
+            }
             Kind::ArtifactCreate => {
                 if receipt.kind != kind.name() {
                     return Err(conflict(kind));
@@ -999,6 +1021,7 @@ impl ScopedReceipt {
             Self::Dependency(dependency) => dependency.verify_effect(snapshot, commit, receipt),
             Self::Transition(record) => record.verify_write_effect(snapshot, commit, receipt),
             Self::Parent(parent) => parent.verify_effect(snapshot, commit, receipt),
+            Self::Linked(row) => row.verify(snapshot, commit, receipt),
             Self::ArtifactCreate(scoped) => {
                 artifact_create::verify_effect(snapshot, commit, receipt, &scoped)
             }
@@ -1149,6 +1172,34 @@ mod tests {
             (
                 Kind::ArtifactUpdate,
                 "artifact.update",
+                3,
+                Some(area),
+                &linked_artifact,
+            ),
+            (
+                Kind::Linked(linked::Operation::CreateForIssue),
+                "artifact.create-for-issue",
+                3,
+                Some(area),
+                &linked_artifact,
+            ),
+            (
+                Kind::Linked(linked::Operation::LinkIssue),
+                "artifact.link-issue",
+                3,
+                Some(area),
+                &linked_artifact,
+            ),
+            (
+                Kind::Linked(linked::Operation::LinkArea),
+                "artifact.link-area",
+                3,
+                Some(area),
+                &linked_artifact,
+            ),
+            (
+                Kind::Linked(linked::Operation::UpdateForIssue),
+                "artifact.update-for-issue",
                 3,
                 Some(area),
                 &linked_artifact,

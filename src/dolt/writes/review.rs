@@ -74,6 +74,14 @@ impl Request<'_> {
         let request = json!({
             "binding": binding, "content": self.content, "expected_effect": self.effect,
         });
+        if input.draft_preview {
+            // Only a request-bound evidence file can authorize a draft.
+            // The caller supplies the surrounding snapshot and presentation.
+            return Ok(DoltSuccess {
+                context: Value::Null,
+                data: json!({"request": request}),
+            });
+        }
         let review_id = digest(request.to_string().as_bytes());
         if input.preview {
             return with_owned_snapshot(workspace, target, |snapshot| {

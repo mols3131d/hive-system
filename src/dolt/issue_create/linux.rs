@@ -123,6 +123,7 @@ struct Create<'a> {
     area: &'a str,
     workspace: &'a str,
     body: Option<String>,
+    acceptance: Option<String>,
     fingerprint: String,
     decision: Decision<CreateEvidence>,
 }
@@ -148,6 +149,33 @@ pub(in crate::dolt) fn write_resolved(
     args: &IssueCreateArgs,
     area: &str,
 ) -> Result<DoltSuccess, HiveError> {
+    write_content(workspace, target, args, area, || {
+        let body = args
+            .file
+            .as_ref()
+            .map(|path| {
+                let bytes = read_evidence_bytes(path, MAX_BODY_BYTES).map_err(|error| {
+                    let message = if matches!(error.code, ErrorCode::ContextLimit) {
+                        "The Issue body exceeds the supported byte limit."
+                    } else {
+                        "Could not read the explicit regular Issue body file."
+                    };
+                    HiveError::new(error.code, message)
+                })?;
+                String::from_utf8(bytes).map_err(|_| invalid("The Issue body must be UTF-8."))
+            })
+            .transpose()?;
+        Ok((body, None))
+    })
+}
+
+pub(in crate::dolt) fn write_content(
+    workspace: &crate::workspace_config::Candidate,
+    target: crate::workspace_runtime::RuntimeTarget<'_>,
+    args: &IssueCreateArgs,
+    area: &str,
+    read: impl FnOnce() -> Result<(Option<String>, Option<String>), HiveError>,
+) -> Result<DoltSuccess, HiveError> {
     if !is_uuid_v7(area) || !is_uuid(&args.request_id) || !workflow::valid_ref(&args.actor) {
         return Err(invalid(
             "Select an exact Area UUIDv7, a request UUID and an actor reference.",
@@ -158,22 +186,31 @@ pub(in crate::dolt) fn write_resolved(
             "Supply a nonblank Issue title of at most 255 characters without control characters.",
         ));
     }
-    let body = args
-        .file
-        .as_ref()
-        .map(|path| {
-            let bytes = read_evidence_bytes(path, MAX_BODY_BYTES).map_err(|error| {
-                let message = if matches!(error.code, ErrorCode::ContextLimit) {
-                    "The Issue body exceeds the supported byte limit."
-                } else {
-                    "Could not read the explicit regular Issue body file."
-                };
-                HiveError::new(error.code, message)
-            })?;
-            String::from_utf8(bytes).map_err(|_| invalid("The Issue body must be UTF-8."))
-        })
-        .transpose()?;
+    let (body, acceptance) = read()?;
+    if !is_issue_type(&args.kind)
+        || acceptance
+            .as_deref()
+            .is_some_and(|text| !crate::dolt::issue_update::valid_text(text))
+    {
+        return Err(invalid(
+            "Supply a supported Issue type and nonblank acceptance criteria when present.",
+        ));
+    }
+    let bytes = body.as_ref().map_or(0, String::len)
+        + acceptance
+            .as_ref()
+            .map_or(0, |text| text.len() + args.title.len());
+    if bytes > MAX_BODY_BYTES {
+        return Err(HiveError::new(
+            ErrorCode::ContextLimit,
+            "The Issue body exceeds the supported byte limit.",
+        ));
+    }
     let body_sha256 = body.as_deref().map(|text| digest(text.as_bytes()));
+    let mut content = json!({"type": args.kind, "title": args.title, "body_sha256": body_sha256});
+    if let Some(text) = &acceptance {
+        content["acceptance_sha256"] = json!(digest(text.as_bytes()));
+    }
     writes::review::Request {
         kind: Kind::Create,
         actor: &args.actor,
@@ -185,9 +222,10 @@ pub(in crate::dolt) fn write_resolved(
             &args.kind,
             &args.title,
             body_sha256.as_deref(),
+            acceptance.as_deref(),
         ),
         scope: json!({"area_id": area}),
-        content: json!({"type": args.kind, "title": args.title, "body_sha256": body_sha256}),
+        content,
         effect: "Allocate one Issue number and create a backlog Issue in the selected Area.",
     }
     .run(workspace, target, &args.review, |fingerprint, decision| {
@@ -196,6 +234,7 @@ pub(in crate::dolt) fn write_resolved(
             area,
             workspace: workspace.workspace_id(),
             body,
+            acceptance,
             fingerprint,
             decision,
         };
@@ -210,12 +249,24 @@ fn fingerprint(
     kind: &str,
     title: &str,
     body_sha256: Option<&str>,
+    acceptance: Option<&str>,
 ) -> String {
-    digest(
-        json!([1, KIND, workspace, area, actor, kind, title, body_sha256])
-            .to_string()
-            .as_bytes(),
-    )
+    // Keep all ordinary creates byte-compatible with existing evidence.
+    let payload = match acceptance {
+        None => json!([1, KIND, workspace, area, actor, kind, title, body_sha256]),
+        Some(text) => json!([
+            2,
+            KIND,
+            workspace,
+            area,
+            actor,
+            kind,
+            title,
+            body_sha256,
+            digest(text.as_bytes())
+        ]),
+    };
+    digest(payload.to_string().as_bytes())
 }
 
 impl Mutation for Create<'_> {
@@ -353,9 +404,9 @@ impl Mutation for Create<'_> {
             return Err(invalid_counter());
         }
         db.exec_drop(
-            "INSERT INTO issues (id, number, area_id, title, body, type, status, revision, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, 'backlog', ?, ?, ?)",
-            (&result.issue_id, number, self.area, &args.title, &self.body, &args.kind, &result.issue_revision, sql_time, sql_time),
+            "INSERT INTO issues (id, number, area_id, title, body, acceptance_criteria, type, status, revision, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'backlog', ?, ?, ?)",
+            (&result.issue_id, number, self.area, &args.title, &self.body, &self.acceptance, &args.kind, &result.issue_revision, sql_time, sql_time),
         ).map_err(read_error)?;
         let encoded = writes::encode(&result, Kind::Create)?;
         Ok(StagedMutation {
@@ -444,25 +495,28 @@ pub(in crate::dolt) fn verify_effect(
         String,
         bool,
         Option<String>,
+        Option<String>,
     );
     let rows: Vec<IssueRow> = snapshot.exec_rows(
         |_| {
             format!(
                 "SELECT area_id, number, revision, type, status, title,
                 (created_at = updated_at AND DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%s.%fZ') = ?
-                 AND parent_id IS NULL AND acceptance_criteria IS NULL AND priority IS NULL
+                 AND parent_id IS NULL AND priority IS NULL
                  AND hold_reason IS NULL AND closed_at IS NULL AND closed_by_ref IS NULL
                  AND resolution_note IS NULL AND NOT EXISTS (
                    SELECT 1 FROM issue_claims AS OF '{introduced}' WHERE issue_id = i.id)),
                 CASE WHEN body IS NULL THEN NULL
-                     WHEN OCTET_LENGTH(body) <= ? THEN LOWER(SHA2(CAST(body AS BINARY), 256))
-                     ELSE '' END
+                     WHEN OCTET_LENGTH(body) + COALESCE(OCTET_LENGTH(acceptance_criteria) + OCTET_LENGTH(title), 0) <= ? THEN LOWER(SHA2(CAST(body AS BINARY), 256))
+                     ELSE '' END, acceptance_criteria
              FROM issues AS OF '{introduced}' i WHERE CAST(id AS BINARY) = ? LIMIT 2"
             )
         },
         (&receipt.created_at, MAX_BODY_BYTES, &result.issue_id),
     )?;
-    let [(area, number, revision, kind, status, title, true, body_sha256)] = rows.as_slice() else {
+    let [(area, number, revision, kind, status, title, true, body_sha256, acceptance)] =
+        rows.as_slice()
+    else {
         return Err(workflow::unverified());
     };
     if before != [result.number]
@@ -477,6 +531,9 @@ pub(in crate::dolt) fn verify_effect(
         || body_sha256
             .as_deref()
             .is_some_and(|hash| !valid_sha256(hash))
+        || acceptance
+            .as_deref()
+            .is_some_and(|text| !crate::dolt::issue_update::valid_text(text))
         || fingerprint(
             &snapshot.workspace_id,
             area,
@@ -484,6 +541,7 @@ pub(in crate::dolt) fn verify_effect(
             kind,
             title,
             body_sha256.as_deref(),
+            acceptance.as_deref(),
         ) != receipt.fingerprint
     {
         return Err(workflow::unverified());

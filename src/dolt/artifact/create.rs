@@ -231,6 +231,16 @@ pub(in crate::dolt) fn write_resolved(
     args: &ArtifactCreateArgs,
     area: Option<&str>,
 ) -> Result<DoltSuccess, HiveError> {
+    write_content(workspace, target, args, area, || read_body(&args.file))
+}
+
+pub(in crate::dolt) fn write_content(
+    workspace: &crate::workspace_config::Candidate,
+    target: crate::workspace_runtime::RuntimeTarget<'_>,
+    args: &ArtifactCreateArgs,
+    area: Option<&str>,
+    read: impl FnOnce() -> Result<String, HiveError>,
+) -> Result<DoltSuccess, HiveError> {
     if args.delegation_source.is_some() && area.is_none() {
         return Err(invalid("Artifact delegation requires a linked Area."));
     }
@@ -258,7 +268,13 @@ pub(in crate::dolt) fn write_resolved(
             "Supply a documented lowercase Artifact kind and a nonblank title of up to 255 characters without control characters.",
         ));
     }
-    let body = read_body(&args.file)?;
+    let body = read()?;
+    if body.len() > MAX_BODY_BYTES as usize {
+        return Err(HiveError::new(
+            ErrorCode::ContextLimit,
+            "The Artifact body exceeds 64 KiB.",
+        ));
+    }
     let scope = Scope {
         workspace: workspace.workspace_id(),
         actor: &args.actor,
@@ -617,7 +633,7 @@ pub(in crate::dolt) fn verify_effect(
     })
 }
 
-fn verify_area_revision(
+pub(super) fn verify_area_revision(
     snapshot: &mut Snapshot,
     base: &str,
     introduced: &str,

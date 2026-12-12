@@ -173,6 +173,20 @@ pub(in crate::dolt) fn write_resolved(
     args: &IssueUpdateArgs,
     area: &str,
 ) -> Result<DoltSuccess, HiveError> {
+    write_content(workspace, target, args, area, || {
+        let body = read_file(args.file.as_deref(), MAX_REQUEST_BYTES)?;
+        let acceptance = read_file(args.acceptance_file.as_deref(), MAX_TEXT_BYTES)?;
+        Ok((body, acceptance))
+    })
+}
+
+pub(in crate::dolt) fn write_content(
+    workspace: &crate::workspace_config::Candidate,
+    target: crate::workspace_runtime::RuntimeTarget<'_>,
+    args: &IssueUpdateArgs,
+    area: &str,
+    read: impl FnOnce() -> Result<(Option<String>, Option<String>), HiveError>,
+) -> Result<DoltSuccess, HiveError> {
     if !is_uuid_v7(area)
         || !is_uuid_v7(&args.issue)
         || !is_uuid(&args.request_id)
@@ -209,8 +223,7 @@ pub(in crate::dolt) fn write_resolved(
             "Supply a nonblank Issue hold reason without control characters, within the supported byte limit.",
         ));
     }
-    let body = read_file(args.file.as_deref(), MAX_REQUEST_BYTES)?;
-    let acceptance = read_file(args.acceptance_file.as_deref(), MAX_TEXT_BYTES)?;
+    let (body, acceptance) = read()?;
     if acceptance.as_deref().is_some_and(|text| !valid_text(text)) {
         return Err(invalid(
             "An explicit Issue acceptance file must contain nonblank criteria.",
