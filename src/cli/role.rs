@@ -72,13 +72,13 @@ impl AgentRole {
                 self.project_write() && args.review.decision.is_none()
             }
             Command::ProjectWrite(ProjectWrite::SetSlug(_)) => self.project_write(),
-            Command::ProjectWrite(ProjectWrite::AddIssue(_)) => {
-                self.project_write() && self.issue_write()
+            Command::ProjectWrite(ProjectWrite::AddIssue(args)) => {
+                self.project_write() && self.issue_write() && args.review.decision.is_none()
             }
-            Command::IssueNote(_)
-            | Command::IssueCreate(_)
-            | Command::IssueUpdate(_)
-            | Command::IssueSelect(_)
+            Command::IssueNote(args) => self.issue_write() && args.review.decision.is_none(),
+            Command::IssueCreate(args) => self.issue_write() && args.review.decision.is_none(),
+            Command::IssueUpdate(args) => self.issue_write() && args.review.decision.is_none(),
+            Command::IssueSelect(_)
             | Command::IssueClaim(_)
             | Command::IssueCancel(_)
             | Command::IssueReopen(_)
@@ -86,9 +86,13 @@ impl AgentRole {
             | Command::IssueSubmit(_)
             | Command::IssueSubmitEpic(_)
             | Command::IssueRequestChanges(_)
-            | Command::IssueAccept(_)
-            | Command::IssueDependency(..)
-            | Command::IssueParent(_) => self.issue_write(),
+            | Command::IssueAccept(_) => {
+                self.issue_write()
+                    && command
+                        .issue_transition_args()
+                        .is_some_and(|args| args.review.decision.is_none())
+            }
+            Command::IssueDependency(..) | Command::IssueParent(_) => self.issue_write(),
             Command::Upgrade { .. }
             | Command::Config(_)
             | Command::Directive(_)

@@ -12,6 +12,7 @@ struct Trial {
 impl Trial {
     fn start() -> Self {
         let fixture = Fixture::initialize(&empty_seed_sql(CASE_INSENSITIVE));
+        fs::create_dir(fixture.root.join("work")).unwrap();
         let state = fixture.root.join("state/hive/v2/workspaces").join(id(1));
         register_fixture(&fixture, &fixture.root.join("workspace"), &state);
         let port = TcpListener::bind((HOST, 0))
@@ -44,12 +45,16 @@ impl Trial {
 
     fn run(&self, args: &[&str], exit: i32) -> Value {
         let root = &self.fixture.root;
-        let output = Command::new(&self.binary)
+        let mut command = Command::new(&self.binary);
+        command.arg("--json");
+        if !args.contains(&"--work-root") || args.starts_with(&["config", "setup"]) {
+            command.arg("--workspace").arg(root.join("workspace"));
+        }
+        let output = command
             .env_clear()
             .env("HOME", root.join("home"))
             .env("XDG_STATE_HOME", root.join("state"))
-            .current_dir(root)
-            .args(["--json", "--workspace", "workspace"])
+            .current_dir(root.join("work"))
             .args(args)
             .output()
             .unwrap();
@@ -82,16 +87,21 @@ impl Drop for Trial {
     }
 }
 
-fn provenance<'a>(from: &'a str, until: &'a str) -> [&'a str; 14] {
+fn provenance<'a>(
+    from: &'a str,
+    until: &'a str,
+    issuer: &'a str,
+    evidence: &'a str,
+) -> [&'a str; 14] {
     [
         "--authorization",
         "one-op",
         "--issuer-ref",
-        "operator",
+        issuer,
         "--source-ref",
         "private-source",
         "--evidence-id",
-        "decision",
+        evidence,
         "--evidence-revision",
         "r1",
         "--valid-from",
@@ -144,7 +154,7 @@ fn installed_write_review_binds_one_request_and_leaves_recovery_to_writes() {
     let now = fixture_now();
     let start = fixture_timestamp(now - time::Duration::hours(1));
     let end = fixture_timestamp(now + time::Duration::hours(1));
-    let refs = provenance(&start, &end);
+    let refs = provenance(&start, &end, "operator", "decision");
     let decision = ["--decision", "allow", "--review-id", review_id];
     let allow = [&decision[..], &refs].concat();
     let other = id(51);
@@ -174,7 +184,12 @@ fn installed_write_review_binds_one_request_and_leaves_recovery_to_writes() {
     }
     let expired = fixture_timestamp(now - time::Duration::minutes(10));
     trial.run(
-        &[&args[..], &decision, &provenance(&start, &expired)].concat(),
+        &[
+            &args[..],
+            &decision,
+            &provenance(&start, &expired, "operator", "decision"),
+        ]
+        .concat(),
         7,
     );
     trial.run(&[&args[..], &decision].concat(), 2);
@@ -274,4 +289,407 @@ fn installed_write_review_binds_one_request_and_leaves_recovery_to_writes() {
         .unwrap()
         .unwrap();
     assert_eq!(counts, (1, 1, 0, 2));
+}
+
+fn observed_now() -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let second = time::OffsetDateTime::from_unix_timestamp(now.as_secs() as i64).unwrap();
+    format!(
+        "{}.{:06}Z",
+        &fixture_timestamp(second)[..19],
+        now.subsec_micros()
+    )
+}
+
+impl Trial {
+    fn allow(&self, args: &[&str], preview: &Value, issuer: &str, exit: i32) -> Value {
+        let now = fixture_now();
+        let start = fixture_timestamp(now - time::Duration::minutes(5));
+        let end = fixture_timestamp(now + time::Duration::minutes(5));
+        let binding = &preview["request"]["binding"];
+        let request = binding["request_id"].as_str().unwrap();
+        let refs = provenance(&start, &end, issuer, request);
+        let decision = [
+            "--decision",
+            "allow",
+            "--review-id",
+            preview["review_id"].as_str().unwrap(),
+        ];
+        let mut reader = self.reader();
+        let before = storage_state(&mut reader);
+        let report = self.run(&[args, &decision, &refs].concat(), exit);
+        if exit == 0 {
+            assert_eq!(report["data"]["outcome"], "confirmed");
+            let receipt = stored_receipt(&mut reader, request);
+            assert_eq!(receipt.0, binding["operation"]);
+            assert_eq!(receipt.1, binding["actor_ref"]);
+            assert_eq!(receipt.2, binding["fingerprint"]);
+            assert_eq!(receipt.4, before.0);
+            assert_eq!(
+                storage_state(&mut reader).0,
+                report["data"]["confirmed_commit"]
+            );
+            report["data"]["result"].clone()
+        } else {
+            assert_eq!(before, storage_state(&mut reader));
+            assert!(!self.state.join("pending-request.json").exists());
+            report["error"].clone()
+        }
+    }
+
+    fn confirm(&self, args: &[&str]) -> Value {
+        let preview = self.preview(args);
+        self.allow(args, &preview, "operator", 0)
+    }
+}
+
+fn expected(id: &str, result: &Value) -> String {
+    format!("{id}={}", result["issue_revision"].as_str().unwrap())
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, local TCP and Linux pidfds"]
+fn installed_write_review_follows_trial_from_backlog_through_independent_acceptance() {
+    let trial = Trial::start();
+    let mut reader = trial.reader();
+    let area = trial.confirm(&[
+        "area",
+        "create",
+        "--slug",
+        "demo",
+        "--name",
+        "Demo",
+        "--actor",
+        "planner",
+        "--request-id",
+        &id(100),
+    ]);
+    let project = trial.confirm(&[
+        "project",
+        "create",
+        "--name",
+        "Demo",
+        "--actor",
+        "planner",
+        "--request-id",
+        &id(101),
+    ]);
+    let area_id = area["area_id"].as_str().unwrap();
+    let project_id = project["project_id"].as_str().unwrap();
+    trial.run(
+        &[
+            "config",
+            "setup",
+            "--work-root",
+            ".",
+            "--area",
+            area_id,
+            "--project",
+            project_id,
+            "--workspace-id",
+            &id(1),
+            "--database",
+            "db",
+            "--port",
+            &trial.port,
+        ],
+        0,
+    );
+    let create_request = id(102);
+    let create = [
+        "issue",
+        "create",
+        "--type",
+        "task",
+        "--title",
+        "Task",
+        "--actor",
+        "planner",
+        "--request-id",
+        &create_request,
+    ];
+    let configured = [&create[..], &["--work-root", "."]].concat();
+    let preview = trial.preview(&configured);
+    let workspace_id = id(1);
+    let explicit = [
+        &create[..],
+        &[
+            "--area",
+            area_id,
+            "--workspace-id",
+            &workspace_id,
+            "--database",
+            "db",
+            "--port",
+            &trial.port,
+        ],
+    ]
+    .concat();
+    assert_eq!(trial.preview(&explicit), preview);
+    assert_eq!(
+        preview["request"]["content"].get("body_sha256"),
+        Some(&Value::Null)
+    );
+    let file = trial.fixture.root.join("work/input.md");
+    fs::write(&file, "").unwrap();
+    let empty = trial.preview(&[&configured[..], &["--file", "input.md"]].concat());
+    assert_ne!(empty["review_id"], preview["review_id"]);
+    let issue = trial.allow(&explicit, &preview, "operator", 0);
+    let issue_id = issue["issue_id"].as_str().unwrap();
+
+    let update_request = id(103);
+    let initial = expected(issue_id, &issue);
+    let update = [
+        "issue",
+        "update",
+        issue_id,
+        "--work-root",
+        ".",
+        "--actor",
+        "planner",
+        "--request-id",
+        &update_request,
+        "--acceptance-file",
+        "input.md",
+        "--if-match",
+        &initial,
+    ];
+    let criteria = "Synthetic private criteria\r\n";
+    fs::write(&file, criteria).unwrap();
+    let preview = trial.preview(&update);
+    assert!(!preview.to_string().contains("private criteria"));
+    fs::write(&file, criteria.replace("\r\n", "\n")).unwrap();
+    assert_eq!(
+        trial.allow(&update, &preview, "operator", 7)["code"],
+        "AUTHORITY_UNVERIFIED"
+    );
+    fs::write(&file, criteria).unwrap();
+    let edited = trial.allow(&update, &preview, "operator", 0);
+    let selected = trial.confirm(&[
+        "issue",
+        "select",
+        issue_id,
+        "--area",
+        area_id,
+        "--actor",
+        "planner",
+        "--request-id",
+        &id(104),
+        "--if-match",
+        &expected(issue_id, &edited),
+    ]);
+    let project_match = format!(
+        "{project_id}={}",
+        project["project_revision"].as_str().unwrap()
+    );
+    let link = id(105);
+    let membership = [
+        "project",
+        "add-issue",
+        project_id,
+        issue_id,
+        "--area",
+        area_id,
+        "--actor",
+        "planner",
+        "--request-id",
+        &link,
+        "--if-match",
+        &project_match,
+        "--if-match",
+    ];
+    let stale = [&membership[..], &[initial.as_str()]].concat();
+    assert_eq!(
+        trial.allow(&stale, &trial.preview(&stale), "operator", 5)["code"],
+        "STALE_REVISION"
+    );
+    let current = expected(issue_id, &selected);
+    let valid = [&membership[..], &[current.as_str()]].concat();
+    let preview = trial.preview(&valid);
+    let mut changed = valid.clone();
+    let other = id(199);
+    changed[5] = &other;
+    trial.allow(&changed, &preview, "operator", 7);
+    let joined = trial.allow(&valid, &preview, "operator", 0);
+    let first = trial.confirm(&[
+        "issue",
+        "claim",
+        issue_id,
+        "--work-root",
+        ".",
+        "--actor",
+        "planner",
+        "--request-id",
+        &id(106),
+        "--holder",
+        "first",
+        "--if-match",
+        &expected(issue_id, &joined["membership"]),
+    ]);
+    let claim = first["claim_id"].as_str().unwrap();
+    let mut current = expected(issue_id, &first);
+    for (kind, number) in [("progress", 107), ("handoff", 108)] {
+        fs::write(&file, format!("Private {kind} body")).unwrap();
+        let note = trial.confirm(&[
+            "issue",
+            "note",
+            issue_id,
+            "--kind",
+            kind,
+            "--file",
+            "input.md",
+            "--work-root",
+            ".",
+            "--actor",
+            "first",
+            "--claim",
+            claim,
+            "--request-id",
+            &id(number),
+            "--if-match",
+            &current,
+        ]);
+        current = expected(issue_id, &note);
+    }
+
+    let release_request = id(109);
+    let release = [
+        "issue",
+        "release",
+        issue_id,
+        "--work-root",
+        ".",
+        "--actor",
+        "first",
+        "--holder",
+        "first",
+        "--claim",
+        claim,
+        "--stop-evidence",
+        "stop-first",
+        "--reason",
+        "Hand over",
+        "--request-id",
+        &release_request,
+        "--if-match",
+        &current,
+    ];
+    let before = storage_state(&mut reader);
+    trial.run(&[&release[..], &["--preview"]].concat(), 2);
+    assert_eq!(storage_state(&mut reader), before);
+    let observation = observed_now();
+    let stopped = [
+        &release[..],
+        &["--stop-source-ref", "host", "--stopped-at", &observation],
+    ]
+    .concat();
+    let preview = trial.preview(&stopped);
+    assert_eq!(preview["request"]["binding"]["stop"]["claim_id"], claim);
+    let mut changed = stopped.clone();
+    changed[release.len() + 1] = "different-source";
+    trial.allow(&changed, &preview, "operator", 7);
+    let released = trial.allow(&stopped, &preview, "operator", 0);
+    let second = trial.confirm(&[
+        "issue",
+        "claim",
+        issue_id,
+        "--work-root",
+        ".",
+        "--actor",
+        "planner",
+        "--request-id",
+        &id(110),
+        "--holder",
+        "second",
+        "--if-match",
+        &expected(issue_id, &released),
+    ]);
+    assert_ne!(second["claim_id"], claim);
+    fs::write(&file, "Private result body").unwrap();
+    let submitted = trial.confirm(&[
+        "issue",
+        "submit",
+        issue_id,
+        "--area",
+        area_id,
+        "--actor",
+        "second",
+        "--holder",
+        "second",
+        "--claim",
+        second["claim_id"].as_str().unwrap(),
+        "--stop-evidence",
+        "stop-second",
+        "--stop-source-ref",
+        "host",
+        "--stopped-at",
+        &observed_now(),
+        "--evidence",
+        "result",
+        "--file",
+        "input.md",
+        "--request-id",
+        &id(111),
+        "--if-match",
+        &expected(issue_id, &second),
+    ]);
+    fs::write(&file, "Independent outcome").unwrap();
+    let current = expected(issue_id, &submitted);
+    let accepted = id(112);
+    let reviewed_at = observed_now();
+    let accept = [
+        "issue",
+        "accept",
+        issue_id,
+        "--work-root",
+        ".",
+        "--if-match",
+        &current,
+        "--submission",
+        submitted["transition_id"].as_str().unwrap(),
+        "--approval",
+        "one-op",
+        "--file",
+        "input.md",
+        "--request-id",
+        &accepted,
+    ];
+    let self_review = [
+        &accept[..],
+        &[
+            "--actor",
+            "second",
+            "--reviewer-ref",
+            "second",
+            "--reviewed-at",
+            &reviewed_at,
+        ],
+    ]
+    .concat();
+    let denied = trial.allow(&self_review, &trial.preview(&self_review), "second", 7);
+    assert_eq!(denied["code"], "AUTHORITY_UNVERIFIED");
+    let independent = [
+        &accept[..],
+        &[
+            "--actor",
+            "reviewer",
+            "--reviewer-ref",
+            "reviewer",
+            "--reviewed-at",
+            &reviewed_at,
+        ],
+    ]
+    .concat();
+    let preview = trial.preview(&independent);
+    trial.allow(&independent, &preview, "other", 7);
+    trial.allow(&independent, &preview, "reviewer", 0);
+    let result: (String, String, String, u64, u64, u64) = reader.query_first(
+        "SELECT status, closed_by_ref, acceptance_criteria, (SELECT COUNT(*) FROM issue_claims),
+        (SELECT COUNT(*) FROM issue_updates WHERE kind IN ('progress','handoff')),
+        (SELECT COUNT(*) FROM operation_receipts) FROM issues"
+    ).unwrap().unwrap();
+    assert_eq!(
+        result,
+        ("done".into(), "reviewer".into(), criteria.into(), 0, 2, 13)
+    );
 }

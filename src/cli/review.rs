@@ -43,3 +43,57 @@ pub(crate) struct WriteReview {
     #[arg(long, requires = "decision")]
     pub(crate) expires_at: Option<String>,
 }
+
+// A few lifecycle commands share transition fields but have additional
+// authority requirements outside the inline review workflow.
+pub(super) fn file_only(command: clap::Command) -> clap::Command {
+    let review = command
+        .get_groups()
+        .find(|group| Some(group.get_id()) == WriteReview::group_id().as_ref())
+        .expect("transition includes write review")
+        .get_args()
+        .cloned()
+        .collect::<Vec<_>>();
+    command.mut_args(|arg| {
+        if arg.get_id() == "evidence_file" {
+            arg.required(true)
+                .required_unless_present(clap::builder::Resettable::Reset)
+        } else if review.contains(arg.get_id())
+            || matches!(arg.get_id().as_str(), "stop_source_ref" | "stopped_at")
+        {
+            arg.hide(true)
+        } else {
+            arg
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::cli::{ParseFailure, parse_args};
+
+    #[test]
+    fn only_trial_transitions_offer_inline_review() {
+        for (action, supported) in [
+            ("select", true),
+            ("claim", true),
+            ("release", true),
+            ("submit", true),
+            ("accept", true),
+            ("recover", false),
+            ("request-changes", false),
+            ("submit-epic", false),
+            ("cancel", false),
+            ("reopen", false),
+        ] {
+            let args = ["hive", "issue", action, "--help"];
+            let Err(ParseFailure::Display(help)) = parse_args(args.map(Into::into).into()) else {
+                panic!("expected help for {action}");
+            };
+            let text = help.to_string();
+            assert_eq!(text.contains("--preview"), supported, "{action}");
+            assert_eq!(text.contains("--decision"), supported, "{action}");
+            assert!(text.contains("--evidence-file"));
+        }
+    }
+}

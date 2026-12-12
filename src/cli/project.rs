@@ -50,9 +50,8 @@ pub(crate) struct ProjectAddIssueArgs {
     /// Expected revision as ID=REV. Supply once for the Project and once for the Issue.
     #[arg(long, required = true)]
     pub(crate) if_match: Vec<String>,
-    /// Current request-bound operator decision.
-    #[arg(long)]
-    pub(crate) evidence_file: PathBuf,
+    #[command(flatten)]
+    pub(crate) review: Box<super::WriteReview>,
     #[command(flatten)]
     pub(crate) request: ProjectRequestArgs,
 }

@@ -834,9 +834,8 @@ pub(crate) struct IssueNoteArgs {
     /// UTF-8 Issue note file.
     #[arg(long)]
     pub(crate) file: PathBuf,
-    /// Fresh, request-bound operator decision file.
-    #[arg(long)]
-    pub(crate) evidence_file: PathBuf,
+    #[command(flatten)]
+    pub(crate) review: Box<WriteReview>,
     #[command(flatten)]
     pub(crate) target: DoltTargetArgs,
 }
@@ -861,9 +860,8 @@ pub(crate) struct IssueCreateArgs {
     /// Optional UTF-8 Issue body file.
     #[arg(long)]
     pub(crate) file: Option<PathBuf>,
-    /// Fresh, request-bound operator decision file.
-    #[arg(long)]
-    pub(crate) evidence_file: PathBuf,
+    #[command(flatten)]
+    pub(crate) review: Box<WriteReview>,
     #[command(flatten)]
     pub(crate) target: DoltTargetArgs,
 }
@@ -899,9 +897,8 @@ pub(crate) struct IssueUpdateArgs {
     pub(crate) if_match: String,
     #[arg(long)]
     pub(crate) request_id: String,
-    /// Fresh, request-bound operator decision file.
-    #[arg(long)]
-    pub(crate) evidence_file: PathBuf,
+    #[command(flatten)]
+    pub(crate) review: Box<WriteReview>,
     #[command(flatten)]
     pub(crate) target: DoltTargetArgs,
 }
@@ -922,9 +919,8 @@ pub(crate) struct IssueTransitionArgs {
     /// Exact request UUID.
     #[arg(long)]
     pub(crate) request_id: String,
-    /// Current request-bound operator decision file.
-    #[arg(long)]
-    pub(crate) evidence_file: PathBuf,
+    #[command(flatten)]
+    pub(crate) review: Box<WriteReview>,
     #[command(flatten)]
     pub(crate) target: DoltTargetArgs,
 }
@@ -1019,9 +1015,15 @@ pub(crate) struct IssueStopArgs {
     /// Exact current Claim UUIDv7.
     #[arg(long)]
     pub(crate) claim: String,
-    /// Reference selecting the stop attestation in the decision file.
+    /// Reference selecting the stop attestation.
     #[arg(long)]
     pub(crate) stop_evidence: String,
+    /// Source establishing the exact execution stopped (release or submit).
+    #[arg(long, conflicts_with = "evidence_file", requires = "stopped_at")]
+    pub(crate) stop_source_ref: Option<String>,
+    /// Actual RFC 3339 stop observation (release or submit).
+    #[arg(long, conflicts_with = "evidence_file", requires = "stop_source_ref")]
+    pub(crate) stopped_at: Option<String>,
 }
 
 #[derive(Args)]
@@ -1064,7 +1066,7 @@ pub(crate) struct IssueReviewArgs {
     /// Exact current submission transition UUIDv7.
     #[arg(long)]
     pub(crate) submission: String,
-    /// Authorization reference in the reviewed decision file.
+    /// Authorization reference in the reviewed decision.
     #[arg(long)]
     pub(crate) approval: String,
     /// UTF-8 Markdown review outcome.
@@ -1076,6 +1078,12 @@ pub(crate) struct IssueReviewArgs {
 pub(crate) struct IssueAcceptArgs {
     #[command(flatten)]
     pub(crate) review: IssueReviewArgs,
+    /// Independent reviewer of this submission. Must match actor and issuer.
+    #[arg(long, conflicts_with = "evidence_file", requires = "reviewed_at")]
+    pub(crate) reviewer_ref: Option<String>,
+    /// Actual RFC 3339 time of the independent review.
+    #[arg(long, conflicts_with = "evidence_file", requires = "reviewer_ref")]
+    pub(crate) reviewed_at: Option<String>,
     /// Exact cancelled immediate child acknowledged in this scope change. Repeat for each.
     #[arg(long)]
     pub(crate) ack_cancelled_child: Vec<String>,
@@ -1252,6 +1260,12 @@ fn issue_commands(cli: clap::Command) -> clap::Command {
                 clap::Command::new("remove-dependency")
                     .about("Remove an exact Issue prerequisite."),
             )))
+            .mut_subcommands(|leaf| match leaf.get_name() {
+                "cancel" | "reopen" | "recover" | "submit-epic" | "request-changes" => {
+                    review::file_only(leaf)
+                }
+                _ => leaf,
+            })
     })
 }
 fn bot_commands(cli: clap::Command) -> clap::Command {
@@ -2405,7 +2419,11 @@ fn retry_write_failure(
                     "format" | "json" | "extended_help_probe"
                 )
             {
-                arg.required(false).value_parser(OsStringValueParser::new())
+                // A reviewable writer conditionally requires the decision file.
+                // Relax that too when recovering only the original output format.
+                arg.required(false)
+                    .required_unless_present(clap::builder::Resettable::Reset)
+                    .value_parser(OsStringValueParser::new())
             } else {
                 arg
             }
@@ -2772,6 +2790,17 @@ impl Command {
                     return Err("Issue update requires exact current Area and Issue scope.");
                 }
                 Ok(())
+            }
+            Self::IssueCancel(_)
+            | Self::IssueReopen(_)
+            | Self::IssueRelease(_, true)
+            | Self::IssueSubmitEpic(_)
+            | Self::IssueRequestChanges(_)
+                if self
+                    .issue_transition_args()
+                    .is_some_and(|args| args.review.evidence_file.is_none()) =>
+            {
+                Err("This Issue transition requires --evidence-file.")
             }
             command if command.issue_transition_args().is_some() => {
                 if common.project.is_some() {

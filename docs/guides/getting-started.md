@@ -56,6 +56,33 @@ Keep using `--evidence-file PATH` for existing decisions. Choose just one of pre
 
 If interrupted, preview refuses a pending writer and never runs recovery. Retry the original command with the retained review ID and current decision or matching evidence file. The writer reconciles before publishing and returns the original result on replay. If proof is unavailable, stop and follow [workspace recovery](../architecture/dolt-workspace-contract.md#workspace-start-stop-and-recovery). Never change the request ID to bypass uncertainty.
 
+### Carry a review through an Issue
+
+Repeat the preview and explicit decision separately for each row below. Use a fresh request ID for each change. Use either the same registered workspace and explicit selectors or a [saved work root](#select-a-work-root). Read each input file locally before deciding. Preview identifies exact bytes with SHA-256 and omits the body. A line-ending change requires a new review. Treat content digests as private too.
+
+| Command | Inputs to verify |
+| --- | --- |
+| `issue create` | Owning Area, type, title and optional file. An omitted body differs from an empty file. |
+| `issue update` | Exact Issue revision and edits, including `--acceptance-file` before selection. |
+| `issue select` | Backlog Issue with criteria and the revision returned by the update. |
+| `project add-issue` | Project, Issue, owning Area and both `--if-match ID=REV` pairs. Keep the new Issue revision from `data.result.membership.issue_revision`. |
+| `issue claim` | Exact todo Issue revision and execution holder. Retain the returned Claim ID. |
+| `issue note` | Active Claim, holder as actor, kind and file. Record progress and handoff separately, advancing the Issue revision each time. |
+| `issue release` | Stopped Claim, holder as actor, stop proof and reason. Replacement execution needs a fresh Claim. |
+| `issue submit` | Stopped Claim, holder as actor, stop proof, result file and distinct result evidence reference. Retain the submission transition ID. |
+| `issue accept` | Submission ID, current review revision, independent outcome file and any cancelled child acknowledgements. |
+
+Use `data.result.issue_revision` after each Issue write. For example, preview a handoff after progress with the latest revision.
+
+```bash
+change=(issue note "$issue_id" --area "$area_id" --kind handoff --file "$handoff" \
+  --actor "$holder" --claim "$claim_id" --if-match "$issue_id=$issue_revision" \
+  --request-id "$handoff_request")
+"$hive" --workspace "$workspace" "${change[@]}" --preview
+```
+
+For release or submission, provide `--stop-evidence REF --stop-source-ref REF --stopped-at TIME` on both calls. Use the actual RFC 3339 observation after acquisition of that Claim. Never infer stopped execution from a session event. For acceptance, the independent reviewer must first assess the submission. Include `--reviewer-ref REF --reviewed-at TIME --approval REF` on both calls. Use the actual RFC 3339 review time. The reviewer matches the actor and issuer and must differ from the submitter and previous holder. Use the approval reference as `--authorization`. Preserve timestamp precision. See the [workflow contract](../architecture/dolt-mvp-contract.md#1-context-and-authorization) for evidence ownership.
+
 ## Select a work root
 
 From the intended project or linked worktree on Linux, select an already running, registered workspace. Starting the workspace and selecting a work scope are separate steps. [WSL2 runtime procedure](wsl2.md#start-inspect-and-stop)

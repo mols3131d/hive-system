@@ -1,4 +1,5 @@
 use mysql::prelude::Queryable;
+use serde_json::json;
 use time::OffsetDateTime;
 
 use super::{CommonOptions, DoltSuccess, ErrorCode, HiveError, IssueNoteArgs};
@@ -21,6 +22,7 @@ struct Request<'a> {
     workspace: &'a str,
     expected: &'a str,
     body: String,
+    body_sha256: String,
     fingerprint: String,
 }
 
@@ -46,8 +48,25 @@ pub(in crate::dolt) fn write_resolved(
     area: &str,
 ) -> Result<DoltSuccess, HiveError> {
     let request = Request::read(args, workspace.workspace_id(), area)?;
-    let decision: Decision<NoteEvidence> = writes::read_decision(&args.evidence_file)?;
-    writes::execute(workspace, target, &Note { request, decision })
+    writes::review::Request {
+        kind: Kind::Note,
+        actor: &args.actor,
+        request_id: &args.request_id,
+        fingerprint: request.fingerprint,
+        scope: json!({
+            "area_id": area, "issue_id": args.issue, "expected_issue_revision": request.expected,
+            "claim_id": args.claim,
+        }),
+        content: json!({"kind": args.kind, "body_sha256": request.body_sha256}),
+        effect: "Append one holder note and advance the Issue revision. Keep the Claim.",
+    }
+    .run(workspace, target, &args.review, |fingerprint, decision| {
+        let request = Request {
+            fingerprint,
+            ..request
+        };
+        writes::execute(workspace, target, &Note { request, decision })
+    })
 }
 
 impl<'a> Request<'a> {
@@ -81,6 +100,7 @@ impl<'a> Request<'a> {
         if body.trim().is_empty() {
             return Err(invalid("The Issue note must have a body."));
         }
+        let body_sha256 = digest(body.as_bytes());
         let fingerprint = NoteFingerprint {
             workspace_id: workspace,
             area_id: area,
@@ -90,13 +110,14 @@ impl<'a> Request<'a> {
             expected_issue_revision: expected,
             note_kind: &args.kind,
         }
-        .with_body_digest(&digest(body.as_bytes()));
+        .with_body_digest(&body_sha256);
         Ok(Self {
             args,
             area,
             workspace,
             expected,
             body,
+            body_sha256,
             fingerprint,
         })
     }
