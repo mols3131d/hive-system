@@ -302,6 +302,32 @@ mod tests {
     }
 
     #[test]
+    fn only_an_accepting_receiver_can_resume_the_exact_acceptance() {
+        use super::super::Phase;
+
+        let mut chain = start();
+        chain
+            .apply(Decision::Offer(offer()), "b".repeat(40))
+            .unwrap();
+        let p = chain.pending.clone().unwrap();
+        let received = Phase::Received(p.clone());
+        let accepting = Phase::Accepting(p.clone());
+        let different = Phase::Accepting(Published {
+            oid: "c".repeat(40),
+            ..p
+        });
+        assert!(received.can_activate(&chain));
+        assert!(accepting.can_activate(&chain));
+        assert!(!different.can_activate(&chain));
+        chain
+            .apply(Decision::Accept(offer().attempt.id), "d".repeat(40))
+            .unwrap();
+        assert!(!received.can_activate(&chain));
+        assert!(accepting.can_activate(&chain));
+        assert!(!different.can_activate(&chain));
+    }
+
+    #[test]
     fn checkpoints_cannot_consume_local_acceptance_or_a_different_offer() {
         use super::super::Phase;
 

@@ -158,6 +158,7 @@ impl Installation {
         assert_eq!(copy["root"], path(root));
         assert_eq!(copy["remote"]["transfer_id"], tx);
         assert_eq!(copy["active"], false);
+        assert!(text(&copy["next"]).contains("sync activate"));
         self.blocked(root);
         self.sync(
             id,
@@ -304,6 +305,12 @@ exit "$code"
     assert_eq!(acknowledged["remote"]["decision"], "accepted");
     assert_eq!(acknowledged["remote"]["transfer_id"], first);
     assert_eq!(acknowledged["snapshot"], expected);
+    assert_eq!(acknowledged["approval"], incoming["approval"]);
+    assert!(text(&acknowledged["next"]).contains("sync activate"));
+    let sender = a.sync(&id, "status", &["--remote"], 0);
+    assert_eq!(sender["remote"]["decision"], "accepted");
+    assert!(!text(&sender["next"]).contains("cancel"));
+    assert!(text(&sender["next"]).contains("wait"));
     b.sync(&id, "catch-up", &[], 7);
     b.sync(&id, "activate", &approve, 0);
     a.sync(&id, "cancel", &["--transfer-id", &first], 7);
@@ -382,6 +389,53 @@ exit "$code"
     assert_eq!(cancel["generation"], 3);
     b.blocked(&laptop);
     with_running(&a.device, &returned, |_| {});
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, Git, GnuPG and Python 3"]
+fn remote_status_retires_activation_advice_after_cancellation() {
+    let host = Fixture::new();
+    let a = Installation::new("source", &host.0);
+    let b = Installation::new("peer", &host.0);
+    let source = a.device.fixture.dir("workspace");
+    let id = init(&a.device, &source);
+    a.enroll(&b, &id, Some(&source));
+    b.enroll(&a, &id, None);
+    let (mut tx, _) = a.offer(&id);
+    for phase in ["received", "accepting"] {
+        let target = b.device.fixture.dir(phase);
+        let incoming = b.receive(&id, &tx, &target, false);
+        let args = [
+            "--target",
+            path(&target),
+            "--approve",
+            text(&incoming["approval"]),
+        ];
+        if phase == "accepting" {
+            fs::write(host.0.join("stale"), "").unwrap();
+            b.sync(&id, "activate", &args, 8);
+            fs::remove_file(host.0.join("stale")).unwrap();
+        }
+        a.sync(&id, "cancel", &["--transfer-id", &tx], 0);
+        let check = |decision: &str, remote_id: &str, next: &str| {
+            let status = b.sync(&id, "status", &["--remote"], 0);
+            assert_eq!(status["phase"], phase);
+            assert_eq!(status["transfer_id"], tx);
+            assert_eq!(status["snapshot"], incoming["snapshot"]);
+            assert_eq!(status["active"], false);
+            assert_eq!(status["remote"]["decision"], decision);
+            assert_eq!(status["remote"]["transfer_id"], remote_id);
+            assert!(status.get("approval").is_none());
+            assert!(!text(&status["next"]).contains("activate"));
+            assert!(text(&status["next"]).contains(next));
+            b.sync(&id, "activate", &args, 7);
+        };
+        check("cancelled", &tx, "wait");
+        let (replacement, _) = a.offer(&id);
+        check("offered", &replacement, "sync receive");
+        b.blocked(&target);
+        tx = replacement;
+    }
 }
 
 #[test]

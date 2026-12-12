@@ -188,10 +188,7 @@ impl Journal {
         }
         approve(&self.activation_approval(p)?, token)?;
         let mut chain = self.chain()?;
-        let resuming = matches!(self.phase, Phase::Accepting(_))
-            && matches!(&chain.outcome, Some(Outcome::Accepted(accepted)) if accepted == p)
-            && chain.pending.is_none();
-        if chain.pending.as_ref() != Some(p) && !resuming {
+        if !self.phase.can_activate(&chain) {
             return Err(unverified());
         }
         let intent = self.advance(Phase::Accepting(p.clone()))?;

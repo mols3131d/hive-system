@@ -73,6 +73,19 @@ fn approve(expected: &str, actual: &str) -> Result<(), HiveError> {
 }
 
 impl Phase {
+    fn can_activate(&self, chain: &Chain) -> bool {
+        let (Self::Received(p) | Self::Accepting(p)) = self else {
+            return false;
+        };
+        match &chain.pending {
+            Some(pending) => pending == p,
+            None => {
+                matches!(self, Self::Accepting(_))
+                    && matches!(&chain.outcome, Some(Outcome::Accepted(accepted)) if accepted == p)
+            }
+        }
+    }
+
     fn can_retire(&self, outcome: &Outcome) -> bool {
         match (self, outcome) {
             (Self::Waiting, Outcome::Aborted(_) | Outcome::Cancelled(_)) => true,
@@ -225,6 +238,23 @@ impl Journal {
         ))?))
     }
 
+    fn remote_next(&self, chain: &Chain, local: &'static str) -> &'static str {
+        if self.phase.can_activate(chain) {
+            return local;
+        }
+        if chain.anchor.owner != self.device {
+            return if chain.pending.is_some() {
+                "Keep prior roots blocked. Review the current remote transfer ID and use sync receive with a fresh target."
+            } else {
+                "The peer owns the workspace. Keep prior roots blocked and wait for a new offer."
+            };
+        }
+        if matches!(self.phase, Phase::Received(_) | Phase::Accepting(_)) {
+            return "The remote decision does not match the local restore. Preserve all copies and inspect the control history.";
+        }
+        local
+    }
+
     fn status(&self, remote: bool) -> Result<Value, HiveError> {
         let (phase, attempt, next) = match &self.phase {
             Phase::Owned { .. } => (
@@ -264,6 +294,8 @@ impl Journal {
                 "Retry sync activate with the same target and approval.",
             ),
         };
+        let chain = remote.then(|| self.chain()).transpose()?;
+        let next = chain.as_ref().map_or(next, |c| self.remote_next(c, next));
         let mut result = json!({
             "workspace_id":self.pair.workspace_id,"device":self.device,"root":self.root,
             "destination":self.pair.github,"phase":phase,"next":next,
@@ -276,12 +308,13 @@ impl Journal {
             // was lost. Activation separately rechecks the target on disk.
             let pins = transfer::incoming_pins(&self.pair.workspace_id, &self.encode()?)?;
             result["snapshot"] = json!(pins);
-            result["approval"] = self.activation_approval(p)?.into();
+            if chain.as_ref().is_none_or(|c| self.phase.can_activate(c)) {
+                result["approval"] = self.activation_approval(p)?.into();
+            }
             result["offer"] = json!(p.oid);
             result["conversations_included"] = json!(p.offer.attempt.conversations);
         }
-        if remote {
-            let chain = self.chain()?;
+        if let Some(chain) = chain {
             let (decision, tx) = if let Some(p) = &chain.pending {
                 ("offered", Some(&p.offer.attempt))
             } else {
