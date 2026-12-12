@@ -249,6 +249,17 @@ fn verify_activation(
     observed: &DirectiveVersion,
     revision: &str,
 ) -> Result<(), HiveError> {
+    if introduced != observed {
+        return Err(workflow::unverified());
+    }
+    verify_activation_delta(before, introduced, revision)
+}
+
+fn verify_activation_delta(
+    before: &DirectiveVersion,
+    introduced: &DirectiveVersion,
+    revision: &str,
+) -> Result<(), HiveError> {
     let (
         before_kind,
         before_area,
@@ -266,7 +277,6 @@ fn verify_activation(
         || activated_revision != revision
         || (before_kind, before_area, before_project, before_descendants)
             != (kind, area, project, descendants)
-        || introduced != observed
     {
         return Err(workflow::unverified());
     }
@@ -354,15 +364,28 @@ fn verify_receipt(
     workspace_id: &str,
     request_id: &str,
 ) -> Result<(), HiveError> {
-    let evidence: activation_receipt::Approval =
-        serde_json::from_str(&receipt.workflow_evidence).map_err(|_| workflow::unverified())?;
-    let result: activation_receipt::ResultRecord =
-        serde_json::from_str(&receipt.result).map_err(|_| workflow::unverified())?;
     let expected = ActivatedDirective {
         id: candidate.id.clone(),
         revision: candidate.revision.clone(),
         scope: candidate.scope.clone(),
     };
+    if approved_directive(receipt, workspace_id, request_id)? != expected
+        || receipt.authorization_ref != candidate.approval_ref
+    {
+        return Err(workflow::unverified());
+    }
+    Ok(())
+}
+
+fn approved_directive(
+    receipt: &HistoricalReceipt,
+    workspace_id: &str,
+    request_id: &str,
+) -> Result<ActivatedDirective, HiveError> {
+    let evidence: activation_receipt::Approval =
+        serde_json::from_str(&receipt.workflow_evidence).map_err(|_| workflow::unverified())?;
+    let result: activation_receipt::ResultRecord =
+        serde_json::from_str(&receipt.result).map_err(|_| workflow::unverified())?;
     if evidence.version != 1
         || result.version != 1
         || evidence.workspace_id != workspace_id
@@ -370,13 +393,54 @@ fn verify_receipt(
         || evidence.fingerprint != receipt.fingerprint
         || evidence.actor_ref != receipt.actor_ref
         || !workflow::valid_ref(&evidence.reviewer_ref)
-        || evidence.approval_ref != candidate.approval_ref
-        || evidence.directive != expected
-        || result.directive != expected
+        || evidence.approval_ref != receipt.authorization_ref
+        || evidence.directive != result.directive
     {
         return Err(workflow::unverified());
     }
-    Ok(())
+    Ok(result.directive)
+}
+
+// A later withdrawal can legitimately change the current Directive. Bind
+// the reviewed scope and approval to the original activation instead.
+#[cfg(target_os = "linux")]
+pub(in crate::dolt) fn verify_activation_history(
+    snapshot: &mut Snapshot,
+    request: &str,
+    receipt: &HistoricalReceipt,
+    introduced: &str,
+) -> Result<(), HiveError> {
+    let target = approved_directive(receipt, &snapshot.workspace_id, request)?;
+    let before = directive_version(snapshot, &target.id, &receipt.base_commit)?;
+    let activated = directive_version(snapshot, &target.id, introduced)?;
+    let (kind, area, project, descendants) = match &target.scope {
+        ReceiptScope::Workspace => ("workspace", None, None, 0),
+        ReceiptScope::Area {
+            id,
+            include_descendants,
+        } => ("area", Some(id), None, i8::from(*include_descendants)),
+        ReceiptScope::Project { id } => ("project", None, Some(id), 0),
+    };
+    if !crate::dolt::is_uuid_v7(&target.id)
+        || !workflow::valid_ref(&target.revision)
+        || !workflow::valid_ref(&receipt.authorization_ref)
+        || (
+            activated.0.as_str(),
+            activated.1.as_ref(),
+            activated.2.as_ref(),
+            activated.3,
+        ) != (kind, area, project, descendants)
+    {
+        return Err(workflow::unverified());
+    }
+    let approval: Vec<bool> = snapshot.exec_rows(
+        |_| format!("SELECT CAST(approval_ref AS BINARY) = ? FROM directives AS OF '{introduced}' WHERE CAST(id AS BINARY) = ? LIMIT 2"),
+        (&receipt.authorization_ref, &target.id),
+    )?;
+    if approval != [true] {
+        return Err(workflow::unverified());
+    }
+    verify_activation_delta(&before, &activated, &target.revision)
 }
 
 #[cfg(test)]

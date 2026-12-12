@@ -274,6 +274,10 @@ impl<'a> Installed<'a> {
         Ok(())
     }
 
+    pub(crate) fn dolt_binary(&self) -> &Path {
+        &self.dolt
+    }
+
     fn dolt_command(&self, cwd: &Path) -> Command {
         let mut command = self.command(&self.dolt, cwd);
         command

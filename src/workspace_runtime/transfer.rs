@@ -371,12 +371,25 @@ fn inspect(
         .permissions(Permissions::from_mode(0o700))
         .tempdir()
         .map_err(io_error)?;
-    let scratch_dir = File::open(scratch.path()).map_err(io_error)?;
-    let installed = Installed::check(&scratch_dir)?;
+    let scratch_dir = ScopedDirectory::open_absolute(scratch.path())?;
+    let installed = Installed::check(scratch_dir.directory_file())?;
     let db = fd_path(store.db.directory_file());
     let schema = workspace.storage_schema_version();
     let revision = verify_db(&installed, &db, id, schema)?;
-    crate::dolt::offline_maintenance::verify_transfer_history(&installed, &db, &revision)?;
+    let receipts =
+        crate::dolt::offline_maintenance::verify_transfer_history(&installed, &db, &revision)?;
+    if receipts != 0 {
+        recovery::inspect_transfer(
+            &scratch_dir,
+            &store,
+            workspace,
+            installed.dolt_binary(),
+            |snapshot| crate::dolt::writes::verify_transfer_receipts(snapshot, &revision, receipts),
+        )
+        .map_err(|_| {
+            unverified("Could not verify receipt evidence and committed effects on a private copy.")
+        })?;
+    }
     let slug = if schema == PROJECT_SLUG_SCHEMA_VERSION {
         "slug"
     } else {

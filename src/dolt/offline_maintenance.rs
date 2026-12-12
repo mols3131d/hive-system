@@ -183,17 +183,19 @@ fn unverified(message: &'static str) -> HiveError {
 }
 
 /// A valid current graph alone can hide a removed receipt, a reused Issue
-/// number or a rolled-back allocator. Require a complete retained history.
+/// number or a rolled-back allocator. Return the number of original receipts
+/// to verify against their introduction commits on a private copy.
 pub(crate) fn verify_transfer_history(
     installed: &Installed<'_>,
     db: &Path,
     revision: &str,
-) -> Result<(), HiveError> {
+) -> Result<usize, HiveError> {
     let invalid =
         || unverified("Retained receipts, Issue numbers or counter history could not be verified.");
     if !is_commit_hash(revision) {
         return Err(invalid());
     }
+    let mut receipts = None;
     for (table, violation) in [
         ("operation_receipts",
             "diff_type <> 'added'
@@ -209,7 +211,7 @@ pub(crate) fn verify_transfer_history(
         // Dolt may end a diff at a historical schema boundary with a warning.
         // Inspect diagnostics on the same session before another query runs.
         let sql = format!(
-            "SELECT COUNT(CASE WHEN {violation} THEN 1 END) AS invalid,
+            "SELECT COUNT(CASE WHEN {violation} THEN 1 END) AS invalid, COUNT(*) AS changes,
              COUNT(CASE WHEN diff_type = 'added' THEN 1 END)
                 <> (SELECT COUNT(*) FROM {table} AS OF '{revision}') AS incomplete
              FROM dolt_diff_{table} AS OF '{revision}'; SHOW WARNINGS LIMIT 1;"
@@ -217,9 +219,14 @@ pub(crate) fn verify_transfer_history(
         let output = installed.dolt(db, &["sql", "-r", "json", "-q", &sql], None)?;
         let results = serde_json::Deserializer::from_str(&output)
             .into_iter::<serde_json::Value>().collect::<Result<Vec<_>, _>>().map_err(|_| invalid())?;
-        if results != [json!({"rows":[{"invalid":0,"incomplete":false}]}), json!({})] {
+        let changes = results.first().and_then(|value| value["rows"][0]["changes"].as_u64())
+            .ok_or_else(invalid)?;
+        if results != [json!({"rows":[{"invalid":0,"changes":changes,"incomplete":false}]}), json!({})] {
             return Err(invalid());
         }
+        if table == "operation_receipts" {
+            receipts = Some(usize::try_from(changes).map_err(|_| invalid())?);
+        }
     }
-    Ok(())
+    receipts.ok_or_else(invalid)
 }

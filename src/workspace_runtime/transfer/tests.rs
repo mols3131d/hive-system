@@ -249,3 +249,84 @@ fn retained_history() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires pinned Dolt, Git and a local filesystem"]
+fn typed_receipts_before_enrollment() {
+    isolated("typed_receipts_before_enrollment", true, |base| {
+        let scratch = File::open(base).unwrap();
+        let installed = Installed::check(&scratch).unwrap();
+        let issue = "0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6c";
+        let revision = "0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6d";
+        let request = "0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6e";
+        for case in ["valid", "empty", "missing-effect", "withdrawn", "unknown"] {
+            let root = base.join(case);
+            fs::create_dir(&root).unwrap();
+            let init = crate::workspace_init::run(&root, true).unwrap();
+            let id = init["workspace_id"].as_str().unwrap();
+            let db = root.join("db");
+            let commit = |sql: &str| {
+                installed.dolt(&db, &["sql", "-q", sql], None).unwrap();
+                installed
+                    .dolt(&db, &["commit", "-Am", "synthetic"], None)
+                    .unwrap();
+            };
+            commit(&format!(
+                "INSERT INTO areas (id,slug,name,revision) VALUES ('{ID}','sample','Sample','{revision}')"
+            ));
+            let operation = if case == "unknown" {
+                "issue.unknown"
+            } else {
+                "issue.create"
+            };
+            let fingerprint = digest(&json!([
+                1, operation, id, ID, "sample", "task", "Sample", null
+            ]))
+            .unwrap();
+            let mut evidence = json!({
+                "version":1,"operation":operation,"workspace_id":id,"area_id":ID,
+                "request_id":request,"fingerprint":fingerprint,"actor_ref":"sample",
+                "authorization_ref":"approval","evidence_id":"example","revision":"rev",
+                "source_ref":"source","issuer_ref":"issuer","withdrawn":case=="withdrawn",
+                "valid_from":"2025-01-01T00:00:00Z","expires_at":"2027-01-01T00:00:00Z"
+            });
+            let mut result = json!({"version":1,"area_id":ID,"issue_id":issue,"number":1,"issue_revision":revision});
+            if case == "empty" {
+                result = json!({});
+                evidence = json!({});
+            }
+            let change = if matches!(case, "empty" | "missing-effect") {
+                String::new()
+            } else {
+                format!("INSERT INTO issues (id,number,area_id,title,type,status,revision,created_at,updated_at)
+                         VALUES ('{issue}',1,'{ID}','Sample','task','backlog','{revision}','2026-01-01','2026-01-01');
+                         UPDATE workspace_counters SET next_value=2;")
+            };
+            commit(&format!("{change}
+                INSERT INTO operation_receipts VALUES ('{request}','{operation}','{fingerprint}','sample',
+                    'approval','{evidence}',DOLT_HASHOF('HEAD'),'{result}','2026-01-01');"));
+            if case == "valid" {
+                // A later title change must not invalidate the original fingerprint.
+                commit("UPDATE issues SET title='Later title'");
+            }
+            let outcome = enroll(id, &root, OWNED);
+            if case == "valid" {
+                outcome.unwrap();
+                assert_eq!(read(id).unwrap().as_deref(), Some(OWNED));
+            } else {
+                let error = outcome.unwrap_err();
+                assert!(
+                    matches!(error.code, ErrorCode::AuthorityUnverified),
+                    "{case}: {error}"
+                );
+                assert_eq!(read(id).unwrap(), None);
+            }
+            assert!(
+                fs::read_to_string("/proc/thread-self/children")
+                    .unwrap()
+                    .trim()
+                    .is_empty()
+            );
+        }
+    });
+}
