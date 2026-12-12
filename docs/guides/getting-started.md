@@ -8,34 +8,40 @@ Choose the Hive data workspace and its reviewed policy revision independently of
 
 ## Install the CLI
 
-For a user-wide Cargo install from GitHub on Ubuntu WSL2, see [Install the CLI](install-cli.md). For an isolated installation tied to your reviewed policy and workspace procedure, use the steps below.
-
-On Ubuntu WSL2, follow the [installation and runtime runbook](wsl2.md) for tool preparation, verified installation, workspace reuse, and an independent restore.
-
-Use a reviewed Hive system revision and its locked Rust dependencies. For the owned v2 runtime and guarded writes, use Linux on a supported local filesystem with procfs and verified Dolt 2.7.6. Check the [runtime requirements and workspace layout](../architecture/dolt-workspace-contract.md) before using a workspace. From the reviewed checkout, select an explicit, user-owned installation root outside the system and external project trees:
-
-```sh
-cargo install --locked --path . --root /absolute/path/to/hive-install
-/absolute/path/to/hive-install/bin/hive --version
-/absolute/path/to/hive-install/bin/hive workspace doctor --help
-```
-
-Record the reviewed source revision with the binary version. Use the installed executable by absolute path or through a user-selected `PATH`. Installation and workspace initialization, registration and runtime start are separate actions. Use the [bootstrap procedure](cli-verification.md#dolt-workspace-initialization) only for an explicitly authorized new workspace.
+For a disposable Ubuntu WSL2 trial, start with [First ready Issue](#first-ready-issue) below. For a user-wide Cargo install from GitHub, see [Install the CLI](install-cli.md).
 
 People and agents can use the installed CLI directly. See [Using Hive with Codex](codex-cli.md) for a scoped agent handoff. Existing users can [remove a previously installed Hive workflow Skill](../../agents-configs/README.md).
 
-## Review one write as an operator
+## First ready Issue
 
-On Linux, start with the registered running workspace. A root Area and a Project need no existing work-root selection. Use the following Bash examples separately. Set `hive` to the installed CLI, `workspace` to the local data root and `actor` to the actual workflow actor. Choose one fresh UUID per intended change and retain it through retries. Keep the inputs and preview private.
+Use synthetic data and a reviewed Hive revision. Follow the [Linux prerequisites](wsl2.md#prepare-the-linux-tools) and [isolated install](wsl2.md#install-from-a-reviewed-revision). Record the installed path, source SHA, version, digest and private ext4 `root` path. Check `"$hive" config setup --help` and `"$hive" issue ready --help`. In that Bash environment, [preflight the empty target, initialize and register once](wsl2.md#initialize-and-register-once). Run the [start and authenticated checks](wsl2.md#start-inspect-and-stop) through `as_reader validate --all`. Leave the runtime running.
+
+Check each command's exit status and JSON `ok` before continuing. Match the workspace UUID `id` to init, verify `active_root: matched`, `runtime.endpoint: committed_identity_verified`, no pending request, a clean working set in doctor and successful validation. Start proves launch ownership. Status can still report `state: unknown` and `endpoint_ownership: unverified`. Stop on a mismatch or missing proof.
+
+### Review one write as an operator
+
+There are six separate decisions on a fresh workspace. Set `actor` to the actual workflow actor (for example, `actor=trial-planner`). Define this Bash helper once. Each call prepares a **new** request and previews it without writing. Run one example at a time and finish its review before preparing another.
 
 ```bash
-change=(area create --slug trial --name Trial --actor "$actor" --request-id "$area_request")
-"$hive" --workspace "$workspace" "${change[@]}" --preview
+workspace="$ws"
+preview_change() {
+  request_id=$(</proc/sys/kernel/random/uuid)
+  change=("$@" --actor "$actor" --request-id "$request_id")
+  "$hive" --json --workspace "$workspace" "${change[@]}" --preview
+}
 ```
 
-Check the workspace UUID, operation, actor, request ID, exact scope, expected revisions, content and effect. A root has null parent and expected parent revision. Preview verifies the selected runtime and normalizes the request. It grants nothing and does not check whether the change will succeed. Save the inspected `review_id` in a shell variable of the same name or read `data.review_id` from the same `--json` result. Keep that value with the original arguments. The receipt fingerprint alone excludes the request ID.
+Start at [Create or reuse the scope](#create-or-reuse-the-scope). Return here after each preview and check the workspace UUID, operation, actor, request ID, scope, expected revisions, content and effect. Read any file locally and compare its `sha256sum` with the preview. Preview verifies the runtime and normalizes inputs. It grants nothing and cannot predict success. Copy `data.review_id` to `review_id`. Keep the original arguments, file bytes, request ID and review ID private and recoverable before proceeding. For example, inspect `declare -p change review_id` locally and keep a private copy. The receipt fingerprint alone excludes the request ID.
 
-Only an authorized operator or trusted host can declare a current decision. For a refusal or withdrawal, stop or supply `--review-id "$review_id" --decision deny` or `--decision withdrawn` with that ID. Both return `AUTHORITY_UNVERIFIED` and leave no decision record. Hive does not manage revocation. If allowing this exact change, supply nonsecret references for the authorization, evidence and revision, source and issuer, plus an RFC 3339 validity interval. The following command **executes the write**.
+Only an authorized operator or trusted host can declare a current decision. On refusal or withdrawal, stop or supply `--review-id "$review_id" --decision deny` or `--decision withdrawn` with that ID in place of `--preview`. Both return `AUTHORITY_UNVERIFIED` and leave no decision record. Hive does not manage revocation.
+
+Only if approving this exact request, set these nonsecret values from your decision. For example, an operator making their own synthetic trial decisions could use the following labels.
+
+- Set `issuer=trial-operator`, `source=trial-review` and `revision=r1` for the issuer, source and evidence revision.
+- Choose authorization and evidence references for each decision, such as `authorization=trial-area` and `evidence_id=trial-1` for the first.
+- Set `valid_from` and `expires_at` to your actual RFC 3339 validity interval (inclusive start, exclusive end). Use `date -u +%FT%TZ` to see the current UTC time.
+
+Never invent another party's approval. The following command **executes the write**.
 
 ```bash
 "$hive" --json --workspace "$workspace" "${change[@]}" \
@@ -45,26 +51,136 @@ Only an authorized operator or trusted host can declare a current decision. For 
   --valid-from "$valid_from" --expires-at "$expires_at"
 ```
 
-Check the result and retain the Area ID and revision. Repeat the review and decision with new inputs for the Project. This creates no slug or membership.
+Expect `data.outcome` to be `confirmed` for a new write and save `data.result` with the request. Agent invocations retain role restrictions and cannot use inline decisions. For existing decisions, keep using `--evidence-file PATH` separately from preview or inline decisions. The host owns identity and permissions. Command lines can appear in process listings and shell history.
+
+### Create or reuse the scope
+
+Before creating records, check for a saved selection if resuming. [Reuse it safely](#resume-safely) if it matches. Otherwise look for an active root Area and active Project. Project names can repeat. Inspect authorized candidates with `area show ID` and `project show ID` on the same workspace. Set `area_id` and `project_id` from verified IDs and skip the corresponding creates. Stop if the choice is unclear.
 
 ```bash
-change=(project create --name Trial --actor "$actor" --request-id "$project_request")
-"$hive" --workspace "$workspace" "${change[@]}" --preview
+"$hive" --json --workspace "$workspace" area list
+"$hive" --json --workspace "$workspace" project list
 ```
 
-Keep using `--evidence-file PATH` for existing decisions. Choose just one of preview, inline decision and evidence file. Agent invocations retain their role restrictions and cannot use inline decisions. Host identity and permissions remain the operator's responsibility. Supply only nonsecret metadata on the command line, which can appear in shell history and process listings.
+Only for a missing Area, preview and [decide](#review-one-write-as-an-operator). Check that parent and expected parent revision are null. Save `data.result.area_id` as `area_id`.
 
-If interrupted, preview refuses a pending writer and never runs recovery. Retry the original command with the retained review ID and current decision or matching evidence file. The writer reconciles before publishing and returns the original result on replay. If proof is unavailable, stop and follow [workspace recovery](../architecture/dolt-workspace-contract.md#workspace-start-stop-and-recovery). Never change the request ID to bypass uncertainty.
+```bash
+preview_change area create --slug trial --name Trial
+```
 
-### Carry a review through an Issue
+Only for a missing Project, do the same and save `data.result.project_id` as `project_id`. Creation assigns no shared slug.
 
-Repeat the preview and explicit decision separately for each row below. Use a fresh request ID for each change. Use either the same registered workspace and explicit selectors or a [saved work root](#select-a-work-root). Run configured calls inside that work root, even when passing `--work-root`. Read each input file locally before deciding. Preview identifies exact bytes with SHA-256 and omits the body. A line-ending change requires a new review. Treat content digests as private too.
+```bash
+preview_change project create --name Trial
+```
+
+In the **fresh trial only**, bind the canonical workspace path and UUID locally. Confirm `pwd -P` is the intended disposable work root. Setup saves the selection under XDG, leaving the work directory untouched. Use exact IDs here. [Readable selectors and optional slug migration](#select-a-work-root) are separate choices.
+
+```bash
+umask 077
+mkdir -p "$XDG_CONFIG_HOME/hive"
+(set -C; cat > "$XDG_CONFIG_HOME/hive/scope-bindings.yml" <<EOF
+version: 1
+workspaces:
+  - alias: trial
+    workspace_id: $id
+    root: "$workspace"
+EOF
+)
+mkdir "$root/work"
+cd "$root/work"
+pwd -P
+```
+
+```bash
+"$hive" --json config setup --work-root "$PWD" --workspace-slug trial \
+  --area "$area_id" --project "$project_id"
+"$hive" --json config show --scope work-root --verify-runtime
+```
+
+Match `work_root`, `workspace_root`, `workspace_id`, `area_id` and `project_id` and require `verification.scope_membership` to be `verified`. This verifies the selected records. It creates no Issues or memberships.
+
+### Plan one task
+
+[Review and decide](#review-one-write-as-an-operator) after **each** `preview_change`. Copy `issue_id` and `issue_revision` from `data.result` on creation. The task starts in `backlog` without a Project, even here in the configured root.
+
+```bash
+preview_change issue create --area "$area_id" --type task --title "Check sample total"
+```
+
+Supply nonblank acceptance criteria. Replace `issue_revision` with `data.result.issue_revision` after the update.
+
+```bash
+criteria="$root/criteria.md"
+(set -C; printf '%s\n' 'The sample total equals 42.' > "$criteria")
+preview_change issue update "$issue_id" --area "$area_id" \
+  --if-match "$issue_id=$issue_revision" --acceptance-file "$criteria"
+```
+
+Check the intended active Project and copy `data.project.revision` to `project_revision`.
+
+```bash
+"$hive" --json project show "$project_id"
+```
+
+Add direct membership. This advances both revisions and leaves the Issue in `backlog`.
+
+```bash
+preview_change project add-issue "$project_id" "$issue_id" --area "$area_id" \
+  --if-match "$project_id=$project_revision" --if-match "$issue_id=$issue_revision"
+```
+
+Use **`data.result.membership.issue_revision`** as `issue_revision` now. Selection moves the Issue to `todo`. It never adds membership.
+
+```bash
+preview_change issue select "$issue_id" --area "$area_id" --if-match "$issue_id=$issue_revision"
+```
+
+### Verify after a restart
+
+Save the Issue UUID, latest revision and `data.confirmed_commit` from selection. [Stop the owned runtime](wsl2.md#start-inspect-and-stop) and require `process_exit: pidfd_verified`. Open a fresh clean Bash shell with the **same** private `root`, HOME, XDG and tool paths. Reuse the install section's `env -i` command without creating a new root. Repeat only the start and authenticated checks with fresh launch credentials. From the operator shell verify the same selection and committed snapshot.
+
+```bash
+cd "$root/work"
+"$hive" --json config show --scope work-root --verify-runtime
+```
+
+Give the assigned Drone the installed path, work root, matching local environment and expected Issue UUID. Run its default read there without scope overrides or reader secrets.
+
+```bash
+"$hive" --json --agent issue ready
+```
+
+Check `context.workspace_id`, `context.db_commit` and `context.scope` against the verified selection and match the exact UUID and revision in `data.items`. Readiness grants no execution permission. [Stop the runtime](wsl2.md#start-inspect-and-stop) as operator when finished.
+
+### If ready is empty
+
+A failed read is different from an empty result. As operator, prefix these checks with `"$hive" --json`. Agents must keep their [role markers](#choose-the-role-for-each-call). Use only authorized reads at the same commit. For paged lists follow `next_cursor` with `--cursor` and the same query while `truncated` is true. Restart checks on a changed commit. Avoid widening scope with `--all`.
+
+| Check | Interpretation |
+| --- | --- |
+| Operator `config show --scope work-root --verify-runtime` | A different root, workspace, Area or Project means wrong scope. Return to the intended root. Default lists require **both** owning Area and direct Project membership. |
+| `issue list` | An empty list means no visible members in that scope. It says nothing about work elsewhere. |
+| `issue show "$issue_id"` only for an authorized exact Issue | Verify `data.issue.area_id`. If the expected Project is absent from an untruncated `data.projects.items`, the Issue is unlinked. A truncated list cannot prove absence. |
+| `issue list --status backlog` | Check `data.issue.acceptance_criteria` with an authorized exact show. Supply criteria only if missing or blank, then select with the current `data.issue.revision`. |
+| `issue blocked` | For an executable `todo` task check `reasons` such as `HOLD`. Report the blocker without fetching related bodies or bypassing it. |
+
+### Resume safely
+
+- Reuse the original root and registration. Skip completed steps, including creating the binding, work directory and criteria file. After a shell interruption [inspect the existing launch](wsl2.md#stop-after-an-interrupted-shell) before restarting. If setup succeeded or its result is uncertain, run `"$hive" --json config show --scope work-root --verify-runtime` from the original work root before new writes. If interrupted before setup, [check for the Area and Project](#create-or-reuse-the-scope) on the explicit workspace. On `ALREADY_EXISTS` inspect and reuse a matching selection. Preserve a different one and use a separate authorized root. Never overwrite existing bindings.
+- Duplicate workspace aliases fail with `INVALID_CONFIG`. For `AMBIGUOUS_SCOPE`, check for conflicting selectors or a shared Project slug and a local alias naming different Projects. Confirm exact UUIDs before proceeding.
+- For an uncertain write, restore the original `change` array (including its request ID), unchanged file bytes and `review_id`. Retry the same write with a current decision or matching evidence file. **Do not call `preview_change` again.** Preview refuses a pending writer. The writer reconciles before publication. `replayed` returns the original result, which can be historical. If proof is unavailable, stop and follow [workspace recovery](../architecture/dolt-workspace-contract.md#workspace-start-stop-and-recovery).
+- Use verified IDs and `issue show "$issue_id"` and `project show "$project_id"` to resume at the first missing step. Never repeat creation just because the configured list is empty. On `STALE_REVISION`, inspect current revisions and changes before preparing a new request and decision. A changed file, including its line endings, needs a new review.
+
+## Carry a review through an Issue
+
+Set `hive` to the installed executable and `workspace` to the registered data root. For further work, repeat the [preview and explicit decision](#review-one-write-as-an-operator) separately for each operation. Use a fresh request ID for each change. Use either the same registered workspace and explicit selectors or a [saved work root](#select-a-work-root). Run configured calls inside that work root, even when passing `--work-root`. Read each input file locally before deciding. Preview identifies exact bytes with SHA-256 and omits the body. A line-ending change requires a new review. Treat content digests as private too.
 
 | Command | Inputs to verify |
 | --- | --- |
 | `issue create` | Owning Area, type, title and optional file. An omitted body differs from an empty file. |
 | `issue update` | Exact Issue revision and edits, including `--acceptance-file` before selection. |
-| `issue select` | Backlog Issue with criteria and the revision returned by the update. |
+| `issue select` | Backlog Issue with criteria and the latest revision, including any membership change. |
 | `project add-issue` | Project, Issue, owning Area and both `--if-match ID=REV` pairs. Keep the new Issue revision from `data.result.membership.issue_revision`. |
 | `artifact create` | Kind, title and Markdown file. To share a brief or result, use the direct Area and its latest revision. Retain the returned Artifact ID, Artifact revision and new Area revision. |
 | `artifact update` | Artifact ID and revision, matching direct Area if linked, and replacement file. Links remain unchanged. |
@@ -89,7 +205,7 @@ For release or submission, provide `--stop-evidence REF --stop-source-ref REF --
 
 ## Select a work root
 
-From the intended project or linked worktree on Linux, select an already running, registered workspace. Starting the workspace and selecting a work scope are separate steps. [WSL2 runtime procedure](wsl2.md#start-inspect-and-stop)
+For other work roots, select an already running, registered workspace from the intended project or linked worktree on Linux. Starting the workspace and selecting a work scope are separate steps. [WSL2 runtime procedure](wsl2.md#start-inspect-and-stop)
 
 For readable setup, create a private `hive/scope-bindings.yml` under your absolute `XDG_CONFIG_HOME` or `~/.config`. Use the workspace UUID from `workspace status`, the canonical data root, and the shared Project slug from `project list`. A Project without a slug can be selected by its exact UUID. To enable shared slugs and assign the first one to an existing Project, follow the [WSL2 procedure](wsl2.md#assign-a-shared-project-slug). This example uses a synthetic UUID and path.
 
