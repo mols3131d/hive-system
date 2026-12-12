@@ -56,7 +56,7 @@ const roles = new Set(["operator", "queen", "overlord", "drone"]);
 const uncertain = new Set(["COMMIT_UNCERTAIN", "UNKNOWN_WRITE_OUTCOME"]);
 
 function diagnostic(raw: Buffer, line: number) {
-  if (!raw.length || raw.length > 4096) return;
+  if (!raw.length || raw.length + 1 > 4096) return;
   const value = JSON.parse(
     new TextDecoder("utf-8", { fatal: true }).decode(raw),
   );
@@ -104,17 +104,17 @@ export function diagnosticSummary(stderr: Buffer) {
   const events = [];
   for (let start = 0, line = 1; start < stderr.length; line++) {
     const lf = stderr.indexOf(10, start);
-    const end = lf < 0 ? stderr.length : lf;
-    const raw = stderr.subarray(start, end);
-    start = end + 1;
+    if (lf < 0) break;
+    const raw = stderr.subarray(start, lf);
+    start = lf + 1;
     try {
       const event = diagnostic(raw, line);
       if (!event) continue;
-      if (events.length === 32) return { events, truncated: true };
+      if (events.length) return { events: [], ambiguous: true };
       events.push(event);
     } catch {
       // Ordinary stderr can include invalid JSON or non-UTF-8 bytes.
     }
   }
-  return { events, truncated: false };
+  return { events, ambiguous: false };
 }

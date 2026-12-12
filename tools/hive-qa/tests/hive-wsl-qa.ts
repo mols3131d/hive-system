@@ -149,9 +149,10 @@ try {
       const summary = "diagnostics.json";
       assert.equal(fs.existsSync(join(log, summary)), enabled);
       if (enabled) {
-        const { stderr, events } = JSON.parse(raw(summary));
+        const { stderr, events, ambiguous } = JSON.parse(raw(summary));
         assert.equal(stderr, target);
-        if (values["expect-diagnostics"]) assert.ok(events.length > 0);
+        assert.equal(ambiguous, false);
+        if (values["expect-diagnostics"]) assert.equal(events.length, 1);
         else if (!events.length)
           console.log("No Hive diagnostics observed. Producer unverified.");
         for (const event of events) {

@@ -97,10 +97,11 @@ node --experimental-ffi "$qa" --workspaces-root "$base" --sandbox first-brief \
 
 Only that agent process receives `HIVE_DIAGNOSTICS=1`. Its private evidence
 directory keeps the original stdout, stderr and exit status. Inspect
-`diagnostics.json` for up to 32 recognized v1 events and their one-based
-stderr line numbers. The summary omits free text, unknown categories and
-lines over 4096 bytes. An older binary or an interrupted process can leave
-no recognized events. Always check the original exit and response. A response
+`diagnostics.json` for the single recognized v1 event and its one-based
+stderr line number. Multiple matches are marked ambiguous. The summary
+omits free text, unknown categories, incomplete lines and lines over 4096
+bytes including the newline. An older binary or an interrupted process can
+leave no recognized events. Always check the original exit and response. A response
 write failure can mask the command outcome. Reconcile uncertain writes
 before retrying. The managed runner and other named commands are unchanged.
 

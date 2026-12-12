@@ -110,18 +110,6 @@ test("named diagnostics retain only bounded event fields and original stderr lin
     [
       "ordinary canary",
       entry({ detail: "canary" }),
-      entry({
-        stage: "parse",
-        role: undefined,
-        outcome: "failure",
-        error_code: "INVALID_ARGUMENT",
-      }),
-      entry({
-        stage: "commit",
-        outcome: "uncertain",
-        error_code: "COMMIT_UNCERTAIN",
-        response_written: false,
-      }),
       entry({ stage: "canary" }),
       entry({ version: 2 }),
       entry({ role: "canary" }),
@@ -139,27 +127,38 @@ test("named diagnostics retain only bounded event fields and original stderr lin
   const original = Buffer.from(stderr);
   const summary = diagnosticSummary(stderr);
   assert.deepEqual(stderr, original);
-  assert.deepEqual(
-    summary.events.map((e) => [
-      e.line,
-      e.outcome,
-      e.error_code,
-      e.response_written,
-    ]),
-    [
-      [2, "success", undefined, true],
-      [3, "failure", "INVALID_ARGUMENT", true],
-      [4, "uncertain", "COMMIT_UNCERTAIN", false],
-    ],
-  );
+  assert.equal(summary.events.length, 1);
+  assert.equal(summary.events[0].line, 2);
   assert.doesNotMatch(JSON.stringify(summary), /canary/);
-  assert.deepEqual(diagnosticSummary(Buffer.from("other")), {
+  for (const fields of [
+    {
+      stage: "parse",
+      role: undefined,
+      outcome: "failure",
+      error_code: "INVALID_ARGUMENT",
+    },
+    {
+      stage: "commit",
+      outcome: "uncertain",
+      error_code: "COMMIT_UNCERTAIN",
+      response_written: false,
+    },
+  ]) {
+    const event = diagnosticSummary(Buffer.from(`${entry(fields)}\n`))
+      .events[0];
+    assert.equal(event.outcome, fields.outcome);
+    assert.equal(event.error_code, fields.error_code);
+    assert.equal(event.response_written, fields.response_written ?? true);
+  }
+  const line = entry({});
+  const count = (s: string) => diagnosticSummary(Buffer.from(s)).events.length;
+  assert.equal(count(line), 0);
+  assert.equal(count(`${line.padEnd(4095)}\n`), 1);
+  assert.equal(count(`${line.padEnd(4096)}\n`), 0);
+  assert.deepEqual(diagnosticSummary(Buffer.from(`${line}\n`.repeat(2))), {
     events: [],
-    truncated: false,
+    ambiguous: true,
   });
-  const many = diagnosticSummary(Buffer.from(`${entry({})}\n`.repeat(33)));
-  assert.equal(many.events.length, 32);
-  assert.equal(many.truncated, true);
 });
 
 test("only the opted-in manual Hive process receives diagnostics", async () => {
