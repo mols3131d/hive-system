@@ -1,0 +1,167 @@
+use super::*;
+use std::os::unix::fs::PermissionsExt;
+use std::{env, fs, path::PathBuf, process::Command};
+
+const TX: &str = "0195f1b2-5000-7000-8000-000000000001";
+
+#[test]
+fn graphql_file_contents_use_standard_base64() {
+    assert_eq!(base64(b"f"), "Zg==");
+    assert_eq!(base64(b"fo"), "Zm8=");
+    assert_eq!(base64(b"foo"), "Zm9v");
+    assert_eq!(base64(&[251, 255, 255]), "+///");
+}
+
+// Use a child test to isolate PATH without mutating the runner's environment.
+// Only the fixture can be found, even if the real gh is installed.
+#[test]
+fn github_protocol() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gh");
+    fs::write(&path, include_bytes!("fake_gh.py")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    let (_, name) = concat!(module_path!(), "::synthetic_host")
+        .split_once("::")
+        .unwrap();
+    let output = Command::new(env::current_exe().unwrap())
+        .args(["--exact", name, "--ignored", "--nocapture"])
+        .env_clear()
+        .env("PATH", dir.path())
+        .env("FAKE_GH_DIR", dir.path())
+        .env("TMPDIR", dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && dir.path().join("state").is_file(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "run via github_protocol with isolated fixture"]
+fn synthetic_host() {
+    let Some(root) = env::var_os("FAKE_GH_DIR") else {
+        return;
+    };
+    assert_eq!(Some(&root), env::var_os("PATH").as_ref());
+    let root = PathBuf::from(root);
+    assert_eq!(
+        fs::read(root.join("gh")).unwrap(),
+        include_bytes!("fake_gh.py")
+    );
+    let fail = |name: &str| fs::write(root.join(name), "").unwrap();
+    let clear = |name: &str| fs::remove_file(root.join(name)).unwrap();
+    let host = Github {
+        repo: "example/transfer".to_owned(),
+        repo_id: 101,
+        node_id: "R_example".to_owned(),
+        account: "example".to_owned(),
+        release_id: 77,
+        control_branch: "hive-control-run1".to_owned(),
+    };
+    let seed = "a".repeat(40);
+    assert_eq!(host.preflight().unwrap(), seed);
+    for bad in [
+        Github {
+            repo_id: 102,
+            ..host.clone()
+        },
+        Github {
+            node_id: "R_other".to_owned(),
+            ..host.clone()
+        },
+        Github {
+            account: "other".to_owned(),
+            ..host.clone()
+        },
+        Github {
+            repo: "example/a?x".to_owned(),
+            ..host.clone()
+        },
+        Github {
+            control_branch: "main".to_owned(),
+            ..host.clone()
+        },
+    ] {
+        assert!(bad.preflight().is_err());
+    }
+    for fault in ["public", "readonly", "immutable", "full", "unreadable"] {
+        fail(fault);
+        assert!(host.preflight().is_err());
+        assert!(host.upload(TX, b"blocked").is_err());
+        clear(fault);
+    }
+    assert!(!root.join("state").exists());
+
+    fail("lost");
+    let bytes = b"\x00\xff\n";
+    let id = host.upload(TX, bytes).unwrap();
+    assert_eq!(host.download(id).unwrap(), bytes);
+    assert!(matches!(
+        host.upload(TX, b"other").unwrap_err().code,
+        ErrorCode::AlreadyExists
+    ));
+    assert!(host.download(id + 1).is_err());
+    fail("corrupt");
+    assert!(host.download(id).is_err());
+    assert!(matches!(
+        host.upload("0195f1b2-5000-7000-8000-000000000002", bytes)
+            .unwrap_err()
+            .code,
+        ErrorCode::UnknownWriteOutcome
+    ));
+    clear("corrupt");
+
+    let offer = host.publish(&seed, b"offer").unwrap();
+    assert!(host.publish(&seed, b"abort").is_err());
+    fail("stale");
+    assert!(matches!(
+        host.publish(&offer, b"cancel").unwrap_err().code,
+        ErrorCode::UnknownWriteOutcome
+    ));
+    clear("stale");
+    fail("readonly");
+    assert!(host.publish(&offer, b"cancel").is_err());
+    clear("readonly");
+    fail("full");
+    let winner = host.publish(&offer, b"accept").unwrap();
+    assert!(host.publish(&offer, b"cancel").is_err());
+    let chain = host.chain(&seed).unwrap();
+    assert_eq!(chain.len(), 2);
+    assert_eq!(chain[0].body, b"offer");
+    assert_eq!(chain[0].parent, seed);
+    assert_eq!(chain[1].parent, offer);
+    assert_eq!(chain[1].body, b"accept");
+    assert_eq!(chain[1].oid, winner);
+    assert!(host.chain(&"b".repeat(40)).is_err());
+    fail("merge");
+    assert!(host.chain(&seed).is_err());
+    clear("merge");
+
+    let (parent, preview) = host.preview_readme("First").unwrap();
+    assert_eq!(preview, "First\n\nOriginal\n");
+    let published = host.publish_readme(&parent, "First").unwrap();
+    assert!(host.publish_readme(&parent, "stale").is_err());
+    let (next, text) = host.preview_readme("Next").unwrap();
+    assert_eq!(next, published);
+    assert_eq!(text, format!("Next\n\n{preview}"));
+    let latest = host.publish_readme(&next, "Next").unwrap();
+    let prior = host.decision(latest, README, MAX_README).unwrap();
+    assert_eq!(prior.body, text.as_bytes());
+    assert!(host.chain(&winner).unwrap().is_empty());
+    clear("lost");
+    clear("full");
+    // Embedded asset metadata exceeds 1 MiB before the last upload.
+    fail("almost-full");
+    let last = host
+        .upload("0195f1b2-5000-7000-8000-000000000003", bytes)
+        .unwrap();
+    assert_eq!(last, 1000);
+    assert_eq!(host.download(last).unwrap(), bytes);
+    assert!(matches!(
+        host.preflight().unwrap_err().code,
+        ErrorCode::ContextLimit
+    ));
+}
