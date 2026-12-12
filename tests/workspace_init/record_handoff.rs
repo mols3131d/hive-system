@@ -627,8 +627,17 @@ fn record_handoff_from_work_root_and_issue() {
 fn record_handoff_requires_explicit_selection_across_pages() {
     use std::fmt::Write;
 
+    const MIXED: &str = "01900000-0000-7000-8000-000000000010";
+    const NOTE: &str = "01900000-0000-7000-8000-000000000011";
+    const ARTIFACT: &str = "01900000-0000-7000-8000-000000000012";
     let mut extra = format!(
-        "INSERT INTO issue_updates VALUES ('{ABSENT}', '{ISSUE}', 'handoff', 'Unselected note', 'fixture-author', UTC_TIMESTAMP(6), NULL);"
+        "INSERT INTO issues (id, number, area_id, title, type, status, revision, created_at, updated_at)
+         VALUES ('{MIXED}', 2, '{AREA}', 'Another Issue', 'task', 'todo', '{REV}', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6));
+         UPDATE workspace_counters SET next_value = 3 WHERE name = 'issue_number';
+         INSERT INTO issue_updates VALUES ('{NOTE}', '{MIXED}', 'handoff', 'Unselected note', 'fixture-author', UTC_TIMESTAMP(6), NULL);
+         INSERT INTO artifacts (id, kind, title, body, author_ref, revision, created_at, substantive_updated_at)
+         VALUES ('{ARTIFACT}', 'handoff', 'Other title', 'Other body', 'fixture-author', 'other-rev', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6));
+         INSERT INTO artifact_issues VALUES ('{ARTIFACT}', '{MIXED}');"
     );
     for n in 1..=26 {
         let id = format!("01900000-0000-7000-8000-00000001{n:04}");
@@ -639,12 +648,32 @@ fn record_handoff_requires_explicit_selection_across_pages() {
         ).unwrap();
     }
     fixture(&extra, |device, root, policy, port| {
+        let mixed = Session::open(device, policy, "#2");
+        let both = mixed.discover();
+        assert_eq!(both["data"]["note"]["id"], NOTE);
+        assert_eq!(both["data"]["artifacts"].as_array().unwrap().len(), 1);
+        assert_eq!(both["data"]["artifacts"][0]["id"], ARTIFACT);
+        assert_eq!(both["data"]["ambiguous"], true);
+        assert_eq!(
+            mixed.context(COORDINATOR, &[], 2)["error"]["code"],
+            "AMBIGUOUS_SCOPE"
+        );
         let session = Session::open(device, policy, "#1");
         let listed = session.discover();
+        for unrelated in [
+            MIXED,
+            NOTE,
+            ARTIFACT,
+            "other-rev",
+            "Other title",
+            "Other body",
+        ] {
+            assert!(!listed.to_string().contains(unrelated));
+        }
         assert!(!listed.to_string().contains("Hidden title"));
         assert!(!listed.to_string().contains("Selected body"));
         assert!(!listed.to_string().contains("Unselected note"));
-        assert_eq!(listed["data"]["note"]["kind"], "issue_update");
+        assert!(listed["data"]["note"].is_null());
         assert_eq!(listed["data"]["ambiguous"], true);
         assert_eq!(listed["data"]["artifacts"].as_array().unwrap().len(), 25);
         assert_eq!(listed["data"]["omitted"], 1);
@@ -708,6 +737,15 @@ fn record_handoff_requires_explicit_selection_across_pages() {
                 "INVALID_ARGUMENT"
             );
         }
+        let mismatched = session.with_evidence(json!({"version":1,"handoff":proof()}), |file| {
+            session.context(
+                COORDINATOR,
+                &["--invocation-id", &uuid(), "--evidence-file", file],
+                6,
+            )
+        });
+        assert_eq!(mismatched["error"]["code"], "UNAUTHORIZED");
+        assert!(!mismatched.to_string().contains("Selected body"));
         let mut stale = proof();
         stale["record"]["revision"] = json!("rev-2");
         let denied = session.disclose(&stale, 6);
