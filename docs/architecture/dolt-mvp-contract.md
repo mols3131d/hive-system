@@ -509,6 +509,8 @@ Verify the implemented workflow evidence, supported agent hosts, end-to-end oper
 
 #### Issue `#34` impact and targeted ownership
 
+The table below records the original plan for `#34`. The Skill work in [#14](https://github.com/mols3131d/hive-system/issues/14) is closed. Current work tracks removal of the bundled Skill in [#137](https://github.com/mols3131d/hive-system/issues/137) and observation of CLI use in a live Codex session in [#134](https://github.com/mols3131d/hive-system/issues/134).
+
 Preserve the adopted Dolt baseline, pinned initial migration (`0001_initial.sql`), stable IDs, domain guards, and already-verified `#10` validation work. Track `#34` follow-ups in their owning issues without restarting the MVP:
 
 | Issue | Impact / block status | Targeted ownership |
