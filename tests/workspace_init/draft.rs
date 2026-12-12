@@ -909,3 +909,6 @@ fn check_creation_ancestry(archive: &str, with_criteria: bool) {
     assert_eq!(response(recovery, 8)["error"]["code"], "COMMIT_UNCERTAIN");
     assert_eq!(fs::read(&marker).unwrap(), pending);
 }
+
+#[path = "draft/receipts.rs"]
+mod receipts;

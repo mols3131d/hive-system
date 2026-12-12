@@ -371,10 +371,8 @@ pub(in crate::dolt) fn check_scope(
     actor: &str,
     receipt: &HistoricalReceipt,
 ) -> Result<ScopedUpdate, HiveError> {
-    let result: UpdateResult =
-        serde_json::from_str(&receipt.result).map_err(|_| workflow::unverified())?;
-    let evidence: UpdateEvidence =
-        serde_json::from_str(&receipt.workflow_evidence).map_err(|_| workflow::unverified())?;
+    let result: UpdateResult = receipt.decode_result()?;
+    let evidence: UpdateEvidence = receipt.decode_evidence()?;
     let scope = Scope {
         workspace: &snapshot.workspace_id,
         actor,

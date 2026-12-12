@@ -563,21 +563,28 @@ pub(in crate::dolt) fn check_scope(
     actor: &str,
     receipt: &HistoricalReceipt,
 ) -> Result<ScopedUpdate, HiveError> {
-    let result: UpdateResult =
-        serde_json::from_str(&receipt.result).map_err(|_| workflow::unverified())?;
-    let evidence: UpdateEvidence =
-        serde_json::from_str(&receipt.workflow_evidence).map_err(|_| workflow::unverified())?;
+    if receipt.kind != KIND || receipt.actor_ref != actor {
+        return Err(workflow::unverified());
+    }
+    let result = receipt.decode_result::<UpdateResult>();
+    let evidence = receipt.decode_evidence::<UpdateEvidence>();
+    if result
+        .as_ref()
+        .is_ok_and(|r| r.area_id != area || r.issue_id != issue)
+        || evidence
+            .as_ref()
+            .is_ok_and(|e| e.area_id != area || e.issue_id != issue)
+    {
+        return Err(workflow::unverified());
+    }
+    let (result, evidence) = (result?, evidence?);
     let scope = Scope {
         workspace: &snapshot.workspace_id,
         actor,
         area,
         issue,
     };
-    if receipt.kind != KIND
-        || receipt.actor_ref != actor
-        || result.version != 1
-        || result.area_id != area
-        || result.issue_id != issue
+    if result.version != 1
         || !is_uuid_v7(&result.issue_revision)
         || result.fields.is_empty()
         || !result

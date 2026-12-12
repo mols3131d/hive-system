@@ -431,13 +431,18 @@ pub(in crate::dolt) fn check_scope(
     if receipt.kind != KIND || receipt.actor_ref != actor {
         return Err(workflow::unverified());
     }
-    let result: CreateResult =
-        serde_json::from_str(&receipt.result).map_err(|_| workflow::unverified())?;
-    let evidence: CreateEvidence =
-        serde_json::from_str(&receipt.workflow_evidence).map_err(|_| workflow::unverified())?;
+    let result = receipt.decode_result::<CreateResult>();
+    let evidence = receipt.decode_evidence::<CreateEvidence>();
+    // Either readable payload can establish a scope denial independently.
+    if result
+        .as_ref()
+        .is_ok_and(|r| r.area_id != area || issue.is_some_and(|id| id != r.issue_id))
+        || evidence.as_ref().is_ok_and(|e| e.area_id != area)
+    {
+        return Err(workflow::unverified());
+    }
+    let (result, evidence) = (result?, evidence?);
     if result.version != 1
-        || result.area_id != area
-        || issue.is_some_and(|id| id != result.issue_id)
         || !is_uuid_v7(&result.issue_id)
         || !is_uuid_v7(&result.issue_revision)
         || result.number == 0

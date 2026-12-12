@@ -30,6 +30,20 @@ pub(super) struct HistoricalReceipt {
     pub(super) result: String,
 }
 
+#[cfg(target_os = "linux")]
+impl HistoricalReceipt {
+    // These bytes belong to a committed write. Failure to decode them
+    // cannot establish a refusal. Current decision files are read separately.
+    pub(super) fn decode_result<R: serde::de::DeserializeOwned>(&self) -> Result<R, HiveError> {
+        serde_json::from_str(&self.result).map_err(|_| crate::error::pending_commit_uncertain())
+    }
+
+    pub(super) fn decode_evidence<E: serde::de::DeserializeOwned>(&self) -> Result<E, HiveError> {
+        serde_json::from_str(&self.workflow_evidence)
+            .map_err(|_| crate::error::pending_commit_uncertain())
+    }
+}
+
 pub(super) fn receipt_at(
     snapshot: &mut Snapshot,
     request_id: &str,

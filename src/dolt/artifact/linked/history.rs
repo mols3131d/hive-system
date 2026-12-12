@@ -91,10 +91,8 @@ pub(in crate::dolt) fn check_receipt(
     actor: &str,
     receipt: &HistoricalReceipt,
 ) -> Result<Receipt, HiveError> {
-    let evidence: Evidence =
-        serde_json::from_str(&receipt.workflow_evidence).map_err(|_| workflow::unverified())?;
-    let result: ResultRow =
-        serde_json::from_str(&receipt.result).map_err(|_| workflow::unverified())?;
+    let result: ResultRow = receipt.decode_result()?;
+    let evidence: Evidence = receipt.decode_evidence()?;
     let created = workflow::parse_time(&receipt.created_at).ok_or_else(workflow::unverified)?;
     evidence.verify(
         &snapshot.workspace_id,

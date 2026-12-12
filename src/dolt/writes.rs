@@ -573,7 +573,18 @@ pub(super) fn execute<'a>(
                 request.record_id,
                 request.actor,
                 &receipt,
-            )?;
+            )
+            .or_else(|error| {
+                // Issue scope denials precede fingerprint conflicts. When the
+                // stored payload cannot be decoded, still distinguish a reused
+                // UUID from a retry of the same write.
+                if matches!(request.kind, Kind::Create | Kind::Update)
+                    && matches!(error.code, ErrorCode::CommitUncertain)
+                {
+                    check_fingerprint(&receipt.fingerprint, request.fingerprint, request.kind)?;
+                }
+                Err(error)
+            })?;
             check_fingerprint(&receipt.fingerprint, request.fingerprint, request.kind)?;
             if let ScopedReceipt::Create(result) = &scoped {
                 result.check_current_scope(snapshot)?;
