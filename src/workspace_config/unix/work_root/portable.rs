@@ -189,6 +189,10 @@ impl Store {
         })
     }
 
+    pub(super) fn has_bindings(&self) -> Result<bool, HiveError> {
+        Self::exists(&self.0.join(BINDINGS))
+    }
+
     pub(super) fn binding(&self, key: &str, by_uuid: bool) -> Result<Binding, HiveError> {
         if !by_uuid && !valid_alias(key) {
             return Err(HiveError::new(

@@ -38,6 +38,8 @@ pub(crate) mod label;
 pub(crate) mod offline_maintenance;
 pub(crate) mod operation;
 mod project;
+#[cfg(target_os = "linux")]
+pub(crate) mod readiness;
 #[cfg(any(test, target_os = "linux"))]
 mod receipt_history;
 mod records;

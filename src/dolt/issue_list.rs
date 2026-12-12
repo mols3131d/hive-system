@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use crate::cli::{IssueListArgs, ProjectId};
 use crate::error::{ErrorCode, HiveError};
 
-use super::issue_readiness::Readiness;
+use super::issue_readiness::{READY_CANDIDATE, Readiness};
 use super::records::{IssueStatus, is_canonical_label_name, is_issue_type};
 use super::{DoltFailure, DoltSuccess, ReadSource, Snapshot, is_uuid_v7};
 
@@ -296,7 +296,7 @@ fn summary_rows(
         }
     }
     if view != IssueView::List {
-        predicates.push("CAST(i.status AS BINARY) = 'todo' AND CAST(i.type AS BINARY) IN ('feature', 'task', 'bug')");
+        predicates.push(READY_CANDIDATE);
     }
     params.extend([SqlValue::from(limit), SqlValue::from(offset)]);
     snapshot.exec_rows(

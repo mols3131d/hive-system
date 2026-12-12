@@ -1148,6 +1148,39 @@ pub(crate) fn record_output_preferences(
     output_preferences(options, absolute_env("HOME").as_deref(), format).map(|_| ())
 }
 
+/// Inspect only the saved work scope, retaining the exact directory handle
+/// for a later identity check. Missing setup and invalid setup are distinct.
+pub(crate) fn saved_work_scope(path: &Path) -> Result<(ScopedDirectory, Effective), HiveError> {
+    let home = absolute_env("HOME");
+    let root = WorkRoot::discover(Some(path), home.as_deref())?;
+    if path != root.directory.path {
+        return Err(invalid("Supply the canonical absolute work root."));
+    }
+    if root.settings.is_none()
+        && (root.attachment.is_none() || !Store::required(home.as_deref())?.has_bindings()?)
+    {
+        return Err(HiveError::new(
+            ErrorCode::Blocked,
+            "The saved work scope is incomplete.",
+        ));
+    }
+    let selected = Effective::select(
+        &root,
+        &CommonOptions {
+            workspace: None,
+            work_root: Some(path.to_owned()),
+            project: None,
+            format: None,
+        },
+        None,
+        ScopeNeeds {
+            area: Some("--area"),
+            project: Some("--project"),
+        },
+    )?;
+    Ok((root.directory, selected))
+}
+
 pub(crate) fn resolve_records(
     options: &CommonOptions,
     area: Option<&str>,
