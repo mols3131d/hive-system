@@ -10,7 +10,7 @@ const help = `Usage: node tools/hive-qa/hive-wsl-qa.ts [--workspaces-root PATH] 
   status
   stop
   clean
-  hive --role overlord|queen <Hive fixture command>
+  hive [--diagnostics] --role overlord|queen <Hive fixture command>
 
 Requires an FFI-enabled Node.js build (26.1.0 or newer).
 Run with node --experimental-ffi on 64-bit Ubuntu WSL2.`;
@@ -56,6 +56,8 @@ async function main(argv: string[]): Promise<number> {
       : {};
   if (!["run", "hive"].includes(command) && args.length)
     throw new QAError(`Unexpected option for ${command}.`);
+  const diagnostics = command === "hive" && args[0] === "--diagnostics";
+  if (diagnostics) args.shift();
   const role = args[1];
   if (
     command === "hive" &&
@@ -131,7 +133,22 @@ async function main(argv: string[]): Promise<number> {
             sandbox,
             role,
             args.slice(2),
+            diagnostics,
           );
+          if (diagnostics) {
+            try {
+              const { diagnosticSummary } = await import(
+                "./src/platform/diagnostics.ts"
+              );
+              const step = String(sandbox.index).padStart(2, "0");
+              writeJson(join(log, "diagnostics.json"), {
+                stderr: `${step}-agent-hive.stderr`,
+                ...diagnosticSummary(stderr),
+              });
+            } catch {
+              // A missing summary must preserve both streams and the Hive exit.
+            }
+          }
           process.stdout.write(stdout);
           process.stderr.write(stderr);
           return code < 0 ? 128 - code : code;

@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::config_git::{EMPTY_GIT_TREE, InitialAssetProof};
+use crate::diagnostics::{self, Stage};
 use crate::dolt::{DOLT_VERSION, STORAGE_SCHEMA_VERSION};
 use crate::error::{ErrorCode, HiveError};
 use crate::local_path::{current_dir, json_path};
@@ -51,6 +52,7 @@ impl Prepared {
 }
 
 fn absolute_target(target: &Path) -> Result<PathBuf, HiveError> {
+    diagnostics::stage(Stage::Target);
     let input = json_path(target)?;
     if input.trim().is_empty() || input.contains("://") || input.chars().any(char::is_control) {
         return Err(invalid_target("Supply an explicit local directory path."));
@@ -118,6 +120,7 @@ pub(crate) fn inspect_empty_target(target: &Path) -> Result<Value, HiveError> {
 }
 
 pub(crate) fn probe_versions() -> Result<Value, HiveError> {
+    diagnostics::stage(Stage::Tools);
     // Dolt's version command initializes its global config and event
     // directory. Keep them outside any workspace and the user's home/XDG.
     let scratch = tempfile::Builder::new()
@@ -179,7 +182,9 @@ pub(super) fn run(target: &Path, register_runtime: bool) -> Result<Value, HiveEr
     private_dir(&scratch).map_err(with_stage)?;
     let scratch_fd = open_directory(&scratch).map_err(with_stage)?;
     let result = (|| {
+        diagnostics::stage(Stage::Tools);
         let tools = tools::Installed::check(&scratch_fd)?;
+        diagnostics::stage(Stage::Write);
         private_dir(&payload)?;
         for name in PAYLOAD_ENTRIES {
             private_dir(&payload.join(name))?;

@@ -56,6 +56,7 @@ impl Request<'_> {
         input: &WriteReview,
         execute: impl FnOnce(String, Decision<E>) -> Result<DoltSuccess, HiveError>,
     ) -> Result<DoltSuccess, HiveError> {
+        crate::diagnostics::stage(crate::diagnostics::Stage::Workflow);
         if let Some(path) = &input.evidence_file {
             return execute(self.fingerprint, read_decision(path)?);
         }

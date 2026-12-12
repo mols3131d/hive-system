@@ -25,6 +25,7 @@ use super::{
         HistoricalReceipt, has_receipt_history, receipt_at, receipt_introduction, valid_sha256,
     },
 };
+use crate::diagnostics::{self, Stage};
 use crate::error::{ErrorCode, HiveError, pending_commit_uncertain as uncertain};
 use crate::workspace_config::Candidate;
 use crate::workspace_runtime::{RuntimeTarget, WriterRuntime, token, with_writer_runtime};
@@ -245,6 +246,7 @@ pub(super) fn read_decision<E: serde::de::DeserializeOwned>(
 pub(super) fn read_workflow_object<T: serde::de::DeserializeOwned>(
     path: &Path,
 ) -> Result<T, HiveError> {
+    diagnostics::stage(Stage::Workflow);
     let bytes = read_evidence_bytes(path, workflow::MAX_DECLARATION_BYTES)?;
     workflow::parse_json_object::<_, serde_json::Error>(
         serde_json::from_slice(&bytes).map_err(|_| workflow::unverified())?,
@@ -526,14 +528,17 @@ pub(super) fn execute<'a>(
     mutation: &impl Mutation,
 ) -> Result<DoltSuccess, HiveError> {
     let request = mutation.identity();
+    diagnostics::stage(Stage::Workflow);
     mutation.verify_decision(observe_time()?)?;
     with_writer_runtime(workspace, target, |runtime, snapshot| {
+        diagnostics::stage(Stage::Workflow);
         mutation.verify_locked_authorization(observe_time()?)?;
         mutation.check_scope(snapshot)?;
         if let Some(recovered) = reconcile(runtime, workspace.workspace_id())? {
             *snapshot = recovered;
             mutation.check_scope(snapshot)?;
         }
+        diagnostics::stage(Stage::Receipt);
         require_clean(&mut snapshot.connection, &snapshot.commit)?;
         let commit = snapshot.commit.clone();
         let existing =
@@ -590,6 +595,8 @@ pub(super) fn execute<'a>(
             let (introduced, result) = apply(runtime, mutation, snapshot, &commit)?;
             ("confirmed", commit.clone(), introduced, result)
         };
+        diagnostics::stage(Stage::Receipt);
+        diagnostics::receipt(outcome);
         let VerifiedReceipt { result, scope } = verified;
         Ok(DoltSuccess {
             context: json!({
@@ -624,6 +631,7 @@ fn apply(
 ) -> Result<(String, VerifiedReceipt), HiveError> {
     let request = mutation.identity();
     let mut writer = open_verified_writer(runtime, request.kind, request.area_id, false)?;
+    diagnostics::stage(Stage::Write);
     require_clean(&mut writer.connection, base)?;
     let db = &mut writer.connection;
     let session_id = visible_session(db, None)?;
@@ -635,6 +643,7 @@ fn apply(
         .start_transaction(TxOpts::default())
         .map_err(read_error)?;
     require_clean(&mut tx, base)?;
+    diagnostics::stage(Stage::Validation);
     let guard = mutation.guard(&mut tx, snapshot)?;
 
     let observed = observe_time()?;
@@ -644,6 +653,7 @@ fn apply(
     let workflow_evidence = mutation.write_evidence(now)?;
     let timestamp = workflow::format_observed_at(now);
     let sql_time = timestamp[..26].replace('T', " ");
+    diagnostics::stage(Stage::Write);
     let staged = mutation.stage(&mut tx, guard, now, &sql_time)?;
     let receipt = HistoricalReceipt {
         fingerprint: request.fingerprint.to_owned(),
@@ -685,24 +695,31 @@ fn apply(
     let entry = runtime
         .publish_pending(encode(&marker, request.kind)?.as_bytes())
         .map_err(|_| uncertain())?;
+    diagnostics::stage(Stage::Workflow);
     mutation.verify_decision(observe_time()?)?;
     runtime.check().map_err(|_| uncertain())?;
     if let Err(error) = mutation.verify_commit_delegation(&receipt.workflow_evidence) {
         // An acknowledged ROLLBACK ends this transaction. Keep its marker
         // unless committed history and the authoritative working set agree.
+        diagnostics::stage(Stage::Recovery);
         tx.rollback().map_err(|_| uncertain())?;
         drop(writer);
         let mut rolled_back = runtime.open(false).map_err(|_| uncertain())?;
+        diagnostics::stage(Stage::Recovery);
         if marker.resolve(&mut rolled_back).map_err(|_| uncertain())? != "rolled_back" {
             return Err(uncertain());
         }
         runtime.clear_pending(entry).map_err(|_| uncertain())?;
+        diagnostics::recovered("rolled_back");
+        diagnostics::stage(Stage::Workflow);
         return Err(error);
     }
+    diagnostics::stage(Stage::Commit);
     tx.commit().map_err(|_| uncertain())?;
     drop(writer);
 
     let mut confirmed = runtime.open(false).map_err(|_| uncertain())?;
+    diagnostics::stage(Stage::Confirmation);
     let result = confirm(&mut confirmed, &marker)
         .map_err(|_| uncertain())?
         .ok_or_else(uncertain)?;
@@ -714,6 +731,7 @@ fn reconcile(runtime: &WriterRuntime<'_>, workspace: &str) -> Result<Option<Snap
     if !runtime.has_pending()? {
         return Ok(None);
     }
+    diagnostics::stage(Stage::Recovery);
     let entry = runtime
         .pending()
         .map_err(|_| uncertain())?
@@ -721,12 +739,15 @@ fn reconcile(runtime: &WriterRuntime<'_>, workspace: &str) -> Result<Option<Snap
     let marker = Pending::read(&entry.bytes, workspace, runtime.launch_nonce())?;
     let kind = marker.operation()?;
     let mut observer = open_verified_writer(runtime, kind, marker.area_scope(kind), true)?;
+    diagnostics::stage(Stage::Recovery);
     visible_session(&mut observer.connection, Some(marker.session_id)).map_err(|_| uncertain())?;
 
     // Take a fresh committed snapshot after positive same-launch session evidence.
     let mut snapshot = runtime.open(false).map_err(|_| uncertain())?;
-    marker.resolve(&mut snapshot).map_err(|_| uncertain())?;
+    diagnostics::stage(Stage::Recovery);
+    let outcome = marker.resolve(&mut snapshot).map_err(|_| uncertain())?;
     runtime.clear_pending(entry).map_err(|_| uncertain())?;
+    diagnostics::recovered(outcome);
     Ok(Some(snapshot))
 }
 

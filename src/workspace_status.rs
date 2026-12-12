@@ -45,6 +45,7 @@ mod unix {
 
     use crate::cli::{CommonOptions, DoltTargetArgs, Format};
     use crate::config_file::ScopedDirectory;
+    use crate::diagnostics::{self, Stage};
     use crate::dolt::{DoltTarget, committed_identity, inspect_workspace_db};
     use crate::error::{ErrorCode, HiveError};
     use crate::local_path::json_path;
@@ -65,6 +66,7 @@ mod unix {
             .then(|| DoltTarget::parse(target))
             .transpose()?;
         let selection = select_workspace(options, format)?;
+        diagnostics::stage(Stage::Runtime);
         let workspace = &selection.candidate;
         let workspace_id = workspace.workspace_id();
         let root = json_path(&workspace.root.path)?;
@@ -98,6 +100,9 @@ mod unix {
         };
 
         let pending = read_state(state, "pending-request.json")?.is_some();
+        if pending {
+            diagnostics::pending_observed();
+        }
         let migration = state
             .map(|state| state.contains(c"project-slug-migration.json"))
             .transpose()?

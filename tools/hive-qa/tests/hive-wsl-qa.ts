@@ -8,7 +8,11 @@ import { info } from "../src/platform/files.ts";
 import { platform } from "../src/sandbox/sandbox.ts";
 
 const { values } = parseArgs({
-  options: { base: { type: "string" }, config: { type: "string" } },
+  options: {
+    base: { type: "string" },
+    config: { type: "string" },
+    "expect-diagnostics": { type: "boolean" },
+  },
 });
 const base = values.base ?? assert.fail("Pass --base for a fresh WSL fixture.");
 const configPath =
@@ -30,10 +34,19 @@ const install = [
   resolve(dirname(configPath), tools.dolt),
 ];
 
-function invoke(label: string, sandbox: string, args: string[], expected = 0) {
+function invoke(
+  label: string,
+  sandbox: string,
+  args: string[],
+  expected = 0,
+  hook?: string,
+) {
   const command = [
     "--experimental-ffi",
     "--disable-warning=ExperimentalWarning",
+    ...(hook
+      ? ["--import", `data:text/javascript,${encodeURIComponent(hook)}`]
+      : []),
     cli,
     "--workspaces-root",
     base,
@@ -109,6 +122,101 @@ try {
       second.project_id,
     ]).ok,
   );
+  for (const [label, args, exit] of [
+    ["read", ["project", "show"], 0],
+    ["denial", ["area", "show", first.area_id], 6],
+  ] as const) {
+    const evidence = join(sandboxes, "alpha/evidence");
+    const call = (enabled: boolean) => {
+      const name = `${label}-diagnostics-${enabled ? "on" : "off"}`;
+      const previous = new Set(fs.readdirSync(evidence));
+      invoke(
+        name,
+        "alpha",
+        [
+          "hive",
+          ...(enabled ? ["--diagnostics"] : []),
+          "--role",
+          "queen",
+          ...args,
+        ],
+        exit,
+      );
+      const created = fs
+        .readdirSync(evidence)
+        .filter((dir) => !previous.has(dir));
+      assert.equal(created.length, 1);
+      const log = join(evidence, created[0]);
+      const raw = (file: string) => fs.readFileSync(join(log, file), "utf8");
+      const target = fs
+        .readdirSync(log)
+        .find((file) => file.endsWith("-agent-hive.stderr"));
+      assert.ok(target);
+      const out = raw(target.replace(/stderr$/, "stdout"));
+      assert.equal(out, fs.readFileSync(join(proof, `${name}.stdout`), "utf8"));
+      assert.equal(raw(target.replace(/stderr$/, "exit")), `${exit}\n`);
+      const summary = "diagnostics.json";
+      assert.equal(fs.existsSync(join(log, summary)), enabled);
+      if (enabled) {
+        const { stderr, events, ambiguous } = JSON.parse(raw(summary));
+        assert.equal(stderr, target);
+        assert.equal(ambiguous, false);
+        if (values["expect-diagnostics"]) assert.equal(events.length, 1);
+        else if (!events.length)
+          console.log("No Hive diagnostics observed. Producer unverified.");
+        for (const event of events) {
+          const line = JSON.parse(raw(target).split("\n")[event.line - 1]);
+          assert.equal(line.event, "hive.diagnostic");
+          assert.equal(line.invocation_id, event.invocation_id);
+          assert.equal(event.role, "queen");
+          assert.equal(event.response_written, true);
+          assert.equal(event.outcome, exit ? "failure" : "success");
+          assert.equal(event.error_code, exit ? "UNAUTHORIZED" : undefined);
+        }
+      } else assert.doesNotMatch(raw(target), /hive\.diagnostic/);
+      return out;
+    };
+    assert.equal(call(false), call(true));
+  }
+  // Capture a synthetic uncertain exit through the real sandbox before
+  // failing only the optional summary. Never induce a real uncertain write.
+  const sandboxModule = new URL("../src/sandbox/sandbox.ts", import.meta.url);
+  for (const fault of ["import", "write"]) {
+    const hook = `
+      import { registerHooks } from "node:module";
+      import { mkdirSync } from "node:fs";
+      import { Sandbox } from "${sandboxModule}";
+      const invoke = Sandbox.prototype.invoke;
+      Sandbox.prototype.invoke = async function (name, argv, ...args) {
+        if (name !== "agent-hive") return invoke.call(this, name, argv, ...args);
+        const child = [process.execPath, "-e",
+          'console.log(JSON.stringify({ok:false,error:{code:"COMMIT_UNCERTAIN"}})); console.error("raw stderr"); process.exitCode=8'];
+        const raw = await invoke.call(this, name, child, ...args);
+        if ("${fault}" === "write") mkdirSync(this.log + "/diagnostics.json");
+        else registerHooks({load(url, context, next) {
+          if (url.endsWith("/platform/diagnostics.ts")) throw new Error("EIO");
+          return next(url, context);
+        }});
+        return raw;
+      };
+    `;
+    const label = `summary-${fault}-failure`;
+    const stderr = invoke(
+      label,
+      "alpha",
+      ["hive", "--diagnostics", "--role", "queen", "project", "show"],
+      8,
+      hook,
+    );
+    const log = /^Private evidence: (.+)\nraw stderr\n$/.exec(stderr)?.[1];
+    assert.ok(log, stderr);
+    assert.ok(!info(join(log, "failure.json")));
+    assert.ok(!info(join(log, "diagnostics.json"))?.isFile());
+    assert.equal(
+      fs.readFileSync(join(proof, `${label}.stdout`), "utf8"),
+      '{"ok":false,"error":{"code":"COMMIT_UNCERTAIN"}}\n',
+    );
+  }
   for (const sandbox of ["port-conflict", "invalid-env"])
     fs.mkdirSync(join(sandboxes, sandbox), { mode: 0o700 });
   fs.writeFileSync(

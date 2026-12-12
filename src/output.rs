@@ -60,7 +60,10 @@ pub(crate) fn success(
             },
         ),
     };
-    if written && stdout.flush().is_ok() {
+    let written = written && stdout.flush().is_ok();
+    drop(stdout);
+    crate::diagnostics::finish(Some(command), None, written);
+    if written {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -112,6 +115,7 @@ pub(crate) fn failure(
             write_json(&mut stdout, &envelope) && stdout.flush().is_ok()
         }
     };
+    crate::diagnostics::finish(command, Some(error.code), written);
     if written {
         ExitCode::from(error.code.exit_status())
     } else {

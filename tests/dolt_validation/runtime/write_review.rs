@@ -2,6 +2,9 @@
 use super::*;
 use serde_json::json;
 
+#[path = "write_review/diagnostics.rs"]
+mod diagnostics;
+
 fn trial_binary() -> PathBuf {
     std::env::var_os("HIVE_RUNTIME_TEST_BIN")
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_hive").into())
@@ -100,21 +103,24 @@ impl Trial {
         trial
     }
 
-    fn run(&self, args: &[&str], exit: i32) -> Value {
+    fn command(&self, args: &[&str]) -> Command {
         let root = &self.fixture.root;
         let mut command = Command::new(&self.binary);
         command.arg("--json");
         if !args.contains(&"--work-root") || args.starts_with(&["config", "setup"]) {
             command.arg("--workspace").arg(root.join("workspace"));
         }
-        let output = command
+        command
             .env_clear()
             .env("HOME", root.join("home"))
             .env("XDG_STATE_HOME", root.join("state"))
             .current_dir(root.join("work"))
-            .args(args)
-            .output()
-            .unwrap();
+            .args(args);
+        command
+    }
+
+    fn run(&self, args: &[&str], exit: i32) -> Value {
+        let output = self.command(args).output().unwrap();
         assert_eq!(output.status.code(), Some(exit), "{args:?}: {output:?}");
         assert!(output.stderr.is_empty(), "{output:?}");
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();

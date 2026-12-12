@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { constants } from "node:os";
 import { dirname, join, relative } from "node:path";
+import { shareableErrorCodes } from "../platform/diagnostics.ts";
 import {
   digest,
   encode,
@@ -242,40 +243,6 @@ const shareableCommands = new Set([
   "workspace status",
   "workspace stop",
 ]);
-const shareableErrorCodes = new Set([
-  "INTERNAL_ERROR",
-  "INVALID_ARGUMENT",
-  "INVALID_CONFIG",
-  "AMBIGUOUS_SCOPE",
-  "CONTEXT_LIMIT",
-  "NOT_FOUND",
-  "INVALID_RECORD",
-  "INVALID_TRANSITION",
-  "BLOCKED",
-  "INCOMPATIBLE_POLICY",
-  "SCHEMA_INCOMPATIBLE",
-  "CONSTRAINT_VIOLATION",
-  "ALREADY_EXISTS",
-  "REQUEST_CONFLICT",
-  "ALREADY_CLAIMED",
-  "CLAIM_CONFLICT",
-  "CLAIM_MISMATCH",
-  "STALE_REVISION",
-  "STALE_CURSOR",
-  "CONCURRENT_CHANGE",
-  "LOCK_BUSY",
-  "DIRTY_CONFLICT",
-  "UNAUTHORIZED",
-  "AUTHORITY_UNVERIFIED",
-  "RUNTIME_UNAVAILABLE",
-  "OBJECT_UNAVAILABLE",
-  "POLICY_UNAVAILABLE",
-  "IO_ERROR",
-  "NOT_IMPLEMENTED",
-  "UNKNOWN_WRITE_OUTCOME",
-  "COMMIT_UNCERTAIN",
-]);
-
 export function share(store: Store, run: string, evidenceId: string) {
   const [folder, manifest] = runDir(store, run);
   return store.publishBatch<{ path: string; already_published: boolean }>(

@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use crate::cli::{CommonOptions, DoltTargetArgs, Format, WorkspaceCommand};
 use crate::config_file::ScopedDirectory;
+use crate::diagnostics::{self, Stage};
 use crate::dolt::{DOLT_VERSION, DoltTarget, Snapshot, is_database_name, is_uuid, parse_port};
 use crate::error::{ErrorCode, HiveError};
 use crate::local_path::json_path;
@@ -117,6 +118,7 @@ fn with_registered<T>(
     ) -> Result<T, HiveError>,
 ) -> Result<T, HiveError> {
     let workspace = select_workspace(options, format)?.candidate;
+    diagnostics::stage(Stage::Runtime);
     let id = workspace.workspace_id();
     let root = json_path(&workspace.root.path)?;
     let state = find_state(id, &workspace.root.path)?
@@ -634,6 +636,7 @@ fn with_selected_runtime<T>(
     inspect_pending: bool,
     operation: impl FnOnce(&WriterRuntime<'_>, &mut Snapshot, bool) -> Result<T, HiveError>,
 ) -> Result<T, HiveError> {
+    diagnostics::stage(Stage::Runtime);
     let id = workspace.workspace_id();
     let root = json_path(&workspace.root.path)?;
     let state = find_state(id, &workspace.root.path)?
@@ -681,6 +684,9 @@ fn with_selected_runtime<T>(
         Ok(pending)
     };
     let pending = check_selection()?;
+    if pending {
+        diagnostics::pending_observed();
+    }
     let server: Server = read_json(Some(&state), "server.json")?
         .ok_or_else(|| unverified("No owned server is recorded."))?;
     check_server(&server, id, root)?;
