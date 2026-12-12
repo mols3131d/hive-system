@@ -412,7 +412,7 @@ fn draft_links_guard_both_ends_and_recover() {
         d.binary = current;
         prepared
     });
-    let (request, receipt, prior_item) = with_running(&d, &root, |port| {
+    let (request, receipt, prior_item, denied) = with_running(&d, &root, |port| {
         let (file, request) = prior.unwrap_or_else(|| prepare(&d, port));
         let blocked = apply(&d, &cwd, DRONE, &[&request], 6);
         assert_eq!(blocked[0]["error"]["code"], "UNAUTHORIZED");
@@ -483,6 +483,7 @@ fn draft_links_guard_both_ends_and_recover() {
         let standalone = File::open(&d, &cwd, &["new", "artifact", "--title", "Alone"]);
         let pending = status(&d, &cwd, DRONE);
         let area_request = direct.decision(&d, &pending, "artifact.create", "allow");
+        let denied = direct.decision(&d, &pending, "artifact.create", "deny");
         let bare_request = standalone.decision(&d, &pending, "artifact.create", "allow");
         let saved = apply(&d, &cwd, DRONE, &[&area_request, &bare_request], 0);
         assert_eq!(saved[0]["result"]["area_id"], AREA);
@@ -504,7 +505,7 @@ fn draft_links_guard_both_ends_and_recover() {
         assert_ne!(linked[0]["result"]["target_revision"], *new_revision);
         assert_eq!(linked[0]["result"]["artifact_id"], bare);
         assert_eq!(file.item(&status(&d, &cwd, QUEEN))["state"], "recorded");
-        (add, linked[0].clone(), save)
+        (add, linked[0].clone(), save, denied)
     });
     assert_eq!(
         d.sql(&root, "SELECT COUNT(*) AS total FROM artifact_issues")["rows"][0]["total"],
@@ -524,9 +525,65 @@ fn draft_links_guard_both_ends_and_recover() {
         let mut bad: Value = serde_json::from_slice(&original).unwrap();
         bad["receipt_digest"] = json!("0".repeat(64));
         fs::write(&marker, bad.to_string()).unwrap();
-        let uncertain = apply(&d, &cwd, QUEEN, &[&request, &prior_item], 8);
-        assert_eq!(uncertain[0]["error"]["code"], "COMMIT_UNCERTAIN");
-        assert_eq!(uncertain[1]["outcome"], "not_attempted");
+        // A definite refusal comes first. The unresolved write must still
+        // determine the exit status and prevent the last request from running.
+        let args = [
+            "draft",
+            "apply",
+            "--actor",
+            ACTOR,
+            "--item",
+            &denied,
+            "--item",
+            &request,
+            "--item",
+            &prior_item,
+        ];
+        let report = d.hive(&cwd, &[QUEEN, &args].concat(), 8);
+        assert_eq!(report["error"]["code"], "COMMIT_UNCERTAIN");
+        let items = &report["context"]["items"];
+        assert_eq!(items.as_array().unwrap().len(), 3);
+        assert_eq!(items[0]["error"]["code"], "AUTHORITY_UNVERIFIED");
+        assert_eq!(items[1]["error"]["code"], "COMMIT_UNCERTAIN");
+        assert_eq!(items[1]["outcome"], "uncertain");
+        assert!(items[2].get("error").is_none());
+
+        let output = d
+            .command(&d.binary, &cwd)
+            .args(["--format", "text"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(8));
+        assert!(output.stdout.is_empty());
+        let diagnostic = String::from_utf8(output.stderr).unwrap();
+        let expected = [
+            (&denied, "failed"),
+            (&request, "uncertain"),
+            (&prior_item, "not_attempted"),
+        ];
+        for (index, (selection, outcome)) in expected.into_iter().enumerate() {
+            let (uuid, path) = selection.split_once('=').unwrap();
+            assert_eq!(items[index]["request_id"], uuid);
+            assert_eq!(items[index]["outcome"], outcome);
+            assert!(
+                diagnostic
+                    .lines()
+                    .any(|line| line == format!("{uuid} {outcome}"))
+            );
+            assert!(!diagnostic.contains(path));
+            assert!(!report.to_string().contains(path));
+        }
+        for private in [
+            ACTOR,
+            "fixture-reviewer",
+            "fixture-reviewed",
+            "# Revision",
+            "receipt_digest",
+        ] {
+            assert!(!diagnostic.contains(private));
+            assert!(!report.to_string().contains(private));
+        }
         assert_eq!(fs::read_to_string(&marker).unwrap(), bad.to_string());
         fs::write(&marker, original).unwrap();
     });

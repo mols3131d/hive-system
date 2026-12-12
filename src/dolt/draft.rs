@@ -455,7 +455,8 @@ fn apply(
                     error.code,
                     ErrorCode::CommitUncertain | ErrorCode::UnknownWriteOutcome
                 );
-                results.push(json!({"request_id":id,"outcome":"failed","error":error}));
+                let outcome = if stop { "uncertain" } else { "failed" };
+                results.push(json!({"request_id":id,"outcome":outcome,"error":error}));
                 if failure.is_none() || stop {
                     failure = Some(error);
                 }
@@ -463,9 +464,15 @@ fn apply(
         }
     }
     if let Some(mut error) = failure {
+        // Text errors omit the JSON context. Show only the request UUID and
+        // outcome, never the file paths, evidence, or draft content.
+        let mut summary = String::from("Request outcomes");
         for result in &results {
-            error.add_hint(&format!("{} {}.", result["request_id"], result["outcome"]));
+            let id = result["request_id"].as_str().expect("draft request UUID");
+            let outcome = result["outcome"].as_str().expect("draft outcome");
+            summary.push_str(&format!("\n{id} {outcome}"));
         }
+        error.add_hint(&summary);
         context["items"] = json!(results);
         Err(DoltFailure::with_context(context, error))
     } else {
