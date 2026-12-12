@@ -9,6 +9,11 @@ use crate::error::{ErrorCode, HiveError};
 use super::records::{IssueStatus, is_issue_type};
 use super::{MAX_ROWS_PER_TABLE, Snapshot, is_uuid_v7};
 
+// Both the paginated views and the exact pre-work check must filter
+// candidates before evaluating blockers. A to-do epic cannot be claimed.
+pub(super) const READY_CANDIDATE: &str =
+    "CAST(i.status AS BINARY) = 'todo' AND CAST(i.type AS BINARY) IN ('feature', 'task', 'bug')";
+
 // Match a non-whitespace character using Unicode White_Space, as Rust str::trim does.
 pub(super) const NON_WHITESPACE: &str = r"[^\x{0009}-\x{000D}\x{0020}\x{0085}\x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}]";
 
@@ -46,6 +51,37 @@ struct Ancestry {
 }
 
 impl Readiness {
+    #[cfg(target_os = "linux")]
+    pub(super) fn exact(
+        snapshot: &mut Snapshot,
+        issue: &str,
+        area: &str,
+    ) -> Result<bool, HiveError> {
+        // Context already proved Project membership at this same commit.
+        // Check the Claim metadata without retrieving any title or body.
+        let candidates: Vec<(String, bool)> = snapshot.exec_rows(
+            |commit| format!(
+                "SELECT i.revision, i.title REGEXP ? AND YEAR(i.created_at) > 0 AND YEAR(i.updated_at) > 0
+                 FROM issues AS OF '{commit}' AS i
+                 WHERE i.id = ? AND CAST(i.id AS BINARY) = ? AND CAST(i.area_id AS BINARY) = ?
+                   AND {READY_CANDIDATE} LIMIT 2"
+            ),
+            (NON_WHITESPACE, issue, issue, area),
+        )?;
+        match candidates.as_slice() {
+            [] => return Ok(false),
+            [(revision, true)] if super::writes::valid_revision(revision) => {}
+            _ => {
+                return Err(HiveError::new(
+                    ErrorCode::InvalidRecord,
+                    "The Issue has invalid Claim metadata.",
+                ));
+            }
+        }
+        let reasons = Self::default().reasons(snapshot, std::iter::once((issue, area)))?;
+        Ok(reasons.get(issue).is_some_and(Vec::is_empty))
+    }
+
     pub(super) fn reasons<'a>(
         &mut self,
         snapshot: &mut Snapshot,

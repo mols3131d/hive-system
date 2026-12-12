@@ -13,6 +13,10 @@ const CHECKS: [&str; 8] = [
     "stability",
 ];
 const ACTOR: &str = "private-actor-canary";
+const EPIC: &str = "01900000-0000-7000-8000-000000000010";
+const FEATURE: &str = "01900000-0000-7000-8000-000000000011";
+const BUG: &str = "01900000-0000-7000-8000-000000000012";
+const BACKLOG: &str = "01900000-0000-7000-8000-000000000013";
 
 fn args<'a>(
     device: &'a Device,
@@ -45,6 +49,15 @@ fn args<'a>(
         "--role",
         "overlord",
     ]
+}
+
+fn asset_commit(device: &Device, root: &Path) -> String {
+    String::from_utf8(checked(
+        device
+            .command(&device.git, &root.join("assets"))
+            .args(["rev-parse", "HEAD"]),
+    ))
+    .unwrap()
 }
 
 fn replace<'a>(args: &[&'a str], flag: &str, value: &'a str) -> Vec<&'a str> {
@@ -194,9 +207,14 @@ fn readiness_checks_each_launch_and_only_the_intended_work() {
          UPDATE issues SET title='Private canary {ABSENT}', body='private-body-canary';
          INSERT INTO issues (id, number, area_id, title, type, status, revision, hold_reason, created_at, updated_at)
          VALUES ('{OTHER_AREA}', 2, '{AREA}', 'Held', 'task', 'todo', '{REV}', 'private-hold-canary', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6)),
-                ('{PARENT}', 3, '{AREA}', 'Outside Project', 'task', 'todo', '{REV}', NULL, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6));
-         INSERT INTO project_issues VALUES ('{PROJECT}', '{OTHER_AREA}');
-         UPDATE workspace_counters SET next_value=4 WHERE name='issue_number';"
+                ('{PARENT}', 3, '{AREA}', 'Outside Project', 'task', 'todo', '{REV}', NULL, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6)),
+                ('{EPIC}', 4, '{AREA}', 'Synthetic epic', 'epic', 'todo', '{REV}', NULL, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6)),
+                ('{FEATURE}', 5, '{AREA}', 'Synthetic feature', 'feature', 'todo', '{REV}', NULL, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6)),
+                ('{BUG}', 6, '{AREA}', 'Synthetic bug', 'bug', 'todo', '{REV}', NULL, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6)),
+                ('{BACKLOG}', 7, '{AREA}', 'Not selected', 'task', 'backlog', '{REV}', NULL, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6));
+         INSERT INTO project_issues VALUES ('{PROJECT}', '{OTHER_AREA}'), ('{PROJECT}', '{EPIC}'),
+            ('{PROJECT}', '{FEATURE}'), ('{PROJECT}', '{BUG}'), ('{PROJECT}', '{BACKLOG}');
+         UPDATE workspace_counters SET next_value=8 WHERE name='issue_number';"
     );
     record_handoff::fixture(&seed, |device, root, policy, port| {
         let config = || {
@@ -208,12 +226,7 @@ fn readiness_checks_each_launch_and_only_the_intended_work() {
         };
         let before = config();
         let id = before["data"]["workspace_id"].as_str().unwrap();
-        let assets = String::from_utf8(checked(
-            device
-                .command(&device.git, &root.join("assets"))
-                .args(["rev-parse", "HEAD"]),
-        ))
-        .unwrap();
+        let assets = asset_commit(device, root);
         let args = args(device, root, id, policy, assets.trim());
         let state = device.fixture.0.join("state/hive/v2/workspaces").join(id);
         let guard = state.join("lock");
@@ -236,6 +249,10 @@ fn readiness_checks_each_launch_and_only_the_intended_work() {
                 PROJECT,
                 ISSUE,
                 ABSENT,
+                EPIC,
+                FEATURE,
+                BUG,
+                BACKLOG,
                 id,
                 assets.trim(),
                 path(&device.fixture.0),
@@ -257,7 +274,31 @@ fn readiness_checks_each_launch_and_only_the_intended_work() {
             result
         };
         let start = contents();
+        let ready = device.hive(&device.repo, &["issue", "ready"], 0);
+        assert_eq!(ready["context"]["db_commit"], before["data"]["dolt_commit"]);
+        assert!(ready["data"]["next_cursor"].is_null());
+        let listed: std::collections::BTreeSet<_> = ready["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            listed,
+            std::collections::BTreeSet::from([ISSUE, FEATURE, BUG])
+        );
         let first = observe(&args, 0, "pass", None);
+        for id in [EPIC, BACKLOG, OTHER_AREA] {
+            observe(
+                &replace(&args, "--issue", id),
+                4,
+                "blocked",
+                Some("issue_ready"),
+            );
+        }
+        for id in [FEATURE, BUG] {
+            observe(&replace(&args, "--issue", id), 0, "pass", None);
+        }
         let text = device
             .command(&device.binary, &device.repo)
             .args(&args)
@@ -297,12 +338,6 @@ fn readiness_checks_each_launch_and_only_the_intended_work() {
             2,
             "fail",
             Some("context"),
-        );
-        observe(
-            &replace(&args, "--issue", OTHER_AREA),
-            4,
-            "blocked",
-            Some("issue_ready"),
         );
         observe(
             &replace(&args, "--policy-root", path(&device.repo)),
@@ -508,4 +543,27 @@ fn readiness_fails_closed_on_committed_validation_errors() {
             assert!(result["error"]["details"].is_null());
         },
     );
+}
+
+#[test]
+#[ignore = "requires pinned Dolt, the policy commit, Git, local TCP and Linux pidfds"]
+fn readiness_refuses_unclaimable_issue_metadata() {
+    let seed = format!(
+        "UPDATE issues SET title='   ';
+         INSERT INTO issues (id, number, area_id, title, type, status, revision, created_at, updated_at)
+         VALUES ('{BUG}', 2, '{AREA}', 'Synthetic bug', 'bug', 'todo', ' invalid', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6));
+         INSERT INTO project_issues VALUES ('{PROJECT}', '{ISSUE}'), ('{PROJECT}', '{BUG}');
+         UPDATE workspace_counters SET next_value=3 WHERE name='issue_number';"
+    );
+    record_handoff::fixture(&seed, |device, root, policy, _| {
+        let config = device.hive(&device.repo, &["config", "show", "--scope", "work-root"], 0);
+        let id = config["data"]["workspace_id"].as_str().unwrap();
+        let assets = asset_commit(device, root);
+        let request = args(device, root, id, policy, assets.trim());
+        for issue in [ISSUE, BUG] {
+            let result = device.hive(&device.repo, &replace(&request, "--issue", issue), 4);
+            check(&result["context"], "fail", Some("issue_ready"));
+            assert_eq!(result["error"]["code"], "INVALID_RECORD");
+        }
+    });
 }

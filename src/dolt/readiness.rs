@@ -10,7 +10,6 @@ use crate::workspace_config::{Candidate, saved_work_scope};
 use crate::workspace_runtime::{RuntimeTarget, with_operation_snapshot};
 
 use super::context_resolve::{observe_time, verify_references};
-use super::issue::SelectedIssue;
 use super::issue_readiness::Readiness;
 use super::{DoltFailure, Snapshot, is_uuid_v7, records, writes};
 
@@ -86,7 +85,7 @@ impl Check {
             ),
             Ready => (
                 "issue_ready",
-                "The exact Issue is to-do with no blockers",
+                "The exact Issue is a to-do feature, task or bug with no blockers",
                 "Issue metadata and the ready query at the selected commit",
                 "Check this Issue and its blockers with the coordinator.",
             ),
@@ -264,11 +263,7 @@ fn inspect(
         args,
         observed_at,
     ))?;
-    let issue = Ready.check(SelectedIssue::read(snapshot, &args.issue))?;
-    let blockers = Ready.check(
-        Readiness::default().reasons(snapshot, std::iter::once((issue.id(), issue.area_id()))),
-    )?;
-    if !issue.is_todo() || !blockers.get(issue.id()).is_some_and(Vec::is_empty) {
+    if !Ready.check(Readiness::exact(snapshot, &args.issue, &args.area))? {
         return Err(Stop {
             check: Ready,
             code: ErrorCode::Blocked,
